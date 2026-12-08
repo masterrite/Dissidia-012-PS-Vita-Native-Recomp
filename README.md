@@ -1,6 +1,6 @@
 # D012Native
 
-A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00).
+A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00). This is still under development. Logging and testing switches are left in. Please build on your own PC.
 
 The game's MIPS code is statically recompiled to C++ and compiled with the VitaSDK into a native ARM application that
 runs at the Vita's native resolution of 960x544. The PSP system layer (kernel, system modules, GE renderer on GXM,
@@ -13,16 +13,25 @@ and on PortableKit (in `PortableKit/`), both released under the MIT License.
 > and none are distributed. You supply your own decrypted `EBOOT.ELF`, from which the game code is generated on your
 > machine, and your own `keys.txt`. The VPK you build contains the game's code: do not distribute it.
 
-## Status
+## Features
 
+- Currently a dev build.
 - The game is playable through the menus, story mode and battles.
-- Runs at the stock 444 MHz CPU clock and 960x544. The target is a stable 30 fps.
+- Runs at the stock 444 MHz CPU clock and 960x544.
+- 4X MSAA anywhere except battles.
 - Vita-specific work includes a GXM renderer, hand-written replacements for hot game functions (bit-exact, each
   verified against the generated code), audio on a separate core, a font glyph cache, a fix for the crash when a
   character and its assists exceed the polygon budget, and an optional kernel plugin for performance counters
   (`port-src/port/vita/pmu_plugin`).
 - A right-stick battle camera.
-- In development: selecting the CPU opponent's costume with Square, rewrite of game code and renderer code
+- Cheat support by holding down Select button.
+- In development: selecting the CPU opponent's costume with Square, rewrite of game code and renderer code.
+
+## Dev features
+
+- **Tap left half of the screen**: Logging screen.
+- **Hold down SELECT button**: Game settings, which includes cheat support and game code/renderer profiling for development.
+- **Tap back panels**: Memory snapshot.
 
 ### Performance
 
@@ -36,11 +45,8 @@ without it.
 | Battle replay (Replay 17, build 228) | 18.8 | 22.4 | 27.4 | 31.0 | 138 s |
 | World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 | 543 s |
 
-The four lowest battle samples (6.2, 8.2, 8.6 and 12.7 fps) are one-second stalls in three of the five battles;
+Dissidia's battle replays are real-time replays of exact battle commands of a recorded battle. This gives a reproducible performance benchmark. Replay 17 is a heavy battle between a modded Terra and Lightning, each with their own assists, on the stage of Orphan's Cradle Ω. In my test, it is the heaviest stage I could find. The four lowest battle samples (6.2, 8.2, 8.6 and 12.7 fps) are one-second stalls in three of the five battles;
 all other battle samples were above 22 fps. Loading screens are excluded.
-
-`BUILD.txt` records each test build and its measurements, and `vita/CHANGELOG.md` lists the changes. The current
-build number is defined in `PortableKit/host/platform/vita_build.hpp`.
 
 ## Requirements
 
@@ -57,17 +63,18 @@ build number is defined in `PortableKit/host/platform/vita_build.hpp`.
 
 ## Preparing the game files
 
-1. **Disc image.** Create an ISO of your own UMD, for example with a PSP running custom firmware.
+1. **Disc image.** Create an ISO of your own USA version UMD, for example with a PSP running custom firmware.
 2. **Decrypted executable (`EBOOT.ELF`).** In PPSSPP, enable Settings > Tools > Developer tools > "Dump decrypted
    EBOOT.BIN on game boot" and start the game from your ISO once. PPSSPP writes `PSP/SYSTEM/DUMP/ULUS10566.BIN` to
    its memory stick folder. Rename that file to `EBOOT.ELF`. The output of pspdecrypt is the same file.
 3. **Overlays.** Extract `OVL_BATTLE_APP.ELF`, `OVL_MENU_APP.ELF`, `OVL_EXTRA_APP.ELF` and `LIBSUPPREACC.PRX` from
    `PSP_GAME/USRDIR/data/module` in your ISO (7-Zip can open ISO files).
-4. **Console keys (`keys.txt`).** These are used to encrypt and decrypt saves the same way a PSP does, so your saves
-   remain compatible with Adrenaline and a real PSP. They are the PSP's fixed KIRK and save-data keys, which are
-   published in several open-source PSP projects, such as PPSSPP. Search on archive.org for psp keys.
- 
+4. **Console keys (`keys.txt`).** For encrypting and decrypting PSP saves. Search on archive.org for psp keys.
 
+### On PC
+Place all the required files and the `build.bat` file in the same folder.
+
+### On Linux
 Create a `game/` directory in the repository root and copy `EBOOT.ELF` and the four overlay files into it.
 Alternatively, set `D012_GAME_DIR` to the directory that contains them.
 
@@ -118,8 +125,8 @@ encrypted PSP saves cannot be read or written.
 
 | Plugin | Status | Installation |
 |---|---|---|
-| `libshacccg.suprx` (shader compiler) | Required | Extract it with ShaRKF00D or the PIB Configuration Tool; it must be in `ur0:data/`. The VPK includes precompiled shaders, and any shader not among them is compiled on the Vita. |
-| `CapUnlocker.skprx` (GrapheneCt) | Recommended | Copy it to `ur0:tai/`, add `ur0:tai/CapUnlocker.skprx` under `*KERNEL` in `ur0:tai/config.txt` and restart. It lets the game use the Vita's fourth CPU core for disc reads; without it, they run on one of the three cores the game already uses. |
+| `libshacccg.suprx` | Required | Extract it with ShaRKF00D or the PIB Configuration Tool; it must be in `ur0:data/`. The VPK includes precompiled shaders, and any shader not among them is compiled on the Vita. |
+| `CapUnlocker.skprx` | Required | Copy it to `ur0:tai/`, add `ur0:tai/CapUnlocker.skprx` under `*KERNEL` in `ur0:tai/config.txt` and restart. Allows the game to use the reserved core. |
 | `d012_pmu.skprx` (performance counters) | Optional | See below. |
 
 ### Performance counter plugin (optional)
