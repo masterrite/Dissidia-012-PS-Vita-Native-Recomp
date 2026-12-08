@@ -1,0 +1,519 @@
+// 0x089B1994 rewritten by hand (the reviewer's step 3): the animation evaluator.
+//
+// What it does (see rewrite-089B1994/notes.md): advances the clip's time, then for each animation
+// channel finds the bone, its blend weight, the keyframes around the time (from a cursor kept per
+// channel), interpolates and blends the result into the bone. Channels of the other kind go to
+// 0x089B9150.
+//
+// Equivalence (difftest --abi, against the generated code): what callers and callees can see under
+// the PSP calling convention -- at the return v0, v1, s0-s7, gp, sp, fp, pc, f20-f31, at each call
+// the arguments, sp, ra, gp, and memory outside the function's own dead stack frame. The guest's
+// stack slots and scratch registers are kept in C++ locals and not written back; the extracted
+// evaluation uses the context's VFPU registers, hi and lo as scratch, as the generated code does
+// (callers cannot rely on them). Before a call, the native writes out the complete guest state the
+// generated code expects at the call's return label (the frame, the loop's stack slots, every s
+// register, fp, f20-f25), so that if the call does not come back -- a thread switch inside the
+// callee, or the chain's depth limit -- the generated code takes over from there.
+#pragma once
+
+#include "psprecomp/corpus_abi.hpp"
+
+#include <bit>
+#include <cstdint>
+#include <cmath>
+#include <cstring>
+
+// The prefetch's switch (test 217): host/bench/pmu.cpp flips it every 5-second report, so its effect is
+// measured in alternating windows of one session; absent (null) anywhere else: the prefetch runs.
+extern "C" [[gnu::weak]] int d012_prefetch_on;
+// The hand-written channel paths' switch (test 222): flipped by pmu.cpp every 5-second report, so their
+// effect is measured in alternating windows; absent (null): on.
+extern "C" [[gnu::weak]] int d012_fast_on;
+// (test 229) Test 228 measured the two paths together as a loss on the map (0x089B1994: 84,932 cycles a
+// call with them, 79,828 without; paired windows, +5,098 +- 200) with no fewer instructions (53,228 against
+// 53,025): they are rarely taken. pmu.cpp now tries them one at a time (bit 0 the single key, bit 1 the
+// slerp; d012_fast_mask, null: both) and these counters say how often each is reached and why it declines.
+extern "C" [[gnu::weak]] int d012_fast_mask;
+extern "C" [[gnu::weak]] unsigned int d012_anim_counts[8];
+
+namespace d012::anim {
+
+[[gnu::always_inline]] inline bool fast_path(int bit) {
+    return &d012_fast_mask == nullptr || ((d012_fast_mask >> bit) & 1) != 0;
+}
+// 0 channels, 1 single key taken, 2-5 declined (2 not one half-float key of type 0, 3 weight below 1,
+// 4 target kind 73/74, 5 VFPU prefixes pending), 6 slerps, 7 slerps taken.
+[[gnu::always_inline]] inline void count(int which) {
+    if (d012_anim_counts != nullptr) ++d012_anim_counts[which];
+}
+
+using psprecomp::AllegrexContext;
+using psprecomp::AotFastView;
+using psprecomp::CorpusRuntime;
+
+// Guest memory, exactly as the generated code reaches it (host addressing): a base register and the
+// instruction's offset, the base masked into the RAM window and the offset added after -- as the guest
+// instruction has them (lw a0, 200(s3) is (bone, 200), not (bone + 200, 0): at the window's edge the
+// two differ, the one running into the guard zone, the other wrapping to RAM's start).
+struct Guest {
+    std::uint8_t *ram;
+    [[nodiscard]] std::uint32_t u32(std::uint32_t b, std::int32_t o) const { return psprecomp::aot_at_load32(psprecomp::aot_host(ram, b), o); }
+    [[nodiscard]] std::uint32_t u16(std::uint32_t b, std::int32_t o) const { return psprecomp::aot_at_load16(psprecomp::aot_host(ram, b), o); }
+    [[nodiscard]] std::uint32_t u8(std::uint32_t b, std::int32_t o) const { return psprecomp::aot_at_load8(psprecomp::aot_host(ram, b), o); }
+    [[nodiscard]] float f32(std::uint32_t b, std::int32_t o) const { return psprecomp::aot_at_loadf(psprecomp::aot_host(ram, b), o); }
+    void w32(std::uint32_t b, std::int32_t o, std::uint32_t v) const { psprecomp::aot_at_store32(psprecomp::aot_host(ram, b), o, v); }
+    void w16(std::uint32_t b, std::int32_t o, std::uint32_t v) const { psprecomp::aot_at_store16(psprecomp::aot_host(ram, b), o, v); }
+    void wf(std::uint32_t b, std::int32_t o, float v) const { psprecomp::aot_at_storef(psprecomp::aot_host(ram, b), o, v); }
+};
+
+// 0x089B1960: a key time, half -> float (exponent + 112 unless +-0; no special cases).
+[[gnu::always_inline]] inline float half_to_float(std::uint32_t h) {
+    std::uint32_t e = (h >> 10u) & 0x1Fu;
+    if ((h & 0x7FFFu) != 0u) e += 112u;
+    return std::bit_cast<float>(((h & 0x8000u) << 16u) | ((h & 0x3FFu) << 13u) | (e << 23u));
+}
+
+// The loop's state, as the guest keeps it (registers and stack slots).
+struct Loop {
+    std::uint32_t object;   // fp
+    std::uint32_t state;    // s0 (the animation state)
+    std::uint32_t flags;    // sp+12
+    std::uint32_t mode;     // sp+16 (the blend mode, a3 & 0xFF)
+    std::uint32_t count;    // sp+20
+    std::uint32_t i;        // sp+8
+    std::uint32_t record;   // a2: this channel's 16-byte record
+    std::uint32_t cursor;   // s5: this channel's key cursor (u16)
+    float time;             // f23
+    float weight_default;   // f24 (= the argument f13, the prologue's mov.s f24, f13)
+    float one;              // f25 (0x089D21AC: 1.0)
+    // The s registers the evaluation reuses as scratch: as the guest's, they carry from one channel to
+    // the next (s0 starts as the state pointer, the others as the caller left them).
+    std::uint32_t s0, s2, s4, s6, s7;
+};
+
+// Part 2: one channel's keys, interpolation and write into the bone (from L_089B1BD0 back to the
+// loop's continuation). Its body is the generated code's own statements for that region
+// (d012_native_089B1994_evaluate.inc, made by make_evaluate.py): the VFPU statements as generated,
+// so exact by construction; the stack slots it uses (sp+4, sp+8, sp+16) as locals; the FPU condition
+// a local. What it reads from before L_089B1BD0: a0 (the record's key format), s1 (the record's end),
+// s3 (the bone), s5 (the cursor), f22 (the weight), f23 (the time), f25 (1.0), and the slots i, mode.
+// Part 2a, hand-written (test 222): a channel with a single key of half floats, interpolation type 0,
+// written whole (weight >= 1): about 70% of the channels evaluated on the map (737 of 1,018 a frame;
+// all in blend mode 0, 979 of them plain writes). Its path: L_089B2374 (s0 = keys, fraction 0),
+// L_089B1C9C, L_089B1CB0 (lwl/lwr the key's halves at +2..+9, mtv to S000/S010, vh2f to C000), then by
+// target kind: 72 -> bone+80 (flags | 72, slot 1, bit 1); kinds below 76 other than 73/74 -> bone+96
+// (flags | 2, slot 2, bit 2); 76 and up -> bone+112 (L_089B209C: flags bits 2-4 cleared, bone[66] bits
+// 5-6 cleared, | 32/64 for 77/above; bit 4/8/16, slot 3); in blend mode 0 the weight into its slot and the
+// bit into bone[200] (<< 16 as well above the constant at 0x089D21B0); sv.q C000 to the target. Exact:
+// the conversion is the VFPU's own (vfpu_expand_half_bits), C000 is left as vh2f leaves it, and any
+// other case (73/74, weight < 1, a pending VFPU prefix, several keys) takes the extracted statements.
+[[gnu::always_inline]] inline bool evaluate_single_key(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
+                                                       float weight, AllegrexContext &ctx) {
+    const std::uint32_t format = g.u16(end, -8);
+    const std::uint32_t kind = g.u8(end, -3);
+    if ((format & 0x80u) == 0u || g.u16(end, -6) >= 2u || (format & 0xFu) != 0u) return count(2), false;
+    if (weight < l.one) return count(3), false;
+    if (kind == 73u || kind == 74u) return count(4), false;
+    if (!ctx.vfpu_prefixes_default()) return count(5), false;
+    count(1);
+    const std::uint32_t keys = g.u32(end, -12);
+    const std::uint32_t first = g.u16(keys, 2) | (g.u16(keys, 4) << 16u);
+    const std::uint32_t second = g.u16(keys, 6) | (g.u16(keys, 8) << 16u);
+    const float value[4]{
+        std::bit_cast<float>(psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(first))),
+        std::bit_cast<float>(psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(first >> 16u))),
+        std::bit_cast<float>(psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(second))),
+        std::bit_cast<float>(psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(second >> 16u))),
+    };
+    const std::uint32_t flags = g.u16(bone, 2);
+    std::uint32_t target, bit, slot;
+    if (kind == 72u) {
+        target = bone + 80u, bit = 1u, slot = 1u;
+        g.w16(bone, 2, 72u | flags);
+    } else if (kind < 76u) {
+        target = bone + 96u, bit = 2u, slot = 2u;
+        g.w16(bone, 2, 2u | flags);
+    } else {
+        target = bone + 112u, slot = 3u;
+        bit = kind == 76u ? 4u : kind == 77u ? 8u : 16u;
+        const std::uint32_t cleared = flags & ~0x1Cu;        // ins v1, zero, 2, 3
+        const std::uint32_t extra = g.u16(bone, 66) & 0xFF9Fu;
+        if (kind < 77u) g.w16(bone, 66, extra);
+        else g.w16(bone, 66, extra | (32u << (kind != 77u ? 1u : 0u)));
+        g.w16(bone, 2, bit | cleared);                        // (bit is v0 at L_089B1CFC: 4, 8 or 16)
+    }
+    if (l.mode == 0u) {
+        g.wf(bone, static_cast<std::int32_t>(204u + slot * 4u), weight);
+        if (g.f32(0x089D0000u, 8624) < weight) bit |= bit << 16u;
+        g.w32(bone, 200, g.u32(bone, 200) | bit);
+    }
+    for (std::uint32_t i = 0; i < 4u; ++i) g.w32(target, static_cast<std::int32_t>(4u * i), std::bit_cast<std::uint32_t>(value[i]));
+    ctx.write_vfpu_vector_ct<0u, 4u>(value);
+    l.s0 = keys;
+    return true;
+}
+
+// The slerp of two half-float keys, hand-written (test 226): the statements of L_089B212C to L_089B21FC,
+// on the context's VFPU registers in place (its own lane mapping, constant indices), arithmetic done
+// directly (about 2,000 instructions a channel in the statements, test 223). (Test 226 copied the 512-byte
+// register file in and out on every channel: +14% for the function, test 227 measured.) Exact: each statement's arithmetic in
+// the helpers' own order and form; the prefixes constant in this code through the context's own prefix
+// function; registers, condition codes and prefixes left as the statements leave them. Called from the
+// statements at L_089B212C (with default prefixes), which then go on at L_089B21FC.
+// Lane indices of VFPU registers, at compile time (the context's own mapping).
+struct VfpuLanes {
+    std::size_t at[4];
+};
+constexpr VfpuLanes vfpu_lanes(std::uint32_t r, std::uint32_t n) {
+    VfpuLanes l{};
+    for (std::uint32_t i = 0; i < n; ++i) l.at[i] = psprecomp::AllegrexContext::vfpu_vector_lane_index(r, n, i);
+    return l;
+}
+constexpr std::size_t vfpu_scalar(std::uint32_t r) { return psprecomp::AllegrexContext::vfpu_vector_lane_index(r, 1, 0); }
+
+[[gnu::always_inline]] inline void slerp_keys(const Guest &g, std::uint32_t key0, std::uint32_t key1, float fraction,
+                                              AllegrexContext &ctx, std::uint32_t &t2, std::uint32_t &t3,
+                                              std::uint32_t &t4, std::uint32_t &t5) {
+    using C = psprecomp::AllegrexContext;
+    constexpr VfpuLanes p4 = vfpu_lanes(4, 2), p5 = vfpu_lanes(5, 2), p1 = vfpu_lanes(1, 2);
+    constexpr VfpuLanes q0 = vfpu_lanes(0, 4), q2 = vfpu_lanes(2, 4), q3 = vfpu_lanes(3, 4), q4 = vfpu_lanes(4, 4),
+                        q5 = vfpu_lanes(5, 4), q6 = vfpu_lanes(6, 4), q7 = vfpu_lanes(7, 4);
+    constexpr VfpuLanes p36 = vfpu_lanes(36, 2), p37 = vfpu_lanes(37, 2), p38 = vfpu_lanes(38, 2), p39 = vfpu_lanes(39, 2);
+    constexpr std::size_t s0 = vfpu_scalar(0), s1 = vfpu_scalar(1), s2 = vfpu_scalar(2), s3 = vfpu_scalar(3),
+                          s4 = vfpu_scalar(4), s5 = vfpu_scalar(5), s32 = vfpu_scalar(32), s33 = vfpu_scalar(33),
+                          s34 = vfpu_scalar(34), s35 = vfpu_scalar(35), s36 = vfpu_scalar(36), s37 = vfpu_scalar(37),
+                          s64 = vfpu_scalar(64), s66 = vfpu_scalar(66), s96 = vfpu_scalar(96);
+    float *const v = ctx.vfpu.data();
+    const auto half = [](std::uint32_t h) { return std::bit_cast<float>(C::vfpu_expand_half_bits(static_cast<std::uint16_t>(h))); };
+    // lwl/lwr: the two keys' halves at +2..+9; mtv to 4, 36, 5, 37
+    t2 = g.u16(key0, 2) | (g.u16(key0, 4) << 16u);
+    t3 = g.u16(key0, 6) | (g.u16(key0, 8) << 16u);
+    t4 = g.u16(key1, 2) | (g.u16(key1, 4) << 16u);
+    t5 = g.u16(key1, 6) | (g.u16(key1, 8) << 16u);
+    v[s4] = std::bit_cast<float>(t2);
+    v[s36] = std::bit_cast<float>(t3);
+    v[s5] = std::bit_cast<float>(t4);
+    v[s37] = std::bit_cast<float>(t5);
+    {   // vh2f 4 (pair) -> quad 4; vh2f 5 -> quad 5
+        const std::uint32_t a = std::bit_cast<std::uint32_t>(v[p4.at[0]]), b = std::bit_cast<std::uint32_t>(v[p4.at[1]]);
+        const float r[4]{half(a), half(a >> 16u), half(b), half(b >> 16u)};
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = r[i];
+    }
+    {
+        const std::uint32_t a = std::bit_cast<std::uint32_t>(v[p5.at[0]]), b = std::bit_cast<std::uint32_t>(v[p5.at[1]]);
+        const float r[4]{half(a), half(a >> 16u), half(b), half(b >> 16u)};
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = r[i];
+    }
+    v[s35] = std::bit_cast<float>(0x3F3504F3u);   // vcst
+    v[s3] = std::bit_cast<float>(0x3F7F8000u);    // vfim 15356
+    // vdot 2 = quad 4 . quad 5, destination prefix 3: [-1, 1]
+    v[s2] = psprecomp::vfpu_saturate_m1_1(v[q4.at[0]] * v[q5.at[0]] + v[q4.at[1]] * v[q5.at[1]] +
+                                          v[q4.at[2]] * v[q5.at[2]] + v[q4.at[3]] * v[q5.at[3]]);
+    t2 = std::bit_cast<std::uint32_t>(fraction);   // mfc1 t2, f0
+    {
+        float a[4], b[4];
+        for (int i = 0; i < 4; ++i) a[i] = v[q5.at[i]], b[i] = v[q4.at[i]];
+        for (int i = 0; i < 4; ++i) v[q6.at[i]] = a[i] - b[i];
+        for (int i = 0; i < 4; ++i) v[q7.at[i]] = a[i] + b[i];
+    }
+    // vcmp lt, quad 2 (S prefix 0x400) against quad 3 (T prefix 0x28010)
+    std::uint32_t cc = ctx.vfpu_ctrl[3];
+    {
+        float s[4], t[4];
+        for (int i = 0; i < 4; ++i) s[i] = v[q2.at[i]], t[i] = v[q3.at[i]];
+        ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x00000400u>(s);
+        ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x00028010u>(t);
+        const bool r0 = s[0] < t[0], r1 = s[1] < t[1], r2 = s[2] < t[2], r3 = s[3] < t[3];
+        const std::uint32_t lanes = static_cast<std::uint32_t>(r0) | static_cast<std::uint32_t>(r1) << 1u |
+                                    static_cast<std::uint32_t>(r2) << 2u | static_cast<std::uint32_t>(r3) << 3u;
+        const bool any = r0 || r1 || r2 || r3, all = r0 && r1 && r2 && r3;
+        constexpr std::uint32_t affected = 0xFu | (1u << 4u) | (1u << 5u);
+        const std::uint32_t update = lanes | (static_cast<std::uint32_t>(any) << 4u) | (static_cast<std::uint32_t>(all) << 5u);
+        cc = (cc & ~affected) | (update & affected);
+    }
+    v[s33] = std::bit_cast<float>(t2);   // mtv t2, 33
+    v[s66] = v[s2] * v[s2];              // vmul
+    if (((cc >> 3u) & 1u) != 0u) {       // vcmov 5, 5 (S prefix: negate all), cc 3
+        float s[4];
+        for (int i = 0; i < 4; ++i) s[i] = v[q5.at[i]];
+        ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x000F00E4u>(s);
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = s[i];
+    }
+    {   // vscl 6, 7 by 33
+        const float scale = v[s33];
+        for (int i = 0; i < 4; ++i) v[q6.at[i]] *= scale;
+        for (int i = 0; i < 4; ++i) v[q7.at[i]] *= scale;
+    }
+    const auto vocp = [](float x) {      // 1 - x (the forced -S + ONE)
+        const float source = -x;
+        return std::isnan(source) ? std::fabs(source) : 1.0f + source;
+    };
+    v[s66] = vocp(v[s66]);
+    const auto finish = [&] {
+        ctx.vfpu_ctrl[0] = 0xE4u;
+        ctx.vfpu_ctrl[1] = 0xE4u;
+        ctx.vfpu_ctrl[2] = 0u;
+        ctx.vfpu_ctrl[3] = cc;
+    };
+    for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q6.at[i]];
+    if (((cc >> 0u) & 1u) == 0u) return finish();   // (nearly the same key: q4 + q6)
+    for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] - v[q7.at[i]];
+    if (((cc >> 1u) & 1u) != 0u) return finish();   // (nearly opposite: q4 - q7)
+    // L_089B21B8: the slerp
+    v[s34] = std::asin(v[s2]) * 0.63661977236758134308f;
+    v[s66] = std::fabs(std::sqrt(v[s66]));
+    v[s1] = vocp(v[s33]);
+    {
+        float s[4]{v[s34]};
+        ctx.apply_vfpu_source_prefix_ct<1u, 0u, 0x00000100u>(s);   // (S prefix 0x100: abs, before vocp's negation)
+        v[s34] = vocp(s[0]);
+    }
+    if (((cc >> 2u) & 1u) == 0u) v[s34] = std::asin(v[s66]) * 0.63661977236758134308f;   // L_089B21D0
+    // L_089B21D4
+    {
+        const float scale = v[s34];
+        v[p1.at[0]] *= scale;
+        v[p1.at[1]] *= scale;
+    }
+    v[s34] = std::sin(v[s34] * 1.57079632679489661923f);
+    v[s1] = std::sin(v[s1] * 1.57079632679489661923f);
+    v[s33] = std::sin(v[s33] * 1.57079632679489661923f);
+    v[s34] = 1.0f / v[s34];
+    {
+        const float t0 = v[p1.at[0]], t1 = v[p1.at[1]];
+        v[s0] = v[p36.at[0]] * t0 + v[p36.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+        v[s32] = v[p37.at[0]] * t0 + v[p37.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+        v[s64] = v[p38.at[0]] * t0 + v[p38.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+        v[s96] = v[p39.at[0]] * t0 + v[p39.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+    }
+    {
+        const float scale = v[s34];
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] *= scale;
+    }
+    finish();
+}
+
+[[gnu::noinline]] inline void evaluate_channel(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
+                                               float weight, AllegrexContext &ctx, AotFastView &aot_mem) {
+    count(0);
+    if (fast_path(0) && evaluate_single_key(g, l, end, bone, weight, ctx)) return;
+    std::uint8_t *const aot_ram = g.ram;
+    std::uint32_t g2 = 0, g3 = 0, g5 = 0, g6 = 0, g7 = 0, g8 = 0, g9 = 0, g10 = 0, g11 = 0, g12 = 0, g13 = 0;
+    std::uint32_t g16 = l.s0, g18 = l.s2, g20 = l.s4, g22 = l.s6, g23 = l.s7, g31 = 0;
+    std::uint32_t g4 = g.u16(end, -8), g17 = end, g19 = bone, g21 = l.cursor;
+    float fr0 = 0.0f, fr1 = 0.0f, fr2 = 0.0f, fr20 = 0.0f, fr21 = 0.0f;
+    float fr22 = weight, fr23 = l.time, fr25 = l.one;
+    bool fcc = false;
+    std::uint32_t sp_4 = 0, sp_8 = l.i, sp_16 = l.mode;
+    (void)g31; (void)sp_4; (void)sp_8; (void)sp_16; (void)fcc;
+#include "d012_native_089B1994_evaluate.inc"
+    l.s0 = g16;
+    l.s2 = g18;
+    l.s4 = g20;
+    l.s6 = g22;
+    l.s7 = g23;
+}
+
+} // namespace d012::anim
+
+namespace d012 {
+
+// The hand-written 0x089B1994 (entered at its start; "Hand-written functions" on).
+inline bool native_089B1994(psprecomp::CorpusRuntime &rt, psprecomp::AllegrexContext &ctx,
+                            psprecomp::AotFastView &memory) {
+    psprecomp::count_call(0u, 0x089B1994u);   // (the [calls] line; counted with the switch off too)
+    if (!g_natives_on.load(std::memory_order_relaxed)) return false;
+    using namespace anim;
+    const Guest g{memory.ram_base()};
+    const std::uint32_t sp = ctx.gpr[29], ra = ctx.gpr[31], frame = sp - 112u;
+    // What the calling convention preserves, as it was at entry: put back at the exits, and written into
+    // the frame (where the guest's prologue saved them) before a call.
+    std::uint32_t saved_s[8];
+    for (int k = 0; k < 8; ++k) saved_s[k] = ctx.gpr[16 + k];
+    const std::uint32_t saved_fp = ctx.gpr[30];
+    float saved_f[6];
+    for (int k = 0; k < 6; ++k) saved_f[k] = ctx.fpr[20 + k];
+    Loop l{};
+    l.object = ctx.gpr[4];
+    l.state = ctx.gpr[5];
+    l.flags = ctx.gpr[6];
+    l.mode = ctx.gpr[7] & 0xFFu;
+    l.weight_default = ctx.fpr[13];
+    l.s0 = l.state;
+    l.s2 = ctx.gpr[18];
+    l.s4 = ctx.gpr[20];
+    l.s6 = ctx.gpr[22];
+    l.s7 = ctx.gpr[23];   // (the prologue's mov.s f24, f13 at 0x089B19B4: the argument)
+    const auto leave = [&](std::uint32_t v0, std::uint32_t v1) {
+        for (int k = 0; k < 8; ++k) ctx.gpr[16 + k] = saved_s[k];
+        ctx.gpr[30] = saved_fp;
+        for (int k = 0; k < 6; ++k) ctx.fpr[20 + k] = saved_f[k];
+        ctx.gpr[29] = sp;
+        ctx.gpr[2] = v0;
+        ctx.gpr[3] = v1;
+        ctx.pc = ra;
+        return true;
+    };
+    // A call to another game function, as the guest makes it: the frame as its prologue wrote it (and
+    // the stack slots the generated code reads after the call), sp, ra, and the target; false when it
+    // did not come back to `back` -- a thread switch inside it, or the chain's depth limit -- and the
+    // generated code takes over at `back` from the state written out here (the native then returns).
+    const auto call = [&](std::uint32_t target, std::uint32_t back) {
+        g.w32(frame, 12, l.flags);
+        g.w32(frame, 16, l.mode);
+        for (int k = 0; k < 8; ++k) g.w32(frame, 32 + 4 * k, saved_s[k]);
+        g.w32(frame, 64, saved_fp);
+        g.w32(frame, 68, ra);
+        for (int k = 0; k < 6; ++k) g.wf(frame, 80 + 4 * k, saved_f[k]);
+        ctx.gpr[29] = frame;
+        ctx.gpr[31] = back;
+        ctx.pc = target;
+        const bool ok = rt.invoke_chained_call(ctx, &memory);
+        return ok && ctx.pc == back;
+    };
+
+    // The time (flags & 1): t = state[28] + state[24] * dt, against [start, end] = state[16], state[20].
+    if ((l.flags & 1u) != 0u) {
+        const float speed = g.f32(l.state, 24), old_time = g.f32(l.state, 28), end = g.f32(l.state, 20);
+        const float start = g.f32(l.state, 16);
+        const float time = old_time + speed * ctx.fpr[12];
+        const std::uint32_t wrap = g.u16(l.state, 14);
+        bool past_end = end <= time;
+        if (past_end && (!(old_time <= end) || old_time == time)) past_end = false;   // L_1F30 -> L_1A20
+        if (past_end) {
+            if (wrap != 0u) {
+                // L_24D0: past the end of a looping clip: the cursors cleared (0x08935828(cursors, 0,
+                // count * 2)), the time back to the start.
+                ctx.gpr[4] = g.u32(l.state, 8);
+                ctx.gpr[5] = 0u;
+                ctx.gpr[6] = g.u16(l.state, 12) << 1u;
+                // (what the guest has set by now and the generated code reads from 0x089B24E0 on: s0 = the
+                // state, fp = the object, f24 = the default weight -- the prologue's -- and f20 = the start;
+                // the other s registers and f21-f25 are still the caller's, as in ctx)
+                ctx.gpr[16] = l.state;
+                ctx.gpr[30] = l.object;
+                ctx.fpr[24] = l.weight_default;
+                ctx.fpr[20] = start;
+                ctx.fpr[12] = time;      // (as the guest leaves it: the new time)
+                if (!call(0x08935828u, 0x089B24E0u)) return true;
+                g.wf(l.state, 28, start);
+            } else {
+                g.wf(l.state, 28, end);   // L_1F58
+            }
+        } else if (!(time <= start) || !(start <= old_time) || old_time == time) {
+            g.wf(l.state, 28, time);
+        } else {
+            g.wf(l.state, 28, wrap != 0u ? end : start);   // L_1F58 / L_1A58
+        }
+    }
+    // L_1A5C
+    if ((l.flags & 2u) == 0u) return leave(l.flags & 2u, l.flags);
+    if (l.state == 0u) return leave(l.flags & 2u, l.flags);
+    l.time = g.f32(l.state, 28);
+    if ((g.u32(l.object, 48) & 4u) == 0u)   // L_1F74: snapped to whole frames
+        l.time = static_cast<float>(static_cast<std::int32_t>(
+            ctx.fpu_float_to_word_ct<3u>(l.time + g.f32(0x089D0000u, 8616))));
+    // L_1A84
+    l.count = g.u16(l.state, 12);
+    l.record = g.u32(l.state, 4);
+    l.cursor = g.u32(l.state, 8);
+    if (static_cast<std::int32_t>(l.count - 1u) < 0) return leave(l.count - 1u, 0x089D0000u);
+    l.one = g.f32(0x089D0000u, 8620);
+    l.i = 0u;
+    for (;;) {
+        // L_1AA8
+        const std::uint32_t end = l.record + 16u;
+        const std::uint32_t index = g.u16(end, -2);
+        const std::uint32_t bones = g.u16(l.object, 32);
+        const std::uint32_t bone = g.u32(l.object, 12) + (index << 8u);
+        const std::uint32_t next_cursor = l.cursor + 2u;
+        // The next channel's bone, asked for now (test 217): this code stalls on the data cache for a
+        // quarter to a third of its cycles (test 215's counters), and the bones are 256-byte records
+        // reached by index, out of order. Its first two lines and the one at 192 (196-215, read
+        // below). A prefetch changes no result and never faults.
+        if (l.i + 1u < l.count && (&d012_prefetch_on == nullptr || d012_prefetch_on != 0)) {
+            const std::uint32_t next_index = g.u16(end + 16u, -2);
+            if (next_index < bones) {
+                const std::uint8_t *next = psprecomp::aot_host(g.ram, g.u32(l.object, 12) + (next_index << 8u));
+                __builtin_prefetch(next + 192);
+                __builtin_prefetch(next);
+                __builtin_prefetch(next + 32);
+            }
+        }
+        // What this channel does: nothing (skip), evaluate (L_1BD0) or call 0x089B9150 (L_1F14).
+        enum class Do { skip, evaluate, call } what = Do::skip;
+        float weight = 0.0f;   // f22
+        bool check = false;    // through L_1BA8 (the zero-weight check)
+        if (index < bones) {
+            const std::uint32_t active = g.u32(bone, 196);
+            if (l.mode == 0u) {
+                weight = l.weight_default;   // (the delay slot at 0x089B1AE0)
+                if (active == 0u) check = true;
+                else if ((l.flags & 0x1000u) != 0u) {   // L_1EFC: weight 1.0, no zero-weight check
+                    weight = l.one;
+                    what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
+                }
+            } else {
+                // L_1B14
+                weight = l.weight_default;
+                if (active != 0u && (l.flags & 0x1000u) != 0u) weight = 0.0f;
+                // L_1B30: the slot by the target kind
+                const std::uint32_t kind = g.u8(end, -3);
+                std::uint32_t bit, slot, clear, high;
+                if (kind == 72u) { bit = 1u; slot = 1u; clear = 0xFFFFFFFEu; high = 0x00010000u; }
+                else if (static_cast<std::int32_t>(kind) < 76) { bit = 2u; slot = 2u; clear = 0xFFFFFFFDu; high = 0x00020000u; }
+                else if (kind == 76u) { bit = 4u; slot = 3u; clear = 0xFFFFFFFBu; high = 0x00040000u; }   // L_233C
+                else if (kind == 77u) { bit = 8u; slot = 3u; clear = 0xFFFFFFF7u; high = 0x00080000u; }   // L_2384
+                else { bit = 16u; slot = 3u; clear = 0xFFFFFFEFu; high = 0x00100000u; }
+                // L_1B5C
+                std::uint32_t slots = g.u32(bone, 200);
+                if ((bit & slots) != 0u && (high & slots) == 0u) weight = l.one - g.f32(bone + slot * 4u, 204);
+                slots &= clear;
+                slots = (slots | static_cast<std::uint32_t>(static_cast<std::int32_t>(high & slots) >> 16)) & ~high;
+                g.w32(bone + slot * 4u, 204, 0u);
+                g.w32(bone, 200, slots);
+                check = true;
+            }
+            if (check && weight != 0.0f)   // L_1BA8 (c.eq.s: +-0 equal, NaN not)
+                what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
+        }
+        const bool calls = what == Do::call, skip = what == Do::skip;
+        if (calls) {
+            // L_1F14: 0x089B9150(record, cursor, object; f12 = time, f13 = weight), back at 0x089B1F28,
+            // where the generated code reads sp+8 (i), sp+20 (count), sp+0 (the next cursor), s1 (the
+            // record's end), fp, f23 (the time), f25 (1.0).
+            g.w32(frame, 0, next_cursor);
+            g.w32(frame, 8, l.i);
+            g.w32(frame, 20, l.count);
+            ctx.gpr[4] = l.record;
+            ctx.gpr[5] = l.cursor;
+            ctx.gpr[6] = l.object;
+            ctx.fpr[12] = l.time;
+            ctx.fpr[13] = weight;
+            // (every s register as the guest has it here: if the call does not come back, the generated
+            // code continues from them -- the evaluation's carried s0, s2, s4, s6, s7 included; the
+            // reviewer, test 208)
+            ctx.gpr[16] = l.s0;
+            ctx.gpr[17] = end;
+            ctx.gpr[18] = l.s2;
+            ctx.gpr[19] = bone;
+            ctx.gpr[20] = l.s4;
+            ctx.gpr[21] = l.cursor;
+            ctx.gpr[22] = l.s6;
+            ctx.gpr[23] = l.s7;
+            ctx.gpr[30] = l.object;
+            ctx.fpr[23] = l.time;
+            ctx.fpr[24] = l.weight_default;
+            ctx.fpr[25] = l.one;
+            if (!call(0x089B9150u, 0x089B1F28u)) return true;
+        }
+        else if (!skip) evaluate_channel(g, l, end, bone, weight, ctx, memory);   // (a call or an evaluation)
+        // L_1AF8
+        ++l.i;
+        if (l.i == l.count) return leave(l.count, l.i);
+        l.cursor = next_cursor;
+        l.record = end;
+    }
+}
+
+} // namespace d012

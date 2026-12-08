@@ -1,0 +1,31 @@
+# The D012 hooks: hand-written code at labels of the main corpus, put there by
+# psp_recomp (PSPRECOMP_HOOKS_FILE, set by gen_env.sh) when it generates, or by
+# apply_hot_natives.py in a corpus generated before. Format and rules:
+# PortableKit/docs/generator-hooks.md. build.sh refuses to build a corpus that
+# lacks any of them.
+
+# Test 76 removed test 66's natives (vector angle, map records) and the map
+# path profile: measured on the Vita with them on and off, none changed the
+# frame time (test 66; test 75: map records on 65.9 ms/frame, off 65.5-66.9).
+
+# Test 228: the PCM volume loop of 0x08992C28 (29 guest instructions a stereo
+# frame, 7-8% of the map's guest instructions), eight frames at a time in NEON;
+# exact (vita/natives/d012_volume.hpp, tests/volume_test.cpp). On with
+# "Hand-written functions", in pmu.cpp's alternating windows.
+[hook 0x08992E30]
+kind = replace
+resume = 0x08992EA0
+include = d012_volume.hpp
+guard = d012::volume_on()
+call = d012::volume_loop_hook(ctx, aot_mem)
+
+# Test 230: the CPU opponent's costume. At the entry of 0x088FB934 (character,
+# costume, assist -> object row): Square in the menus picks a costume, and the
+# hook puts it in place of a CPU's 0xFF (port-src/port/host/d012_costume.cpp).
+# It never returns 1; the resume is the function's own return path.
+[hook 0x088FB934]
+kind = replace
+resume = 0x088FB9A0
+include = d012_costume_hook.hpp
+guard = d012::costume_armed()
+call = d012::costume_hook(ctx, aot_mem)

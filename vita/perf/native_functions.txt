@@ -1,0 +1,2 @@
+08935524 psprecomp_native_copy_bytes
+08935828 psprecomp_native_fill_bytes

@@ -1,0 +1,20 @@
+# The kernel plugin d012_pmu.skprx (test 212) and the game's stub library for its system call.
+cmake_minimum_required(VERSION 3.5)
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  if(DEFINED ENV{VITASDK})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain file")
+  else()
+    message(FATAL_ERROR "Set VITASDK to your VitaSDK")
+  endif()
+endif()
+project(d012_pmu C)
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+add_executable(d012_pmu main.c)
+# No C library (-nostdlib): GCC must not turn loops into memset/memcpy calls (with optimization it
+# did, for the slots' reset: "undefined reference to memset", found building with the VitaSDK).
+target_compile_options(d012_pmu PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns)
+target_link_libraries(d012_pmu SceThreadmgrForDriver_stub)  # (one import; vita-elf-create needs one)
+set_target_properties(d012_pmu PROPERTIES LINK_FLAGS "-nostdlib")
+vita_create_self(d012_pmu.skprx d012_pmu CONFIG exports.yml UNSAFE)
+# (libD012Pmu_stub.a and libD012Pmu_stub_weak.a, for the game)
+vita_create_stubs(stubs d012_pmu ${CMAKE_CURRENT_SOURCE_DIR}/exports.yml KERNEL)

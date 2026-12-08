@@ -1,0 +1,1165 @@
+Dissidia 012 native PS Vita build (graphics test 230) - everything needed to build D012Native.vpk.
+Test 230 = test 229 + the CPU opponent's costume (port-src/port/host/d012_costume.cpp, a replace hook at
+0x088FB934 in vita/perf/hooks.txt, vita/natives/d012_costume_hook.hpp). A Quick Battle CPU's costume is
+0xFF in its side record (0x09AFB8A0 + 0x1060 * side, +0x1059), so the game's lookup (0x088FB934 ->
+0x088470DC) always falls back to 1P. Square in any menu now steps a choice: the game's own, then the
+character's other costumes with a fighter row in objentry.bin (2P, 3P, the DLC costumes it has; manikins
+skipped), round again; at the VS loading screen the hook gives the CPU that costume. Checked on test 228's
+battle snapshot: Lightning (31) cycles 2, 3, her DLC costumes; Terra (11) 2, 3, 4, 5, 8, 9, 11; a player's explicit costume and assists are left alone. Compiled with the VitaSDK at -O3.
+Not known yet: whether the selection screen's preview shows it (only the battle is sure to), and Square
+counts in every menu (the game's own Square is not blocked). The log says each change and each swap.
+
+THE COSTUME TEST: Quick Battle, choose the opponent, press Square once or more, confirm; check the VS
+screen and the battle. Send log.txt ([costume] lines).
+
+(Test 229:)
+Dissidia 012 native PS Vita build (graphics test 229) - everything needed to build D012Native.vpk.
+Test 228's log (the map with four enemies, 110 paired windows; Replay 17, 28):
+- The rewritten volume loop is a gain: 0x08992C28 7,118 cycles a call against 26,544 (-19,424 +- 5), about
+  298,000 cycles a frame; the whole frame -259,000 +- 44,000 cycles (-0.6 ms; guest -0.61 +- 0.11 ms). Now
+  always on with "Hand-written functions". It now mostly waits for the sound buffer (48% data stalls), so
+  test 229 tries a prefetch in it.
+- The animation fast paths (single key, slerp) are a loss: 0x089B1994 +5,098 +- 200 cycles a call (about
+  +0.2 ms a frame), with no fewer instructions (53,228 against 53,025), so they are hardly ever taken. Test
+  229 tries them one at a time and logs how often each is reached and why it declines ([anim] lines).
+- The counters' own cost: two system calls a measured call, about 2,000-2,500 cycles. 0x08867FEC (321 calls
+  a frame) measured 3,241 cycles a call although its hand-written code is a few hundred instructions. The
+  guest time on busy scenes rose from 38.7 ms (test 214) to 40.2-41.5 ms when the brackets came in (test
+  215). Test 229 drops the functions called often (0x08867FEC, 0x0889BEB0, 0x089B2DE8): about 435 system-call
+  pairs a frame fewer, expected about -2 ms in the logged guest time WITH the plugin installed. (Without the
+  plugin the brackets cost nearly nothing: this is measurement overhead, not the game.)
+Windows now go in turns of four: none, single key + volume prefetch, none, slerp + volume prefetch (the
+[pmu-fn] and [anim] lines name them). Compiled for ARM at -O3 (the changed units, pmu.cpp); the volume test
+(with the prefetch) and the single-key test still 0 differences. A SHORT BUILD. The plugin is unchanged.
+
+THE TEST: "Hand-written functions" ON; the map with four enemies for three minutes, then Replay 17. Send
+log.txt. Judged before the test, each against its neighbouring "none" windows, a gain if below zero by more
+than twice its standard error: the single key and the slerp by 0x089B1994's cycles a call; the prefetch by
+0x08992C28's. And the guest time against test 228's 41.0 ms on the map.
+
+(Test 228: the volume loop in NEON; the counters in 16-bit pieces)
+
+(Test 227:)
+Test 227 fixes test 225's memory snapshots. SELECT also switches the equipment set in character select, so
+every L + R + SELECT changed the equipment in step with the costume, and the comparison could not tell them
+apart; and after the fourth snapshot the Vita spent 39 s comparing (reading 96 MB back), ignoring the presses
+meanwhile -- the second and third characters got none. Now a TAP ON THE REAR TOUCHPAD takes a snapshot (the
+game never sees the rear touchpad); nothing is compared on the Vita any more (the snapshots are compared on the
+PC); and the numbering goes on after the files already on the card.
+Also: test 226's hand-written slerp made 0x089B1994 14% slower (it copied the 512-byte VFPU register file in
+and out on every channel). It now works in place, with compile-time lane indices: identical to the statements
+on 6,000 random channels, and on the desktop as fast as them (128 against 125 ns a slerp channel: most of the
+cost is the math both do). Whether it gains on the Vita, the fast paths' switching shows (the same rule).
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle, character select; for each character (three if you can), changing nothing but the
+costume, and not pressing SELECT:
+  costume A: tap the rear touchpad; costume B: tap; costume A: tap; costume B: tap
+(a tap writes snap_<n>.bin in about a second; the log says "[snapshot] <n> written"). Then zip
+ux0:data/D012 (the snap_*.bin files and log.txt) and send it. Test 226's measurement can be in the same
+session (the map and Replay 17, "Hand-written functions" on).
+
+(Test 226:)
+Test 226 hand-writes the costliest part of the animation evaluator 0x089B1994: the slerp of two half-float
+keys (L_089B212C-L_089B21FC; about 2,000 instructions a channel as statements, test 223). It works on a local
+copy of the VFPU registers with the context's own lane mapping, each operation's arithmetic in the helpers'
+own order, the constant prefixes through the context's own prefix function, and leaves registers, condition
+codes and prefixes as the statements do. Exact: the old statements against the new code on 6,000 random
+channels (2,251 slerp): identical at -O1; at -O2 the only differences are a NaN's sign bit (70 values in 10
+channels; the statements alone differ between -O1 and -O2 the same way). Planted faults in either slerp
+branch are caught (17 and 26 channels). vita/natives/make_evaluate.py now puts the slerp's hook into every
+extraction. Test 225's memory snapshots (L + R + SELECT) are in this build too.
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST:
+  1. Engine settings > "Hand-written functions" ON; the map with four enemies for two minutes and Replay 17
+     through. The fast paths switch themselves every 5 s ("fast paths on/off" in the [pmu-fn] lines);
+     judged before the test: 0x089B1994's cycles a call, neighbouring windows paired, a gain if below zero
+     by more than twice its standard error.
+  2. If you have time, the costume snapshots as in test 225 (Quick Battle character select, one character:
+     costume A, B, A, B, L + R + SELECT at each).
+Send log.txt.
+
+(Test 225:)
+Test 225 starts the search for where the battle setup keeps a fighter's costume (for choosing the opponent's
+look in Quick Battle). L + R + SELECT (tap SELECT: holding it opens the settings) writes the game's memory
+to ux0:data/D012/snap_<n>.bin (24 MB, about a second); after every fourth snapshot the last four are compared
+and the bytes that follow the costume are logged ("[snapshot] candidate ..."). Test 224 measured: the whole
+hand-written 0x089B1994 against the generated code, the map: cycles a call -3.6% (t -5.9, a gain by the
+rule), about 0.15% of a frame; Replay 17: -6.5% (t -1.1, not a gain). The game no longer flips "Hand-written
+functions" itself. Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle, character select. Pick one character and stay on it:
+  1. its costume A selected: L + R + SELECT; wait until the log could have "[snapshot] 1 written" (2 s)
+  2. switch to costume B:  L + R + SELECT
+  3. back to costume A:    L + R + SELECT
+  4. costume B again:      L + R + SELECT
+Change nothing else in between (the same character, the same cursor). Then the same four steps once more
+with a second character, if you can. Send log.txt (the snapshot files can stay on the card).
+
+(Test 224:)
+Test 223 measured: three quarters of 0x089B1994's time is its channel evaluations (838 cycles each, about 70
+a call), most of it the multi-key (slerp) channels at about 2,000 instructions each -- and those still ran
+the statements extracted in test 207, from before test 211's VFPU prefix change: with "Hand-written
+functions" on, the function never got test 211's gain. The statements are extracted again from the current
+generator's code (1,438 lines instead of 1,984). Exact: old and new run on 6,000 random channels of every
+interpolation type (2,251 slerp, 4,708 with two or more keys): 0 differences; a planted fault is caught in
+2,656. The single-key path against them: 0 differences in 20,000.
+The measurement: the game now flips "Hand-written functions" itself every 5 s, and each [pmu-fn] line says
+"hand-written on" or "off": the whole native 0x089B1994 against the generated code. Judged before the test:
+0x089B1994's cycles a call, neighbouring windows paired, a gain if below zero by more than twice its
+standard error. Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: the map with four enemies for two minutes and Replay 17 through. Send log.txt.
+
+(Test 223:)
+Test 223 measures where 0x089B1994's time goes before more of it is rewritten. Test 222's single-key path cut
+the function's instructions by 12% on the map but not, by the rule, its cycles: it was chosen for being the
+commonest channel, not the costliest. On one call in 16, the counters now bracket the whole call
+([pmu-fn] 0x1994A000), every channel's evaluation (0x1994B000), and an empty bracket after each (0x1994C000:
+what the measuring costs, subtracted). The loop's own time is the rest. Nothing else changes.
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: "Hand-written functions" on; the map with four enemies for two minutes. Send log.txt.
+
+(Test 222:)
+Test 222 starts the real rewrite of the animation evaluator 0x089B1994's channels (test 207's native kept
+the generated statements for them). Its commonest channel is now hand-written: a single key of half floats,
+interpolation type 0, written whole -- about 70% of the channels evaluated on the map (737 of 1,018 a
+frame). Exact: tested channel by channel against the generated statements (20,000 random channels, 9,815
+through the new path, every kind, weights 1, 1.5, inf, NaN..., both blend modes: memory, VFPU registers and
+loop state identical; a deliberately planted fault is caught: 586 differences). Next: the slerp channels.
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: Engine settings > "Hand-written functions" ON; the map with four enemies for two minutes and
+Replay 17 through. The new path switches itself on and off every 5 s ("fast path on/off" in the [pmu-fn]
+lines); judged before the test: 0x089B1994's cycles a call, neighbouring windows paired, a gain if the mean
+difference is below zero by more than twice its standard error. Send log.txt.
+
+(Test 221:)
+Test 221 fixes test 220's glyph cache, which its second session did not find (no "read back" line; the menu
+after the save load stalled 527 ms again). Test 220 wrote a .new file and renamed it, and said nothing when
+there was no file, when it was ignored, or when writing failed. Now it writes straight to the file (a file
+cut short is read up to the cut) and logs each of those: "[font] glyph cache: none on the memory card yet",
+"... read back: ...", "... ignored: ...", "... written: N KiB", "... could not be written: <reason>".
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: start the game, load your save, and stay in the main menu until the log would have "[font] glyph
+cache written" (ten seconds is enough); quit; start again and load your save. Send BOTH logs.
+
+(Test 220:)
+Test 220 keeps the glyph cache on the memory card (ux0:data/D012/glyph_cache.bin). The console's font library
+takes about 0.5 ms a glyph, and the menu after loading a save asks for hundreds at once inside one of the
+game's calls (test 219: 525 ms in sceFontGetCharGlyphImage). The same text lands at the same positions every
+session, so from the second session on those glyphs come from the file, read once at the first text drawn.
+Written by a thread of its own every 10 s when something was added; at most 4 MB; another font's or a damaged
+file is ignored (tested: round trip identical; another font 0 entries read; a file cut in half read up to
+the cut, no crash). Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD.
+
+THE TEST: start the game and load your save; wait ten seconds in the main menu (the cache is written); quit;
+start again and load your save again. The second time, the log's start says "[font] glyph cache read back",
+and the menu should come up without the stall. Send that second log.txt.
+
+(Test 219:)
+Test 219 fixes the freeze near a battle's end in test 218's log: 1.5 s without a frame, all of it inside
+sceIoReadAsync (848 + 522 ms of silence). A small read (under 64 KB) was done in place, inside the call; the
+disc image has one lock, held a MiB at a time by the reader thread working through the game's large reads,
+so a small read in place waited for it with every guest thread held. Now a small read is done in place only
+while the reader is idle; otherwise it queues behind the reader's work (the same order of reads), the call
+returns at once, and if the game waits for the data, it waits in the kernel, the audio thread running. A
+read in place that still takes over 100 ms is logged ("[io] sceIoReadAsync read ... in place").
+Test 218's renderer change works: a 410 ms renderer stall at 400 s left the music playing.
+Compiled with the VitaSDK for ARM at -O3. A SHORT BUILD. The plugin is unchanged.
+
+THE TEST: Replay 17 played through to its end (where it froze), and a battle of your own to its end.
+Send log.txt.
+
+(Test 218:)
+Test 218: three things.
+- Mispredicted branches per function: the per-function counter lines ([pmu-fn]) give mispredicted branches
+  a call instead of instruction-cache stalls (the frame's [pmu] line still has all six measurements).
+- The renderer wait: sceGeListSync waits for the renderer directly for up to 20 ms, as before; a longer
+  wait (a stall: test 217 had one of 334 ms, 186 ms of silence) goes to the kernel, so the game's audio
+  thread runs meanwhile. Normal frames (at most ~11 ms of waiting) are unchanged.
+- "[audio] ran dry" lines now name what the game core was doing in that second, short gaps included (the
+  ones after loading a save, about 100 ms, were too short for a [hitch] line).
+All compiled with the VitaSDK for ARM at -O3: no errors or warnings in the changed code.
+A SHORT BUILD (host files only). The plugin is unchanged (keep it installed).
+
+THE TEST: "Hand-written functions" on; load your save (twice if you can), the map with four enemies for two
+minutes, and Replay 17. Send log.txt.
+
+(Test 217:)
+Test 217 goes back to the list of functions kept whole in locals (test 216's @all measured slower: the map's
+cycles a frame +4.8%, data-cache stalls 10.1 -> 13.0%, instruction-cache 10.7 -> 13.6%, game thread +1 ms),
+and adds prefetching to the hand-written 0x089B1994: at each channel, the next channel's bone is asked for
+while this one is evaluated (test 215: this code stalls on the data cache for a quarter to a third of its
+cycles). A prefetch changes no result. It runs only with "Hand-written functions" on.
+Measured without the frame times' noise: the prefetch has its own switch, which the game flips every
+5-second report (with the plugin), and each [pmu-fn] line says "prefetch on" or "off" and gives the
+function's cycles, data-stall cycles and instructions a call. Neighbouring windows play nearly the same
+scene: pairs of them are compared (a paired t-test on cycles a call; a gain counts if it is below zero by
+more than twice its standard error, decided before the test).
+THE BUILD IS A FULL ONE (the game code is regenerated). The plugin is unchanged.
+
+THE TEST: switch Engine settings > "Hand-written functions" ON, then the map with four enemies for two
+minutes and Replay 17 played through. Nothing else to toggle. Send log.txt.
+
+(Test 216:)
+Test 216 keeps every function's guest registers in locals across its blocks (PSPRECOMP_FUNCTION_LOCALS=@all,
+vita/perf/gen_env.sh), instead of only the ~30 hottest: no register reloads at each block, stores only at
+calls and exits. Tried in tests 98 and 109 and no faster then, but measured now with the counters, which
+show what frame times could not: the instructions, and the stalls on the instruction and data caches. Test
+215's per-function counters stay, so the [pmu] and [pmu-fn] lines compare directly with test 215's log.
+Checked: all 113 units compile; difftest, full comparison, at -O3 (as built), the current setting against
+@all: units 0103 and 0107 identical, chain and no-chain. At -O3 the code grows (unit 0103 +9.4%, 0107 +3.7%):
+the instruction-cache stalls may rise; the counters show whether fewer reloads outweigh that.
+THE BUILD IS A FULL ONE (the game code is regenerated). The plugin is unchanged.
+
+THE TEST: as with test 215, the map with four enemies for a minute and Replay 17. Send log.txt.
+
+(Test 215:)
+Test 215 measures where the game core's data waits come from. Test 212's counters: 14-18% of its cycles
+stall on the data cache. Seven of the hottest functions (vita/pmu_functions.txt: the frame update
+0x0883C2E8, the two animation functions, 0x08867FEC, 0x0880EA20, 0x0889BEB0, 0x088D16F4) are wrapped by
+vita/apply_pmu_bracket.py in a counter slot; the plugin adds up each one's cycles, instructions and
+stall cycles. Test 213's hot layout stays (it grouped the 2,028 running functions in one 4.9 MB block;
+no measurable change in the instruction-cache stalls).
+THE BUILD IS A FULL ONE, and THE PLUGIN CHANGED: copy the new d012_pmu.skprx to ur0:tai/ and reboot.
+
+(Test 214, the renderer:)
+Test 214 fixes the gateway's missing picture on the world map (the inside of the arch). Test 195 had the
+screen keep track of exactly what was drawn on it since its last copy, but repeated draws (most of the
+terrain) did not count, so an effect reading the screen could get an old copy without them. The screen is
+back to how it was before test 195 (the swirl's fix, test 196, stays), and repeated draws now count for
+off-screen buffers too. Short build.
+
+THE TEST: the map with four enemies for a minute and Replay 17. Every 5 s, a [pmu-fn] line per function:
+its calls a frame, its share of the frame's cycles, and its own data- and instruction-cache stalls.
+Each call costs two system calls: frame rates in this build are a little lower. Send log.txt.
+
+THE TEST: look at a gateway on the world map; enter it. Send log.txt if anything looks wrong.
+
+Test 212 brings back the performance counters, done properly: the kernel plugin d012_pmu.skprx now
+programs and reads the Cortex-A9's counters itself, in kernel mode, on the game thread's own core
+(a system call), instead of trying to open them to user mode (tests 100-106: that bit never reached the
+game's thread). The game finds the plugin by itself and only then calls it; without it, nothing changes.
+build.sh builds the plugin first (build/d012_pmu.skprx); if that fails, the game builds without the
+counters (build/pmu_plugin.log). No game code changes: a short build.
+
+INSTALL THE PLUGIN: copy build/d012_pmu.skprx to ur0:tai/ on the Vita, add the line
+    ur0:tai/d012_pmu.skprx
+under *KERNEL in ur0:tai/config.txt, and reboot. (Take the line out and reboot to remove it.)
+
+THE TEST: the start of log.txt says "[pmu] d012_pmu.skprx found" (or why not). Then the map with four
+enemies for a minute, and Replay 17: a [pmu] line every 5 s gives, per frame, the game core's cycles and
+instructions, and how many cycles stalled on the data cache, the instruction cache and the TLBs. Send log.txt.
+
+Test 211 is a recompiler change for the whole game code, from test 210's counting build: VFPU prefixes
+known when the code is generated are put into it as constants. The counts (the map, 15.2 million ARM
+instructions a frame in the game code) put 32% in the VFPU/FPU helpers, and over half of that in decoding
+VFPU prefixes lane by lane at run time (apply_vfpu_source_prefix_ct alone 1.6 million a frame), although
+the prefix is a constant written one line earlier. Now the helpers take a known prefix as a template
+argument (the same code; the compiler folds the decoding away), and the recompiler passes it wherever it is
+established in the same block: all 1,756 vdot/vscl/vcmov operations, 98 prefixed reads, 9 prefixed writes.
+Checked: the helpers, known against run-time prefix, 4,000 random cases (identical but for two NaNs of the
+other sign); every one of the 3,410 known values in the game code backed by the prefix write or consuming
+operation before it in its block; the VFPU fuzz test in the game's configuration (vita+host, seeds 1-3)
+the same as test 210's; the difftest (every register and all memory) of units 0107 and 0104, the most
+changed, identical. Two bugs were found and fixed on the way (see vita/CHANGELOG.md).
+THE BUILD IS A FULL ONE (the recompiler and a header of the game code change).
+
+THE TEST: Replay 17 and the map with four enemies, as usual. Send log.txt.
+
+Test 210 continues with the music's stutter. Test 209 cut the silence at Replay 17's start from 1,080 to
+290 ms. What remained at the battle replay menu was one system call: the save list (the replays, read for
+the menu) was read inside sceUtilitySavedataInitStart, 376 ms with every game thread held, the audio thread
+with them. On a PSP that call returns at once and the game polls while the utility works; now the list is
+read beside the game, and shown at the first poll after it is done (loads and saves already worked so).
+The stall at start-up (1.96 s, mostly one loop of the game's at 0x08933328) is not this kind and stays.
+One host file changes: a short build.
+
+THE TEST: open the battle replay menu (from the main menu, and after leaving story mode), start Replay 17,
+and listen for the stutter. Send log.txt.
+
+Test 209 goes after the music's stutter, and turns "Hand-written functions" off by default.
+- The stutter: test 208's log shows the audio output running dry (230-930 ms of silence) exactly during the
+  stalls without frames at menu and replay starts. All the game's threads share one host thread; the game's
+  audio thread sleeps in short delays between its outputs, and in a long stretch of game code (loading,
+  heavy frames) it was woken only when the kernel's own clock caught up with its deadline -- that clock
+  advances 1 ms per check point (every 20,000 dispatches) while real time runs on. Now at each check point
+  a thread whose delay has ended in real time is woken, and gets the core if its priority allows, as the
+  PSP's preemption would. Only delays: the kernel's clock, vblanks and the time the game reads are as
+  before. (sceKernelDcacheWritebackAll, prominent in those stalls, does nothing: its share was other threads
+  running while it returned.)
+- "Hand-written functions" is off by default (the reviewer): the hand-written 0x089B1994 is exact but its
+  gain is at most a few percent of that function, under the variation between sessions.
+Host files only: a short build.
+
+THE TEST: start a few menu tracks, open the battle replay menu and start Replay 17: does the music still
+stutter at their start? Send log.txt (the "[audio] ran dry" lines).
+
+Test 208 fixes test 207's hand-written 0x089B1994 where the reviewer found a gap, and tests that path:
+- When a call the native makes does not come back (a thread switch inside the callee, or the chain's depth
+  limit), the generated code takes over from the state the native wrote out. That state was incomplete:
+  before 0x089B9150 the s registers the evaluation carries (s0, s2, s4, s6, s7) and s3 were missing, and
+  before 0x08935828 (a looping clip's cursors cleared) fp (the object) and f24 (the default weight) were
+  missing -- the generated code would have continued with the caller's fp. Now all are written out.
+- The difftest gained --fail-call: the native's call fails, the generated code finishes the job, and the
+  result is compared with the generated code alone. It caught the missing fp/f24 (and a deliberately broken
+  hand-over); the missing s registers turned out unread before written on every path, but are now passed.
+- Memory is now addressed as the guest does, base register plus offset (a pointer at the top of the RAM
+  window ran past its end in the generated code and wrapped to RAM's start in the native).
+Checked: 0x089B1994 against its generated code, everything callers and callees can see, normal runs seeds
+1-3 (600 trials), the hand-over at each call seeds 1-2, chain mode each kind: identical.
+Three units of the game code compile again (a short build).
+
+THE TEST: as for test 207: Replay 17 twice ("Hand-written functions" on, then off), the map with four
+enemies on and off. Send log.txt.
+
+Test 207 is the reviewer's step 3: 0x089B1994, the animation evaluator (10% of the game thread on the map
+with four enemies), rewritten by hand. With "Hand-written functions" on it runs as C++ written from its
+decompilation: the clip's time, the channel loop, the bones, the blend weights and the calls to the two
+functions it uses, with everything the guest kept on its stack or in scratch registers held in C++ locals
+and never written; each channel's keys, interpolation and write into the bone come from the generated
+code's own statements (exact). Off, the generated code runs.
+Checked with the difftest in its new --abi mode (what callers and callees can see under the PSP calling
+convention: at the return v0, v1, the saved registers, sp, the PC; at each call its arguments; all memory
+but the function's own dead stack frame): 1,000 trials under five seeds without chaining and 800 in chain
+mode, identical; two deliberate faults, one in each part, caught at once; the rest of its unit (72
+functions) unchanged.
+The hand-written functions' files and the hook script change: three units of the game code compile
+again (a short build).
+
+THE TEST: Replay 17 twice, once with "Hand-written functions" on, once off; the map with four enemies, on
+and off. Send log.txt.
+
+Test 206 finds where the stutter at the start of music tracks comes from, and takes test 204's copies out.
+- "[audio] ran dry" lines: a second in which the game was writing sound but the output still ran out of
+  samples, with how many ms of silence. The audio output always counted this, but only said so with audio
+  tracing on, so no log has shown a stutter until now. Seconds of plain silence are not reported.
+- Test 205 measured the local context copies of 0x089B1994 and 0x089B2DE8: no gain (the map 39.7 ms a frame
+  on the game thread with them against 39.4 without; Replay 17 36.5 against 36.4), so they are out
+  (the reviewer's rule); the check and guard stay in the script for later use.
+The game code's unit 0107 compiles again (the copies are gone): a short build.
+
+THE TEST: start a few menu tracks (the stutter at their start), and play as usual. Send log.txt.
+
+Test 205 closes the reviewer's three gaps in test 204's local context copies (0x089B1994, 0x089B2DE8):
+- The build stops if a copy would pass the context to anything not wrapped (an import, an extra
+  instruction, a native, a new kind of runtime call): today there is no such place; a future regeneration
+  cannot add one silently.
+- A guard writes the copy back to the real context when the function is left by any route (a return or an
+  exception), and is disarmed while a call works on the real context, so a call that throws leaves the
+  real context with the callee's state.
+- The copying cost: by test 203's call counters 0x089B1994 runs 12-22 times a frame and 0x089B2DE8 16-43,
+  so at most about 650 copies of 848 bytes a frame (about 0.2 ms) counting every inner call once.
+Checked: the difftest of unit 0107, 0 of 73 functions differ (both modes), both functions identical in 60
+trials; a fault in a copy is caught; an unwrapped call injected into the function stops the build.
+The disc image is a plain .iso, so the disc reader's 0x58 stays (with a CSO, it would go just below the
+mixer). One unit of the game code compiles again: a short build.
+
+THE TEST: as for test 204: Replay 17 twice, "Hand-written functions" on and off; the map with four
+enemies, on and off. Send log.txt.
+
+Test 204 is the reviewer's step 3, first form: the two animation functions that lead every map and battle
+profile, 0x089B1994 and 0x089B2DE8, run as a rewritten copy whenever "Hand-written functions" is on.
+The copy keeps the emulator's context in a local variable instead of reaching it through memory: in the
+generated code every write to game memory could, for the compiler, change the context, so it reloads the
+VFPU registers, the FPU condition and the rest after each one; the local copy cannot be touched by those
+writes, so they can stay in registers. The game's own logic is unchanged, so the results are identical:
+the difftest compares the whole unit (73 functions, both modes) and these two in 60 trials each, all
+identical; a deliberate fault in either copy is caught at once, so the copies really run in the test.
+Test 203 measured: the two older hand-written functions, Replay 17 played twice, on 34.7 ms a frame on the
+game thread against 36.2 off; the map unchanged. One unit of the game code compiles again: a short build.
+
+THE TEST: Replay 17 twice, once with "Hand-written functions" on, once off; the map with four enemies,
+on and off. Send log.txt.
+
+Test 203 prepares the reviewer's step 3 (the hand-written rewrite of the animation functions) and lets the
+two hand-written functions already in the game be compared off and on in one session:
+- Engine settings, "Hand-written functions": on (as before), the functions rewritten by hand (0x0889DC30
+  and 0x08867FEC so far) run in place of the generated code; off, the generated code runs.
+- The hook can give a hand-written function the runtime, so one can call other game functions itself
+  (0x089B1994 calls 0x089B9150).
+Test 202 measured, Replay 17 only (the logs name the replay): "Jump tables called directly" on 32.7 ms a
+frame on the game thread against 37.1 off in one session (median 28.7 against 26.6 fps); the map with four
+enemies unchanged by it (39.0 against 38.5). It stays on.
+The hand-written functions' header changes: three units of the game code compile again (a short build).
+
+THE TEST: Replay 17 with "Hand-written functions" on, then off, then on, in one session. Send log.txt.
+
+Test 202 is test 201 with "Jump tables called directly" ON by default (Engine settings turns it off). The
+reviewer's condition is met: the difftest over every unit that has a recognised jump table (37 of 113; the
+other 76 have none, so nothing in them can take the direct call), direct calls off against on, both modes:
+every difference is the intended direct call to a jump table's case, in a function with a table or calling
+one, returning properly to the caller; the one other (0x08980648) differs even against itself. All 77
+recognised table jumps are tables (none loads its target through sp). Test 201 measured it: the map with
+four enemies 38.9 ms a frame on the game thread with it on, against test 200's 41.6 off; a battle 32.7 ms
+on against 37.1 off in the same session.
+Only host files change: a short build.
+
+THE TEST: play as usual: battles (are the models there?), the map with four enemies. Send log.txt.
+
+Test 201 is test 200 with the replay-menu stall fixed again. Leaving story mode (the music changes, the game
+autosaves) the disc was read at about 1 MB/s (1.5 MB in 1.4 s; test 111: 0.17 s), in tests 193 and 200 at
+both -O3 and -Os: the disc-reading thread ran at the default priority on the system core, below ATRAC's
+decoding ahead, which runs raised since test 191, and the SAS mixer. Now it runs above both (0x58): it mostly
+waits for the memory card, so it takes little from them. Only one host file changes: a short build.
+Test 200's results: -O3 is clearly faster than -Os, so -O3 stays (the reviewer's step 4: code size is not
+what the game thread waits on). Back to GENERATED_OPT=3 in the .bat.
+
+THE TEST: leave story mode to the main menu and open the battle replay menu. Send log.txt.
+
+Test 200 makes test 199's direct jumps safe, as the reviewer asked. Test 199 told a return from a jump by
+comparing with $ra, but a function can return through another register (move t0, ra ... jr t0), and such a
+return would again have run as a nested call (test 198's bug). Now only a jump the recompiler recognises as
+a jump table's -- a jr through a register loaded just before, after a bounds check (sltiu) and a lui, like
+0x089A12FC's -- is called directly; every other jump that leaves its function goes to the dispatcher as
+before. 77 such jumps in the game code; 18,991 other jr untouched.
+"Jump tables called directly" is OFF at every start: the difftest over every unit has not run yet (so far
+units 0102, 0103 and 0107, in both modes: identical to test 196's but for 0x089A12FC's one direct call).
+Turn it on in Engine settings to compare within a session. THE BUILD IS A FULL ONE (the recompiler changed).
+
+THE TEST: Replay 17 with "Jump tables called directly" off, then on, then off; and a battle with it on:
+are the models there? Send log.txt.
+
+For the reviewer's step 4 (-Os): this source also accepts GENERATED_OPT=s. In update-d012-build-lines.bat,
+change GENERATED_OPT=3 to GENERATED_OPT=s for one build (a full one), run Replay 17 and the map with four
+enemies, and compare with the -O3 build's log. The log's start says which level it is.
+
+Test 199 fixes test 198, which broke battles (character models missing) and was slower. Test 198's direct
+call for jumps that leave their function also took ordinary returns: when a function returned to a caller
+outside itself, the caller's remaining code ran as a new nested call instead of being returned to. Now
+only a real jump (its target is not the return address in $ra: a jump table's case) is called directly;
+returns are returns, exactly as before test 198. Checked with the difftest, which runs calls between
+functions for real: test 198's code fails it (functions making calls they should not); test 199's code
+is identical to test 196's in units 0102 and 0107 (both modes), and in unit 0103, which holds the jump
+table 0x089A12FC and its cases, only that function differs, by the one direct call to its case.
+"Jump tables called directly" stays in Engine settings. THE BUILD IS A FULL ONE (the recompiler changed).
+
+THE TEST: a battle: are the models there? Then Replay 17 with "Jump tables called directly" on, off and on
+again in one session, and the map with four enemies. Send log.txt.
+
+Test 198 is the reviewer's step 2: the biggest cause of the dispatcher's entries, fixed. About 610 entries a
+frame in battle came mostly from one jump table: 0x089A12FC, a 22-way switch called about 1,660 times a frame,
+jumps to case code outside its own function, which the generated code could not reach, so it went back to
+the dispatcher, and the caller's return after it too (0x0899FE0C, 0x0899FE58, 0x089A13E4-0x089A1438). Now a
+jump that leaves its function calls its target directly through the runtime's table (a tail call), and the
+callers' chain stays whole. What the game does is unchanged.
+
+A new switch in Engine settings, "Jump tables called directly", turns it off and on within a session, as the
+reviewer's method asks. THE BUILD IS A FULL ONE (the recompiler and a header of the game code change).
+
+THE TEST: Replay 17 with "Jump tables called directly" on, then off, then on again, in one session; and the
+map with four enemies (the map mark), the switch on. Send log.txt: the [dispatch] line shows the entries a
+frame, the [perf] lines the game thread.
+
+Test 197 is test 196 with the game thread's waiting measured exactly. In heavy battle moments about 30%
+of the game thread was not game code: "waiting" 17%, sceGeListSync 6%, audio output 4%. "Waiting" was
+miscounted (it took the 8 ms after every idle stretch), and idle time inside a blocking call (audio
+output) was counted as that call. Now "waiting" in [hot] is only time with nothing to run, and an
+"[idle]" line every 5 s gives that time in ms a frame by what ended it: the vertical blank, a host
+wait (a GPU sync, a file read), a delay (audio pacing), a semaphore, an interrupt. Only host files
+change: a short build.
+
+THE TEST: a heavy battle (the battle mark), as usual. Send log.txt.
+
+Test 196 fixes the swirls (entering a gateway, starting a battle). They draw the new frame reading the picture
+shown (the other display buffer); the renderer took that picture for the screen being drawn, so it copied
+the screen and split the scene for nearly every piece of the swirl (11 fps). Now the picture shown is read as
+it is. The GPU profile shows on the status screen's test line (test 195). Short build.
+
+THE TEST: enter a gateway on the world map and start a battle; the swirls should run at full speed. Send
+log.txt.
+
+Test 193 is test 192 with one more ATRAC call that no longer waits, and the log saying the game code's
+optimization level.
+- A correction: test 192 was never built at -Os. update-d012-build-lines.bat passes GENERATED_OPT=3,
+  which overrides build.sh's default, so tests 191, 192 and 193 are all -O3 (and this CMake accepts only
+  0-3). The differences between tests 191 and 192 (map with four enemies 41.8 and 45.5 ms a frame on the
+  game thread, with three 38.1 and 38.9, battle with assists 39.0 and 41.1) are between two sessions of
+  the same settings: the same scene varies by up to about 4 ms from one session to the next. -Os is
+  still untested. The log now says the level at start: "Game code compiled at -O3".
+- The dispatcher measured: about 320-350 entries a frame, 54% of them returns: some 0.1 ms. Nothing to
+  win there; the profiles' 21% was game code in the functions it entered, not time in it.
+- ATRAC: the game still waited 6-45 ms a second for decoding ahead. sceAtracAddStreamData, which the
+  game calls right after each frame it decodes (while the next is decoding), no longer waits: it only
+  touches the stream buffer. The "[atrac]" line now also names the call that waited longest.
+
+THE TEST: the map with four enemies and with three (the map mark), a battle (the battle mark), Replay 17.
+Send log.txt.
+
+Test 192 is test 191 with three changes for the game thread, each with its own figure in the log.
+1. ATRAC: test 191's log had almost every frame decoded ahead and ready, but the game waiting 13-42 ms a
+   second for the decoding ahead: every ATRAC call waited for a frame being decoded, also the calls that
+   never use the decoder. Now ten of them (stream info, remaining frames, next sample, decode position,
+   loop status and the like; checked through their helpers) take the lock but do not wait for the
+   decode. The "[atrac]" line's waiting figure shows what is left.
+2. The dispatcher: test 191's "[dispatch]" line never appeared (its counter was in only one of the
+   runtime's three dispatch loops, not the ones the game runs). Now counted in all three, and in calls
+   through a register (jalr) and direct calls that leave the fast path.
+3. The game code compiled at -Os (smaller code): does the game thread get faster? GENERATED_OPT=2 gives
+   -O2 again.
+THE BUILD IS A FULL ONE: -Os compiles every unit of the game code anew.
+
+THE TEST: the same as test 191, the same saves and places: the map with four enemies and with three (the
+map mark), the battle with many assists and with none (the battle mark), Replay 17. Send log.txt.
+
+Test 191 is test 190 with the first two steps of the reviewer's plan for the game thread.
+1. ATRAC decoding ahead, measured and given its own priority. Test 190's log: sceAtracDecodeData still
+   0.9-3.3 ms a frame on the game thread in battle, though every frame is meant to be decoded ahead on
+   the system core, and nothing said why. Now an "[atrac]" line every 5 s says where the frames came
+   from: decoded ahead and ready, decoded on the game thread (and the ms there), warm-ups after seeks,
+   and the ms the game waited for decoding ahead. The decoding-ahead thread now runs at priority 0x50,
+   above the SAS mixer (0x60) on the same core ("[atrac] decoding ahead on the system core, priority
+   0x50" at the first track).
+2. The dispatcher, counted. The profiles' "21% knew only the function the dispatcher entered" is game
+   code in functions the dispatcher entered (so the profiler knew no callers), not time in the
+   dispatcher; what that costs depends on how often it enters functions. A "[dispatch]" line every 5 s
+   (beside [hot]) says how many entries a frame, how many of them are returns (to the address in $ra),
+   and the addresses entered most, so each can be traced to its cause (a return, a call through a
+   register, a jump table).
+3. Step 3's question first: a "[calls]" line every 5 s says how many times a frame 0x089B1994 and
+   0x089B2DE8 (the two that lead every map and battle profile) are called. Enemies keep running out of
+   view, so what the camera shows says nothing; the calls a frame follow the characters that exist, and
+   with their share in [hot] give the cost per call. A counter at each one's entry (a hook that counts
+   and lets the generated code run: vita/natives, apply_hot_natives.py).
+Step 4, the game code at -Os, comes as its own build (compile options cannot change within a session).
+apply_hot_natives.py changes: the regeneration step runs, and one unit of the game code compiles again
+(unit 0107): a short build.
+
+THE TEST: Replay 17, a minute, with the [hot] lines on as usual. Then a replay or battle with more
+characters in it (assists) and one with fewer, and the overworld in an area with its enemies and once
+they are beaten. Send log.txt.
+
+Test 190 is test 189 without test 188's list measurement, which made the list reader slower (28 to 40 ms
+of work a frame), so the game waited on it and the frame rate fell. And the display-list compiler's shadow
+check is on (one called list in 1009): the renderer's 5-second lines say how many replays of called lists
+came out exactly as decoding them, before replaying is used for real. "Set the clocks" stays. Short build.
+
+THE TEST: Replay 17, a minute. The frame rate should be back to test 185's. Send log.txt.
+
+Test 131 is test 130 with two corrections to the compiler shadow check, from test 130's log. What made
+list calls not compilable was almost never a nested call (1%) but palette loads (49%) and texture flushes
+(50%): in this renderer neither acts on memory (a palette load notes how much palette the drawing thread
+will read; a texture flush does nothing), so they are now state like any other. And in Replay19 most
+mismatches were the draws' own addresses: lists that draw from the vertex address their caller left, or
+set it over the caller's BASE or offset; a draw's addresses are now recorded relative to what its call
+inherited. The check stays on at every start. Only host files change: a short build.
+
+THE TEST: at 444 MHz, Replay17, Replay19 and some map. Send log.txt.
+
+Test 130 is test 129 with one more line from the compiler shadow check: what makes list calls not
+compilable, by command (call, jump, palette load, transfer, ...). Test 129's check replayed every checked
+call exactly, but found about a quarter of list calls on the map and close to half in Replay17 not
+compilable. Only host files change: a short build.
+
+THE TEST: at 444 MHz, Replay17 and some map ("Compiler shadow check" is now on at every start, while the
+compiler is being built; it checks one list call in 251 and costs little). Send log.txt.
+
+Test 129 is test 128 with the list census removed (its questions are answered; tests 122-125 in the
+changelog) and the compiler shadow check recording what a list's commands write, not what changed. Test
+128's check replayed 82-95% of calls exactly; the rest were values a list sets that its caller had set
+already (texture, mostly), which a record of "what changed" cannot hold. Now each draw's record is every
+byte of the draw state the list's commands so far can write, taken from a table the renderer builds by
+probing its own state once (a short pause the moment the check is switched on). Lists with commands a
+replay cannot stand for (nested calls, jumps, palette loads, transfers) are counted as not compilable.
+Only host files change: a short build.
+
+THE TEST: at 444 MHz, switch "Compiler shadow check" on (off at every start), then Replay17 and some map.
+Send log.txt.
+
+Test 128 is test 127 with the compiler shadow check's comparison corrected and explained. Test 126's
+check (run at 4 fps) found 99-100% of list calls with a record of the same structure and 91-92% of them
+replayed exactly. Two counters in a draw's state (environment_version, material_version) move whenever the
+lighting or material registers change; a replay sets them anew, as decoding does, so they are now left out
+of the comparison, as the state version already was. A second line names the fields that still mismatch.
+And each shadow line is logged once (test 126 logged them twice). Only host files change: a short build.
+
+THE TEST: at 444 MHz, switch "Compiler shadow check" on (off at every start; leave "List census" off), then
+Replay17 and some map. Send log.txt.
+
+Test 127 is test 126 with its compiler shadow check made affordable. Test 126 checked every list call
+(about 1,500 a frame), taking and comparing a 928-byte state several times on each: the list reader ran
+about 14 times slower, and the map at 4 fps. Now one call in 251 is checked, about six a frame: on a PC the
+same lists decode 9% slower with it on, against 14 times in test 126. The per-second [perf] line keeps the
+CPU's speed by a timed loop ("loop N/us"). Only host files change: a short build.
+
+THE TEST: at 444 MHz, switch "Compiler shadow check" on (off at every start; leave "List census" off), then
+Replay17 and some map. Send log.txt.
+
+Test 126 is test 125 with the display-list compiler's shadow run (stage 1): with Engine settings, "Compiler
+shadow check (slows the list reader)" on, each model list the game calls has its effect recorded (the
+state each of its draws has, and the state it leaves, as bytes that differ from the state it was called
+with), and every later call of the same structure (its words, bone data masked) replays that record beside
+the normal decoding and compares, draw by draw and at its return. Nothing drawn changes; a "compiler
+shadow:" line counts exact replays and mismatches. And the per-second [perf] line adds the CPU's speed by
+a timed loop ("loop N/us"), which goes with the real clock whatever sets it (PSVshellPlus's clock never
+showed in the power service's figure). Only host files change: a short build.
+
+THE TEST: switch "Compiler shadow check" on (it is off at every start), then Replay17 and some map. Send
+log.txt.
+
+Test 125 is test 124 with the list census off unless switched on (Engine settings, "List census (slows
+the list reader)", off at every start): it hashes, copies and compares every called list's words, which
+cost the list reader several ms a frame, so test 124's reader times are no baseline. With it off the
+renderer is test 124's (opaque check remembered) and its times are the baseline for stage 1 of the
+display-list compiler. Only host files change: a short build.
+
+THE TEST: Replay17 at 444 MHz, then Replay17 at 333 MHz (the CPU clock only; the log's [perf] lines say
+the clocks), census off. Send log.txt.
+
+Test 124 is test 123 with two changes. Test 119's opaque check no longer looks at every vertex every
+frame: its answer is remembered by vertex address, count, stride and colour format, used with a look at
+three vertices and looked at whole again at least every 32 frames (in test 123's heaviest scenes it read
+62,000-65,000 vertices a frame, and the drawing thread's "its programs" stage had grown to 22-25%). And the
+list census adds what changes between frames: for each list whose first call in a frame differs from the
+frame before's, how many words differ, which commands they belong to, whether its length changed, and
+whether it is as two frames before. Only host files change: a short build.
+
+THE TEST (about ten minutes): as for tests 122 and 123: a battle with assists or a summon, the high-poly
+battle, some map. Send log.txt.
+
+Test 123 is test 122 with three more counts on its second "lists:" line: the share of the command words the
+list reader reads that are in the game's called model lists (the decoding a compiler would skip), each
+list's first call in a frame against its first call in the frame before (test 122 compared every call
+with the one before it, in the same frame too), and whether the lists' vertices are as the time before
+(looked at on one call in eight of each list). Drawing is as in test 122. Only host files change.
+
+THE TEST (about ten minutes): the same as test 122's: a battle with assists or a summon, the high-poly
+battle, some map. Send log.txt.
+
+Test 122 is test 121 counting where the draws come from, to decide whether a display-list compiler is
+worth making: a new "lists:" line every few seconds gives, a frame, the draws inside command lists the
+game's model renderer calls (stored with its models) against those in the list built each frame, how
+many calls found their list as it was the time before, how many lists there were, and how many runs of
+draws of one program (or one whole state) those lists' draws make: what they could be merged to. Drawing
+is as in test 121. Only host files change: a short build.
+
+THE TEST (about ten minutes): Replay17; one or two short fights with other characters, with an EX burst
+and a summon; the high-poly replay. Send log.txt.
+
+Test 121 is test 120 cleaned up: the world map's camera looks up 50 degrees again, as before test 114 (the
+sky's edge is at a different height depending on where you stand, so no limit hides it), and its choices
+are off the Settings page; opaque drawing, with test 119's part, is always on and its switches are off the
+page; and the per-second [perf] line gives the CPU and GPU clocks now, which a tool can change while the
+game runs. Only host files change: a short build.
+
+THE TEST: none beyond playing.
+
+Test 120 is test 119 with the world map's upward limit offered in half degrees: 12.5, 13, 13.5, 14 and
+14.5, 13.5 until one is picked; and test 119's part of opaque drawing (draws opaque by their vertex
+colours' alpha) on a switch of its own under "Draw opaque things opaque": "Also by vertex colour (test
+119)". Only host files change: a short build.
+
+THE TEST (one session, 444 MHz, Replay17 three times): with "Draw opaque things opaque" off; on with "Also
+by vertex colour" off (as test 116); both on (as test 119). Both switches go back on at every start, so
+set them each time before the replay. Send log.txt.
+
+Test 119 is test 118 drawing more of the battles opaque: a draw whose vertex colour carries its own alpha
+(most character geometry) is drawn opaque when every one of its vertices has alpha 255 and its texture is
+opaque (test 118 counted 227 such draws a frame, about 12,000 vertices, against 23 drawn opaque). A
+repeated draw of such a state has its own vertices looked at, and is drawn the full way if one is below
+255. The world map's upward limit offers 5, 7, 10, 12, 15 and 17 degrees, 12 until one is picked. Only host
+files change: a short build.
+
+THE TEST: Replay17, as before (444 MHz is fine); the world map's upward limit on the Settings page. If any
+character part looks solid that should be see-through, turn off "Draw opaque things opaque" and say whether
+that fixes it. Send log.txt.
+
+Test 118 is test 117 counting why draws are not drawn opaque (test 116), so it can be seen whether more
+could be: a new "opaque:" line every few seconds gives, a frame, the draws (and their vertices) held back
+by their vertex colour's own alpha, and of those the ones whose every vertex has alpha 255 (which a later
+build could draw opaque), then those held back by their texture, their material or light, their blend,
+their alpha test, or reading another buffer. Drawing is as in test 117. Only host files change.
+
+THE TEST: Replay17 (the 555 MHz run with opaque on can be this one), and the world map's upward limit on
+the Settings page if not yet chosen. Send log.txt.
+
+Test 117 is test 116 with the world map camera's upward limit chosen on the Settings page: under
+"Overworld vertical camera", "Looks up at most 20 / 24 / 27 / 30 / 35 / 40 / 45 degrees"; picking one
+unpicks the others, and the choice is kept. 27 until one is picked. Only host files change: a short build.
+
+THE TEST: on the world map, hold SELECT for the Settings page, pick a limit, look up, and repeat until the
+sky's edge no longer shows. Say which one, and it becomes the default.
+
+Test 116 is test 115 with opaque things drawn opaque: a draw whose every pixel is provably fully opaque
+(its texture's every texel at alpha 255, its vertices' or material's alpha 255) is drawn without blending or
+alpha test, which gives the same picture and lets the GPU skip shading what later opaque draws cover. In
+battle the stage and characters are drawn blended and alpha-tested, about 3.2 million pixels a frame over
+a 0.5 million pixel screen, and the GPU is the wall there (test 114: a 25% faster CPU gave 5% more frames).
+The renderer's "effects" line says how many draws a frame were drawn opaque. Engine settings, "Draw opaque
+things opaque", turns it off. Only host files change: a short build.
+
+THE TEST: Replay17, as before; if you like, once more with "Draw opaque things opaque" off. If anything
+looks different (an edge, a see-through part now solid), say where. Send log.txt.
+
+Test 115 is test 114 with the world map's camera looking up 27 degrees at most (45 in test 114, 50 before).
+Only host files change: a short build.
+
+Test 114 is test 113 with the renderer's settled switches taken off the Settings page (their ways always
+on: the pipe's grouped draws and kept indices, half-precision shading, alpha tests left out, off-screen
+buffers at their size, buffers read without copying, strips batched as strips, effects cut to what they
+draw, small paletted textures as colour; the batch census off) and 4x anti-aliasing in battles taken out
+again (on Replay17 in test 113 it left 48 seconds under 17 fps against 6). "4x anti-aliasing" stays, for
+frames drawn in one scene, as before test 113. The world map's camera looks up 45 degrees at most (50
+before: past 45 the sky's edge showed black). Only host files change: a short build.
+
+THE TEST: none beyond playing; the Settings page shows "4x anti-aliasing" and "Cross confirms" only.
+
+Test 113 is test 112 with 4x anti-aliasing in battles too, and two GPU changes. 4x was used only in
+frames the screen is drawn in one scene; battle frames are drawn in 4-5, and each break now stores and
+loads a 4x depth buffer (8 MiB each way, 2 without it), so battles may run slower with it: Engine settings,
+"4x anti-aliasing in split scenes too", turns it back off. GXM's parameter buffer is 32 MiB, twice the
+default (when it fills, the GPU draws a scene in parts; the stage's scene took 9-26 ms for the same work in
+test 111); the log says "parameter buffer 32 MiB", or that it was refused. And an off-screen surface no
+longer shrinks when a draw comes with a shorter row (the battles' effect buffer went from 1024 square to
+512 and back, ending its scene each time). Only host files change: a short build.
+
+THE TEST: Replay17, as before, with 4x in battles on; then once more with "4x anti-aliasing in split
+scenes too" off, if you want to see what 4x costs there. Send log.txt.
+
+Test 112 is test 111 with test 111's holding back of off-screen draws taken out (on Replay17 it saved
+nothing and cost the drawing thread 2.3 ms a frame), and three changes. Off-screen buffers are drawn and
+stored only as far as their draws reach, across and down (test 102 halved only the height; the battles'
+effect buffer has a 1024 square surface and is drawn 64 pixels a row). Short strips are batched as strips,
+joined by triangles of no area, instead of listed triangle by triangle: about half the indices. Pipe items
+carry up to 32 repeated draws, not 16. And "Count why batches break" in Engine settings logs why each
+batch ended (texture, transform, bones, ...), so whether batching across transforms would pay can be seen.
+Only host files change: a short build.
+
+THE TEST: Replay17, as in tests 110 and 111. Then, if you like, once more with "Count why batches break"
+on (it costs a little while on). If anything draws wrong (holes, stray triangles, a cut-off effect), turn
+off "Batch strips as strips" or "Off-screen buffers at the size they use" and say which fixes it. Send
+log.txt.
+
+Test 111 is test 110 with three renderer changes from its log. Menus: a texture's rectangles (test 107)
+are found as it is decoded, not read back from video memory, which the CPU reads slowly (test 110's
+renderer once held the game 100 ms opening the replay menu; the menu's other stutters are the game's own
+loading, as in test 106). Effects: most quads were left whole because they write depth (135 a frame); where
+their alpha test drops alpha 0, as effects' do, cutting them to where the texture has alpha draws the same,
+and they are cut; textures up to 256 x 256 have rectangles (128 before). Battles: the off-screen draws left
+drawn at once were all GPU-vertex ones (100 a frame); they are held back too, their vertices copied, so the
+screen is drawn in fewer scenes. Only host files change: a short build.
+
+THE TEST: play battles as usual, summons included. If an effect looks cut off, turn off "Cut effects to
+what they draw"; if one flickers or shows the wrong picture, "Hold off-screen draws back"; say which fixes
+it. Send log.txt.
+
+Test 110 merges the renderer's test 110 with the game code's: guest float loads and stores (lwc1, swc1:
+17,083 and 13,759 in the main executable) straight between memory and the float register through test
+106's host pointer (one vldr/vstr [host, #offset] on the Vita, where an integer load plus a move to the
+float register took two: test 106's bit_cast, 7.7% of the executed ARM instructions); and the function
+list back to test 95's (every function whole in locals was tried twice, tests 98 and 109: no faster).
+The game code changes throughout: the first build regenerates and compiles it in full (a long build).
+
+The renderer (its test 110): test 109 with test 107's effect changes made to apply, and saying why where they do not. In
+test 109's log no effect quad was cut (test 107 asked for every colour channel written and a clamped
+texture, which this game's effects may not have; neither is needed), and the off-screen draws held back
+were too few to save a scene. Now the renderer's log says, every few seconds, why each 2D quad was left
+whole and why each off-screen draw was not held ("effects, left whole a frame: ..."). Test 107's repeated
+draws keeping their uniforms made no difference (the drawing thread's time a draw was the same) and is out.
+Only host files change: a short build.
+
+THE TEST: on the overworld with the map mark, "Test world map drawing" (drawing off: test 106 40.04 ms a
+frame on the game thread, test 109 40.42); a battle with the battle mark, played normally. Send log.txt
+and the ELF (update-d012-build-lines.bat).
+The renderer's test: play battles as usual, effects included. If a glow looks cut off or gets a hard edge, turn off
+"Cut effects to what they draw" and say whether that fixes it. Send log.txt.
+
+Test 109 is test 108 with two changes.
+1. Every function of the main executable kept whole in locals, on top of test 106's host addressing: no
+   block label reloads the guest registers any more (93,289 did). On test 106's code those reloads were
+   18.8% of the executed ARM instructions. (Test 98 tried this without host addressing: no faster then.)
+2. The way into story mode: at the first overlay install in a window (the menu's, at boot), the other
+   overlays of that window have their registrations prepared and kept as parked ones, so the battle
+   overlay's first install is a restore (test 107's log: 486 ms the first time, 34 ms as a restore).
+   The log says "[overlay] battle prepared: ... registrations kept as parked ones". Boot takes those few
+   hundred ms instead, inside its loading pause.
+The game code changes throughout: the first build regenerates and compiles it in full (a long build).
+
+THE TEST: at your usual world-map spot with the map mark, "Test world map drawing" (drawing off: test 106
+40.04 ms a frame on the game thread); a battle with the battle mark, played normally; and from the main
+menu into story mode: does the stutter on the way in get shorter? Send log.txt and the ELF
+(update-d012-build-lines.bat).
+
+Test 108 merges the game code's test 107 with the renderer's test 107 (both made on test 106), with
+-fsched-pressure off again: test 107 measured no gain from it (the game thread 40.41 ms a frame on the
+map with drawing off, test 106 40.04). The game code's compile options are test 106's again, so the
+compiler cache serves them: a short build. The cpu_tweaks prefetch plugin measured no gain either (41.10
+against 41.08 ms a frame): it can come out of config.txt.
+
+The renderer (its test 107): three changes for battles. Effects: an effect quad stretched over the
+screen is drawn only where its texture adds something (a glow's dark or clear margins are left out; the
+picture is the same), and small paletted textures are kept as 32-bit colour, which the GPU samples without
+a palette. High-poly scenes: a repeated draw without bones keeps the uniforms of the draw it repeats instead
+of working them out again. And the renderer's long per-frame line is logged in two, so the draws held back
+and the screen scenes a frame (test 105) show in the log. Each has a switch in Engine settings. Only host
+files change: a short build.
+
+THE TEST: play battles as usual, effects and the high-poly mod included. If an effect looks different
+(cut off, a hard edge where a glow fades), turn off "Cut effects to what they draw" and say whether that
+fixes it. The renderer's lines say how much was left out ("effects: ..."). Send log.txt.
+
+Test 107 is test 106 with the game code compiled with -fsched-pressure, and without the performance
+counters. Test 106's line tables show register moves and stack spills around nearly every line of the
+game code: the compiler reorders instructions before choosing registers without regard to how many
+the reordering needs (a Cortex-A9 has 13 usable), and the generated code keeps dozens of guest values
+live. -fsched-pressure keeps that reordering within the registers there are; it changes only the order
+and the registers, not what the code computes (GENERATED_SCHED= turns it off). The compile options
+change: every unit of the game code compiles again (a long build).
+
+The performance counters are gone: the d012_pmu plugin is no longer built, and the game no longer reads
+or reports them (the plugin never worked: the kernel keeps the access bit off). If you added
+ur0:tai/d012_pmu.skprx to ur0:tai/config.txt, you can take the line out (harmless left in).
+
+THE TEST: at your usual world-map spot with the map mark, "Test world map drawing" (drawing off: test
+106 40.04 ms a frame on the game thread); and a battle with the battle mark, played normally. Send
+log.txt and the ELF (update-d012-build-lines.bat).
+
+Test 106 measured: on the map with drawing off, the game thread 40.04 ms a frame (40.72 ms frames),
+against test 103's 41.58 (42.18) at a comparable spot: host addressing about 1.5 ms a frame. Its line
+tables: a guest load now about 2.3 ARM instructions, against 6.2 before.
+
+Test 106 changes how the recompiler generates every guest memory access. Test 105's ELF (line tables)
+shows a guest load costing about 6.3 ARM instructions and a store about 3.5, where one would do: each
+access computed (register + offset) & mask anew. Now each function keeps main RAM's host pointer in a
+local, and an access through a register and an offset is the register's host pointer (masked once, shared
+by every access through the same register value) plus the offset, which the load or store takes as its
+own: one ldr/str [host, #offset]. 193,422 of the game's accesses change (all 113 units). Results are the
+same except where register + offset crosses the edge of the 64 MiB window (kernel space on the PSP);
+guest RAM has 64 KiB reserved on both sides for that. The recompiler changes: the first build
+regenerates and compiles the game code in full.
+
+THE TEST: at your usual world-map spot with the map mark, "Test world map drawing" (drawing off: test
+105's spot about 42 ms a frame; test 101's 35 ms); and a battle with the battle mark, played normally.
+Send log.txt and the ELF (update-d012-build-lines.bat).
+The renderer's test (its test 105, merged into test 106): play as usual, battles included. If an effect looks wrong (a glow, a blur or a flash that smears,
+flickers, lags a frame or shows the wrong picture), turn off "Hold off-screen draws back", then "Read
+buffers without copying", and say which fixes it. The renderer's lines in log.txt say how many copies are
+left, how many draws were held and how many screen scenes a frame there are. Send log.txt.
+
+Test 105 merges the game code's test 105 with the renderer's test 105, both made on test 104.
+
+The game code (its test 105): test 104 without the kernel's performance monitor, which crashed it at boot: the core dump
+shows the game thread jumping to address 0 from the first call (sceKernelPerfArmPmonOpen, the thread's own
+id as its argument). ScePamgr's stubs link, but on a retail Vita the loader does not resolve that library
+for a game, so the stub points nowhere.
+
+The renderer (its test 105): four changes. The contention test is played: each of its phases leaves
+its part of the renderer's work out on every other frame only, so the picture keeps moving at half the
+rate, 15 s a phase (about 2 minutes). The copy engine is out (test 104's recordings found it no faster
+than the shader copy). And an effect that reads the off-screen buffer it draws into reads the buffer itself
+instead of a copy, wherever what it reads is apart from what is drawn there (the copy was a scene of its
+own and 1.6-4.3 ms of GPU a frame); Engine settings, "Read buffers without copying". And off-screen draws
+are held back while the screen's scene runs on, drawn together when something needs them, so a battle
+frame's screen is drawn in three scenes instead of five (each break about 2.5 ms of GPU); Engine settings,
+"Hold off-screen draws back". Only host files change: a short build.
+
+Only host files and the link change: a short build. The game must boot as before.
+
+THE TEST: play as usual, battles included. If an effect looks wrong (a glow, a blur or a flash that smears,
+flickers, lags a frame or shows the wrong picture), turn off "Hold off-screen draws back", then "Read
+buffers without copying", and say which fixes it. The renderer's lines in log.txt say how many copies are
+left, how many draws were held and how many screen scenes a frame there are. Send log.txt.
+
+Test 104 merges the game code's test 104 with the renderer's test 104 (made on the renderer's test 103).
+
+The game code (its test 104): it makes test 103's kernel performance monitor actually link: build.sh found it (ScePamgr_stub) and
+linked the library, but the game declared the calls weak, and a weak reference never pulls a function out
+of a static library, so they stayed null ("not in this build" in the log). Now the linker is asked for the
+four by name.
+
+The renderer (its test 104): a contention test and two fixes. "Test renderer changes" now measures how much
+the renderer's work slows the game's own code: the renderer whole, then without the GPU's draws, then with
+the drawing thread dropping every draw, then with the list reader dropping every draw, comparing the game
+thread's own time in each (the screen stands still in the last three). The GPU profile's two threads no
+longer fake GPU stalls (test 103's 100-240 ms "GPU frames" were its timing thread held off by its pixel
+thread), and the copy engine now copies the buffer that really is copied every frame (an off-screen one;
+test 103's only took the screen, which is never copied).
+
+Only host files and a link option change: a short build.
+
+THE TESTS:
+1. The game code: start the game; at your usual world-map spot with the map mark, "Test world map
+   drawing". Its first [pmu] lines say what each call of the kernel's performance monitor returned.
+2. The renderer: on the map, stand in the leaves, choose SELECT menu, "Test renderer changes" and
+let go of the stick: the test holds it itself, turning it once round every 6 seconds, so the character runs
+in circles there for the whole test while the picture stands still (about 4 minutes; wait for its
+"complete" line). Then in a battle replay, SELECT menu, "Record GPU profile (40 s)", once or twice.
+Send log.txt.
+
+Test 103 merges the game code's test 103 with the renderer's test 103, both lines made on test 101.
+
+The game code (its tests 102 and 103): test 103 turns the performance counters on the way the Vita's kernel does it itself. With d012_pmu
+loaded, the game still read the counters' enable bit as 0 on its core: the kernel most likely keeps the
+performance monitor per thread and sets the bit back at each thread switch. The kernel has its own
+per-thread monitor (sceKernelPerfArmPmon..., what Sony's CPU profiler uses): the game opens it for its
+thread and starts it, and says in the log what each call returned. build.sh finds which of this VitaSDK's
+stub libraries has it and says so near the start of its output ("the kernel's performance monitor API
+..."); without it the game builds as before.
+
+The renderer (its tests 102 and 103; full notes in vita/CHANGELOG.md): test 103 has a second way to copy the screen for the effects that read it: GXM's copy engine
+(sceGxmTransferCopy) instead of a shader drawing the screen as a texture (1.6-4.3 ms of GPU a frame in
+tests 98-101). It is off unless chosen (Engine settings, "Copy the screen with the copy engine"); "Record
+GPU profile" turns it on and off every 5 s and says at the end how much GPU time a frame each took.
+
+Its test 102: the GPU profiler fixed and off-screen GPU work trimmed. Profiler: a second
+"Record GPU profile" no longer restarts the one running; its first probe frame is no longer one of the
+menu's; every frame over 50 ms on the GPU is laid out scene by scene (not one every two seconds); the probe
+frames' pixels are worked out on another thread, so they no longer stall the game (test 101's 90-110 ms
+frames every two seconds while recording were the probe's, not the leaves'); and a triangle reaching behind
+the camera is cut there, not dropped (leaves and ground around the camera counted nothing). Trim: a
+render-to-texture buffer that draws only in its top half has only that half drawn and stored (in test 101
+its three scenes a frame cost 4.9 ms on the map, one with two tiny draws 0.9 ms); Engine settings, "Off-screen
+buffers at the height they use". The 28 half-precision shaders compiled on the Vita (shaders.zip) now come
+with the build in vita/shaders_embedded.
+
+Only host files and shaders change: a short build. The FFmpeg warning ("PORTABLEKIT_FFMPEG=OFF: the game
+will have NO MUSIC...") is gone when the Vita's own FFmpeg is in use: it never applied to it.
+
+THE TESTS:
+1. The game code: start the game; at your usual world-map spot with the map mark, "Test world map
+   drawing". Send log.txt and the build output's line about the performance monitor API.
+2. The renderer: on the map in the leaves, choose SELECT menu, "Record GPU profile (40 s)" and keep
+running around; then the same in a battle with assist attacks. Watch the effects that wash over the whole
+screen: every other 5 s they come from the copy engine; say if they look wrong then (flicker, black,
+stale). If the game hangs during a recording, say so: that is the copy engine (the log's last lines say).
+If any effect looks cut off at the bottom, turn off "Off-screen buffers at the height they use". Send
+log.txt.
+
+Test 102 makes the performance counters say what they see. Test 101's start message used printf, which
+does not reach log.txt (std::cout does): now it does. The game checks the enable bit again every 60 frames
+(and says when it turns on, or is switched off again), and every map-test phase has a [pmu] line: the
+figures, or that the bit was 0 on the game's core throughout. That tells "the plugin is not loaded" from
+"the Vita's kernel resets it". Only host files change: a short build.
+
+THE TEST: start the game; at your usual world-map spot with the map mark, "Test world map drawing". Send
+log.txt. (Test 101's map test ran 6 ms a frame faster than test 100's with no change to the game code:
+was it the same spot?)
+
+Test 101 is test 100 saying at the start whether the performance counters are available ("[pmu] the game
+core's performance counters are on" or "[pmu] no performance counters ..."): test 100's log had no [pmu]
+lines and nothing to tell why. Only host files change: a short build. If the build output says "the
+performance counters' kernel plugin did not build", send those lines too.
+
+Test 100 merges the game code's test 100 (the Cortex-A9's performance counters) with the renderer's tests
+97-100, both made on test 96.
+
+The game code: test 95's function list again (every function whole in locals was no faster), the
+hand-written 0x08867FEC, -mtune=cortex-a9, and the performance counters: the build also makes
+d012_pmu.skprx, a small kernel plugin (the .bat copies it beside the VPK) that lets the game read the
+counters of its core; it sets one bit on each core, nothing else.
+
+The renderer (its tests 97-100; full notes in vita/CHANGELOG.md): test 100 has cheaper shading on the GPU, which in battle is busy about 47 ms a frame (test 98's
+GPU profile: the stage and characters 6.5 ns a pixel, the effect layers 2.9). The fragment programs do their
+colour maths in 16-bit floats (the SGX runs them faster; colours stay within a step in 255 of before), and
+an alpha test that cannot change a pixel is left out (alpha above 0 on a draw blended by its own alpha that
+writes no depth: a pixel of alpha 0 then changes nothing, drawn or not; or a test of alpha at least 0).
+Both have a switch in Engine settings. On the first start the half-precision version of every fragment
+program that comes with the build is compiled before the game begins ("Compiling shaders (first start
+only)" on the status screen) and cached in ux0:data/D012/shaders; copy the new frag_1xxxx_v1.gxp files from
+there into vita/shaders_embedded and the next build ships them. One that will not compile in half stays
+32-bit (said in the log).
+
+INSTALL THE PLUGIN (once): copy d012_pmu.skprx to ur0:tai/, add the line  ur0:tai/d012_pmu.skprx  under
+*KERNEL in ur0:tai/config.txt, reboot. (Delete the line and reboot to remove it.)
+
+THE TESTS:
+1. The game code: at your usual world-map spot with the map mark, "Test world map drawing". Each phase is
+   followed by a [pmu] line: the game core's cycles and instructions a frame, the share of cycles stalled
+   on the instruction cache and on the data cache, cache refills, branch mispredictions.
+2. The renderer: start the game (title screen and autosave warning as they should be). In a battle
+with heavy effects, set the battle mark and choose SELECT menu, "Record GPU profile (40 s)" while effects
+are on screen; keep playing for the 40 s. It now also turns test 100's shading on and off every 5 s and
+says at the end how much GPU time a frame it saves ([gpu-probe] test 100's shading line). If anything looks
+different, turn off "Half-precision shading" or "Leave out alpha tests that change nothing" (Engine
+settings) and say which. Send log.txt.
+Send log.txt and the ELF (update-d012-build-lines.bat). gen_env.sh changes against test 96: the first
+build regenerates and compiles the game code in full.
+
+Test 99 is test 98 with the main executable's functions back to test 95's list (every function whole in
+locals was no faster: 43.5 ms a frame on the map, drawing off) and the game code compiled for the Vita's
+core: -mtune=cortex-a9 (until now the compiler scheduled for a generic ARMv7-A; the code's meaning and
+results are unchanged, only the order and choice of instructions). The hand-written 0x08867FEC stays.
+gen_env.sh and the compile options change: the first build regenerates and compiles everything.
+
+THE TEST: at your usual world-map spot with the map mark, "Test world map drawing" (drawing off: test 98
+43.5 ms, test 95 41.7-42.4). Send log.txt and the ELF (update-d012-build-lines.bat).
+
+Test 98 is test 97 with every function of the main executable kept whole in locals: on the Vita's own code
+(test 97's line tables) about 18% of the game code's executed instructions were registers reloaded at
+block labels and stored at block exits. All 113 units change (the overlays do not); the 13 units that run
+80% of the map's code are identical to test 97's in the difftest (1,075 functions). vita/perf/gen_env.sh
+changes: the first build regenerates and compiles the main code in full.
+
+It also adds a hand-written form of 0x08867FEC (the angle between two vectors, 281 calls a frame on the
+map), the same to the bit as the generated code (200,138 chosen and random cases, every path; the difftest,
+2,000 states in both modes), about 1.26x as fast on a PC.
+
+THE TEST: at your usual world-map spot with the map mark, "Test world map drawing" (compare drawing off
+with test 97's), then a battle with the battle mark, played normally. Send log.txt and the ELF (build with
+update-d012-build-lines.bat to keep the line tables).
+
+Test 97 is test 96 with the VFPU locals off again: correct, but slower (the game code 43.5-43.8 ms a
+frame on the map against test 95's 41.7-42.4). The game code is test 95's again; the renderer is test
+96's. It also tells apart the gray start-screen background seen in test 96: still there, the renderer;
+gone, the VFPU locals.
+
+Put EBOOT.ELF, OVL_BATTLE_APP.ELF, OVL_MENU_APP.ELF, OVL_EXTRA_APP.ELF and LIBSUPPREACC.PRX beside
+update-d012-build.bat: this build regenerates the overlays for the first time (the build should say
+"regenerate: done (113 main units, 4 overlays)" with no "keeping that overlay's corpus" lines). Only the
+nine main units that change and the overlays compile.
+
+THE TESTS (no CPU profiles):
+1. The start: is the warning screen's background black again?
+2. A battle with the battle mark set, played normally.
+3. At your usual world-map spot with the map mark: "Test world map drawing".
+Send log.txt.
+
+Test 96 merges the game code's test 96 (VFPU registers in locals) with the renderer's test 96, both made
+on test 95.
+
+The game code: the VFPU registers of the 20 functions with the most VFPU work are kept in local variables
+instead of being read and written in memory (PSPRECOMP_VFPU_LOCALS_FUNCTIONS in vita/perf/gen_env.sh).
+Three faults in that mode are fixed first and the VFPU fuzz test gained callers, inlined leaves and the
+game's own settings to prove it: with and without VFPU locals the generated code computes what the
+interpreter does, NaN bit patterns aside; the nine units that change are identical to test 95's in the
+difftest (801 functions). vita/perf/gen_env.sh changes, so the first build regenerates the game code and
+overlays and compiles them in full: a long one. From this
+build on, regeneration keeps unchanged files as they were, so later builds compile only what changed.
+Put OVL_BATTLE_APP.ELF, OVL_MENU_APP.ELF, OVL_EXTRA_APP.ELF and LIBSUPPREACC.PRX beside the .bat (with
+EBOOT.ELF): without them the overlays are not regenerated (the build says "keeping that overlay's corpus").
+
+The renderer (its test 96): the new design, part 1: the pipe from the list reader to the drawing
+thread carries a draw and the repeated draws after it (up to 16) as one item instead of an item a draw.
+In test 95's battles that was about 3,500 items a frame, and handing them over was 39% of the list reader's
+busy time. With it, the pipe itself: its two indices shared a cache line with its waiting flags, which then
+crossed between the two cores several times a draw; now each has a line of its own and each side keeps a
+copy of the other's. Unskinned draws no longer copy a bone into the pipe. And the Engine settings page loses
+the renderer's ten switches of tests 81-94, all measured and settled, with the code that kept the old ways;
+its renderer switches are now 4x anti-aliasing and this build's two. (An earlier test 96, made on the wrong base, was withdrawn; this replaces it.)
+
+THE TESTS:
+1. In battle (battle mark set), SELECT menu, "Record CPU profile (30 s)" two or three times, with the
+   game picture up.
+2. At your usual world-map spot (map mark set): "Test world map drawing", then "Test renderer changes"
+   (about 4 minutes each; the status screen shows when each is done): A test 95's renderer, B test 96's, C
+   and D B without each change.
+If anything draws wrong or the game hangs, turn off Engine settings, "Repeated draws grouped in the pipe"
+or "Pipe indices kept by each side" (back on at the next start), one at a time, and say which fixes it. If
+a game result looks wrong (a value, a position, an effect), say where: VFPU locals are new.
+Send log.txt and the ELF.
+
+Test 95 merges the game code's test 95 with the renderer's test 94, both made on test 93.
+
+The game code: eight more functions kept whole in locals (whole-function register retention), the hottest
+of test 93's battle and map profiles that were not yet: 0x08950C58 and 0x0889DDBC (battle), 0x08867FEC,
+0x088768D0, 0x0880CAB4, 0x0880C838, 0x089594E4, 0x088A82D8 (map). vita/perf/gen_env.sh changes, so the
+first build regenerates the game code and overlays and compiles them in full: a long one.
+
+The renderer (its test 94): the renderer's rework, stage 2: repeated draws (four in five in battle, test 93's
+log) go through the drawing thread in fewer steps. Their own fields now sit at the front of their pipe
+slot, so the drawing thread reads two or three cache lines of each instead of five or six spread over a
+kilobyte, and one that goes into the batch made with its very state joins it without comparing that
+state again. The status screen no longer makes the GPU finish every frame (in test 93's log that stalled
+the drawing thread for up to a third of its time while it was up), and the log now shows what the list
+reader spends its time on ([reader] lines).
+
+The status screen shows the timed tests (test 94, game-code line): the test running, its step and phase
+and the time left, then its last result in blue (red when a phase was discarded).
+
+THE TESTS:
+1. At your usual world-map spot, SELECT menu, "Test renderer changes" (about 4 minutes; the status
+   screen shows when it is done): A test 93's renderer, B test 94's, C and D B without each change.
+2. A battle with the battle mark set: SELECT menu, "Record CPU profile (30 s)" during the fight, twice if
+   you can, with the game picture up.
+3. The map mark, then "Test world map drawing".
+If anything draws wrong, turn off Engine settings, "Repeated draws' fields up front" and "Repeated draws
+join at once" (back on at the next start), one at a time, and say which fixes it.
+Send log.txt and the ELF.
+
+Test 94 is test 93 with the status screen showing the timed tests: in place of the renderer's two lines
+(still in the log), the test running (its step and phase, seconds into the phase, about how many left) and
+the last result (blue when a test has finished, red when a phase was discarded). Only host files change:
+a short build. ux0:data/D012 needs only EBOOT.ELF and keys.txt (D012Native.elf there is not used).
+
+Test 93 is test 92 with the first stage of the renderer's rework: the list reader's state version now moves
+only when a draw's state really changes. Games set most of their state again before every draw, to the
+values it already has; each of those commands counted as a change, so most draws went the long way (their
+state filled in, handed over and worked out again by the drawing thread) though it was the draw before's.
+In a test of random display lists written that way, draws keeping the draw before's state went from 6.5% to
+17.7%, with every draw still made with exactly the state the GE holds (checked against state filled in
+afresh for every draw). Only host files change: no regeneration, a short build.
+
+THE TEST: at your usual world-map spot, SELECT menu, "Test renderer changes" (about 2 minutes; wait for its
+"complete" line): A test 92's renderer, B test 93's. Then stand still for 30 seconds in a heavy scene (one
+that drops below 16 fps). If anything draws wrong (a part with another part's texture, colour, lighting or
+position), turn off Engine settings, "State versions by change" (back on at the next start) and say whether
+that fixes it. Send log.txt.
+
+Test 92 is test 91 with the VFPU fuzz test finished (PortableKit/tests/vfpu_fuzz: a minimizer that shrinks
+every difference to the instructions that make it, --explain, --nan-canonical, game usage counts; host only).
+Its verdict on today's code (block mode and the Vita's settings): apart from NaN bit patterns, the generated
+code computes exactly what the interpreter does. The program on the Vita is test 91's: a short build.
+
+Test 91 is test 90 with the status screen's log showing a timed test's end and results in blue, and a
+discarded phase in red, so that it shows when a test has finished. Only host files change: a short build.
+It also adds the VFPU fuzz test (PortableKit/tests/vfpu_fuzz, host only; not part of the Vita build).
+
+Test 90 is test 89 with a CPU profile you can record anywhere, battles included: SELECT menu, "Record CPU
+profile (30 s)", then keep playing for 30 seconds without opening the menu (opening it discards the
+recording, as it did the map test's last phase in test 89's log). It also takes the renderer's state
+handover check to compile time (GCC's warning about a memcpy in draw_geometry_loan.hpp is gone). Only
+host files change: no regeneration, a short build.
+
+Test 89 merges the game-code line's test 89 (the overlays generated by the current recompiler) with the
+renderer's test 89 (two renderer changes), both made on test 88 (the public source tree).
+
+The public tree: nothing from the game and no console keys are in it. build.sh generates the game code
+and its overlays from your own files in game/ (EBOOT.ELF, and from your disc's PSP_GAME/USRDIR/data/module
+OVL_BATTLE_APP.ELF, OVL_MENU_APP.ELF, OVL_EXTRA_APP.ELF and LIBSUPPREACC.PRX; update-d012-build.bat copies
+them there from beside it) and regenerates them whenever the recompiler, its settings or those files
+change (vita/regenerate.sh). The console's keys are read from ux0:data/D012/keys.txt. See
+port-src/port/vita/README.md.
+
+The overlays: they were test 71's code; inlining, the return-only fix, loop locals and the call path now
+reach battles, and the battle address test 86 interpreted (0x08B563B0) is compiled.
+
+The renderer: in test 88 handing a draw from the list reader to the drawing thread was the drawing
+thread's largest stage (14.7% of its time on the world map), and copying vertices ran at about 270 MB/s.
+Test 89 hands a full draw's state over in only the 32-byte pieces that changed since the last full draw
+(about 5 of 29 in a test, mostly the texture), and copies vertices 64 bytes at a time with NEON, the
+source asked for ahead.
+
+The first build after test 88 regenerates the overlays and compiles them in full: a long one.
+What changed in full: vita/CHANGELOG.md.
+
+THE TESTS:
+1. In battle, especially where it dropped to 12 or 9 fps, and in a heavy scene (one that drops below
+   16 fps), stand still for 30 seconds or so: test 88's log was
+   all on the world map, where the frames wait on the game, not the drawing thread.
+2. At your usual world-map spot, SELECT menu, "Test renderer changes" (about 4 minutes; wait for its
+   "complete" line): A test 88's renderer, B test 89's, C B with the state handed over whole, D B with
+   vertices copied with memcpy. B against C and B against D are each change alone.
+If anything draws wrong (a part with another part's texture, colour or position), turn off Engine
+settings, "Hand over only changed state" (back on at the next start) and say whether that fixes it.
+Send log.txt.
+
+Needs: VitaSDK, CMake 3.20+, Ninja, Python 3, and FFmpeg built by vita/build_ffmpeg.sh (Linux or WSL).
+On Windows: install WSL2 with Ubuntu (wsl --install), then inside Ubuntu, from this folder,
+    bash setup-wsl.sh            (build tools, VitaSDK, FFmpeg, first build)
+    COPY_TO=/mnt/c/Users/<you>/Desktop bash setup-wsl.sh   also copies the VPK to Windows.
+    VDPM_REF=<commit> pins the VitaSDK toolchain; the commit used is saved in $VITASDK/vdpm-commit.txt.
+Build:  VITASDK=/path/to/vitasdk ./build.sh      -> build/D012Native.vpk
+A full build compiles the generated game code and takes hours; later builds only redo what changed.
+Set JOBS=N to choose how many files compile at once (the default uses every core; the game code needs
+plenty of RAM per job).
+
+port-src/      the port (CMake project is port-src/port; Vita notes in port-src/port/vita/README.md)
+PortableKit/   runtime: kernel, HLE, GXM renderer, Vita platform code, the recompiler
+vita/work/     generated game code and overlays
+vita/perf/     recompiler settings (gen_env.sh) and the D012 hooks (hooks.txt)
+vita/livearea/ pic0, bg, startup, icon0
+vita/shaders_embedded/, vita/cheats/   packed into the VPK

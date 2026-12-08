@@ -1,0 +1,29 @@
+# Generated from your own copy of the game: never commit.
+vita/work/
+*.iso
+*.ISO
+*.cso
+EBOOT.ELF
+*.elf
+*.ELF
+*.prx
+*.PRX
+# The console's keys: never commit (the build reads keys.txt when this is absent).
+PortableKit/host/crypto_keys_builtin.cpp
+keys.txt
+# Build outputs, logs, measurement files and saves.
+build/
+build-*/
+*.vpk
+*.velf
+*.self
+log*.txt
+block_counts_*.bin
+block_samples_*.bin
+SAVEDATA/
+__pycache__/
+*.orig
+*.rej
+# Made from the game by vita/natives/tests/extract_references.py.
+vita/natives/tests/*.inc
+vita/natives/d012_native_089B1994_evaluate.inc

@@ -1,0 +1,12 @@
+# Functions measured by the performance counters (test 215; vita/apply_pmu_bracket.py), one guest
+# address a line, slot = order. Figures include what the function calls.
+# Each call costs two system calls, about 2,000-2,500 cycles a pair (test 229, from test 228: 0x08867FEC,
+# a hand-written function of a few hundred instructions, measured 3,241 cycles and 1,238 instructions a
+# call; the guest time on busy scenes went from 38.7 ms (test 214) to 40.2-41.5 ms (215 on) when these
+# brackets came in, about 490 pairs a frame on the map). So only functions called a few times a frame:
+# 0x08867FEC (321 calls a frame), 0x0889BEB0 (71), 0x089B2DE8 (43) and the non-function 0x08841604 out.
+0x0883C2E8
+0x089B1994
+0x0880EA20
+0x088D16F4
+0x08992C28
