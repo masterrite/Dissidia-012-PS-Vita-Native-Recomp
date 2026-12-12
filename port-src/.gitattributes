@@ -1,0 +1,13 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.java text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.s text eol=lf
+*.patch -text
+*.cmd text eol=crlf
+# The Linux setup's files run or are read on Linux as they are.
+tools/port/linux_setup/** text eol=lf
+# Fonts are binary.
+*.ttf binary

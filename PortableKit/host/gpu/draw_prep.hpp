@@ -64,4 +64,10 @@ bool prepare_draw(const DrawCall &call, PreparedDraw &out);
 // `specular` say whether its vertices carry a fog factor and a separate specular colour.
 void prepare_draw_state(const DrawCall &call, PreparedDraw &out, bool fogged, bool specular);
 
+// A 2D or clear-mode draw without vertex colours is drawn in the material colour even when the lighting
+// enable is left on (graphics test 244; on by default). Off: such a draw takes the vertices' default white
+// while lighting is on, as before test 244.
+void set_unlit_material(bool on);
+[[nodiscard]] bool unlit_material();
+
 } // namespace portablekit::gpu

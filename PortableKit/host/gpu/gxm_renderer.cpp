@@ -22,6 +22,7 @@
 #include "kernel/stall_watchdog.hpp"
 #include "perf/frame_stats.hpp"
 #include "platform/vita_platform.hpp"
+#include "platform/screen_text.hpp"
 
 #include <psp2/display.h>
 #include <psp2/gxm.h>
@@ -717,6 +718,7 @@ struct State {
     unsigned palette_slot{};
     int feedback_which{-3};
     std::uint64_t feedback_frame{~std::uint64_t{0}};
+    unsigned feedback_w{}, feedback_h{};  // the part copied, in surface pixels from the top left
     int scene{-2};               // the surface the open scene draws to: -1 the screen, 0.. an off-screen one
     bool display_drawn{};
     unsigned display_scenes{};   // scenes on it this frame
@@ -796,9 +798,34 @@ std::uint64_t g_exr_frame = ~std::uint64_t{0};
 std::uint32_t g_exr_buffer = 0u;
 std::atomic<bool> g_exr_wanted{true};
 std::uint64_t g_time_exr = 0u, g_time_exr_skipped = 0u;
-bool g_slow_logged = false;
-bool g_palette_this_frame = false, g_effect_logged = false;
 unsigned g_effect_log_frames = 0u, g_effect_log_draw = 0u;
+std::atomic<unsigned> g_draw_log_requested{0u};   // request_draw_log(): frames to log from the next flip
+std::atomic<unsigned> g_picture_dumps{0u};          // with it: shown pictures still to write to the card
+
+// A picture to ux0:data/D012/<name>.ppm (RGB), written on a thread of its own
+// from a copy: what a draw log's frames looked like, and their off-screen
+// buffers.
+void write_picture(const std::string &name, const void *pixels, unsigned width, unsigned height, unsigned stride) {
+    auto rgb = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(width) * height * 3u);
+    const auto *in = static_cast<const std::uint8_t *>(pixels);
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const std::uint8_t *p = in + (static_cast<std::size_t>(y) * stride + x) * 4u;   // A8B8G8R8: r, g, b, a
+            std::uint8_t *q = rgb->data() + (static_cast<std::size_t>(y) * width + x) * 3u;
+            q[0] = p[0], q[1] = p[1], q[2] = p[2];
+        }
+    std::thread([name, rgb, width, height] {
+        const std::string path = "ux0:data/D012/" + name + ".ppm";
+        if (std::FILE *f = std::fopen(path.c_str(), "wb")) {
+            std::fprintf(f, "P6\n%u %u\n255\n", width, height);
+            std::fwrite(rgb->data(), 1u, rgb->size(), f);
+            std::fclose(f);
+            log("picture written: " + path);
+        }
+    }).detach();
+}
+bool g_draw_log_all = false;                       // that log: every draw, not only 2D and render-to-texture ones
+unsigned g_draw_log_pictures = 0u;                 // that log's frames so far: the number in its pictures' names
 void note_decode(const TextureState &t, std::uint64_t us, unsigned path, unsigned cause);
 std::uint64_t palette_hash(const psprecomp::GuestMemory &memory, const TextureState &t);
 std::uint64_t g_time_decoded_texels = 0;
@@ -893,7 +920,13 @@ void display_callback(const void *data) {
             g_drawn_count.fetch_add(1u);
         }
     }
+    if (unsigned left = g_picture_dumps.load(); left != 0u && g_picture_dumps.compare_exchange_strong(left, left - 1u)) {
+        static unsigned shown = 0u;
+        write_picture("draw_log_" + std::to_string(shown++) + "_screen", display->address, kWidth, kHeight, kStride);
+    }
     if (vita::game_picture_shown()) {
+        // A port's own lines of text (platform/screen_text.hpp), over the drawn picture.
+        portablekit::screen_text::compose(display->address, kStride, kWidth, kHeight);
         SceDisplayFrameBuf frame{};
         frame.size = sizeof frame;
         frame.base = display->address;
@@ -2219,11 +2252,24 @@ std::atomic<bool> g_census_wanted{false};
 bool batch_census() { return g_census_wanted.load(std::memory_order_relaxed); }
 std::atomic<bool> g_strip_wanted{true};
 
+// PSP depth ties. The PSP keeps depth in 16-bit steps, so surfaces in one plane tie and the later one wins
+// ("greater or equal"); the Vita's GPU compares far more finely, so such a tie goes either way tile by tile
+// (the floor mosaic of Edge of Madness). Each draw on the screen that writes depth in the frame's first screen
+// scene moves the draws after it a 64th of a PSP depth step towards the camera, at most 16 times a frame (a
+// quarter of a PSP step): a later surface wins its tie with an earlier one, as on the PSP, but never beats one
+// that is a real fraction of a step in front of it (test 247's two steps froze the EX Burst background). The
+// move is in the clip matrix's depth row, which every GPU-vertex draw uploads anyway: no GPU work is added.
+constexpr float kNudgeStep = 2.0f / (64.0f * 65535.0f);  // a 64th of a PSP step, in clip depth
+constexpr unsigned kNudgeMost = 16u;
+unsigned g_nudge_writes = 0u;  // depth-writing screen draws counted this frame, at most kNudgeMost
+float g_depth_nudge = 0.0f;    // this draw's move, in clip depth
+
 void gpu_uniforms(const DrawCall &call, const GpuKey &k, GpuUniforms &u) {
     // The same state as the last draw's: only the bones can differ.
     static std::uint64_t last_version = 0u, last_key = ~0ull;
+    static float last_nudge = 0.0f;
     g_uniform_change = UniformChange::None;
-    if (u.used != 0u && call.state_version == last_version && k.packed() == last_key) {
+    if (u.used != 0u && call.state_version == last_version && k.packed() == last_key && g_depth_nudge == last_nudge) {
         if (k.weights != 0u && call.bone_matrices != nullptr) {
             float fresh[96];
             float *to = fresh;
@@ -2249,6 +2295,7 @@ void gpu_uniforms(const DrawCall &call, const GpuKey &k, GpuUniforms &u) {
     const bool same_layout_key = last_key == k.packed();
     last_version = call.state_version;
     last_key = k.packed();
+    last_nudge = g_depth_nudge;
     float *data = u.data;
     unsigned used = 0u;
     const auto push = [&](std::initializer_list<float> values) {
@@ -2299,6 +2346,7 @@ void gpu_uniforms(const DrawCall &call, const GpuKey &k, GpuUniforms &u) {
             zo = 2.0f * vp.z_offset / 65535.0f - 1.0f;
         }
     }
+    zo += g_depth_nudge;
     const unsigned clip = used;
     const float row_scale[3] = {xs, ys, zs}, row_offset[3] = {xo, yo, zo};
     for (int r = 0; r < 3; ++r)
@@ -3195,6 +3243,15 @@ void end_scene(State &s) {
         sceGxmEndScene(s.context, nullptr, nullptr);
     }
     g_time_scene_end += now_us() - end_start;
+    if (g_draw_log_all && s.scene == -1) {
+        // A logged frame: the screen as each of its scenes leaves it, to see which scene draws what.
+        sceGxmFinish(s.context);
+        const std::string name = "draw_log_" + std::to_string(g_draw_log_pictures) + "_pass_" +
+                                 std::to_string(s.display_scenes);
+        log("effect draws: screen scene " + std::to_string(s.display_scenes) + " ends after draw " +
+            std::to_string(g_effect_log_draw == 0u ? 0u : g_effect_log_draw - 1u) + " (" + name + ")");
+        write_picture(name, s.display_data[s.back], kWidth, kHeight, kStride);
+    }
     s.in_scene = false;
     s.scene = -2;
     s.scene_written = State::Area{};
@@ -3507,9 +3564,13 @@ bool gpu_copy(State &s, const void *source, unsigned source_pitch, unsigned widt
                                SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, width, height,
                                kStride, s.feedback_memory) < 0)
         return false;
-    s.feedback_target = width == kWidth && height == kHeight ? s.targets[0]
-                        : width == kStride                   ? s.offscreen_targets[1]
-                                                             : s.offscreen_targets[0];
+    s.feedback_target = width == kWidth && height == kHeight                             ? s.targets[0]
+                        : width == 128u && height == 128u && s.offscreen_fit[0] != nullptr ? s.offscreen_fit[0]
+                        : width == 256u && height == 256u && s.offscreen_fit[1] != nullptr ? s.offscreen_fit[1]
+                        : width == kStride && height == kHeight && s.offscreen_targets[2] != nullptr
+                            ? s.offscreen_targets[2]
+                        : width == kStride ? s.offscreen_targets[1]
+                                           : s.offscreen_targets[0];
     end_scene(s);
     begin_scene(s, -3);
     sceGxmSetFragmentProgram(s.context, fragment);
@@ -3568,11 +3629,29 @@ bool feedback_copy(State &s, Source &from, const State::Area *read) {
                                    kSurfaceRows, kStride, s.feedback_memory) < 0)
             log("the copy surface could not be set up: copies go through the CPU");
     }
-    const bool stale = read != nullptr ? read->overlaps(s.feedback_dirty) : !s.feedback_dirty.empty();
+    const bool screen = from.which == -1;
+    const unsigned size = screen ? 0u : s.offscreens[static_cast<std::size_t>(from.which)].size;
+    // An off-screen buffer's copy covers what its draws reach (all they have drawn), on the smallest target
+    // that holds it.
+    const unsigned rx = screen ? 0u : std::min(s.offscreens[static_cast<std::size_t>(from.which)].reach_x, size);
+    const unsigned ry = screen ? 0u : std::min(s.offscreens[static_cast<std::size_t>(from.which)].reach_y, size);
+    const bool beyond = !screen && (rx > s.feedback_w || ry > s.feedback_h);
+    const bool stale = (read != nullptr ? read->overlaps(s.feedback_dirty) : !s.feedback_dirty.empty()) || beyond;
     if (s.feedback_which != from.which || s.feedback_frame != s.frame || stale) {
-        const bool screen = from.which == -1;
-        const unsigned size = screen ? 0u : s.offscreens[static_cast<std::size_t>(from.which)].size;
-        const unsigned width = screen ? kWidth : size, height = screen ? kHeight : size;
+        unsigned width = screen ? kWidth : size, height = screen ? kHeight : size;
+        if (!screen && g_short_wanted.load(std::memory_order_relaxed)) {
+            if (rx == 0u || ry == 0u) {
+            } else if (rx <= 128u && ry <= 128u && s.offscreen_fit[0] != nullptr) {
+                width = height = 128u;
+            } else if (rx <= 256u && ry <= 256u && s.offscreen_fit[1] != nullptr) {
+                width = height = 256u;
+            } else if (rx <= 512u && ry <= 512u) {
+                width = height = 512u;
+            } else if (size == kStride && ry <= kHeight && s.offscreen_targets[2] != nullptr) {
+                width = kStride;
+                height = kHeight;
+            }
+        }
         const bool gpu = gpu_copy(s, from.memory, from.pitch, width, height);
         if (!gpu) {
             end_scene(s);
@@ -3588,6 +3667,8 @@ bool feedback_copy(State &s, Source &from, const State::Area *read) {
         }
         s.feedback_which = from.which;
         s.feedback_frame = s.frame;
+        s.feedback_w = width;
+        s.feedback_h = height;
         s.feedback_dirty = State::Area{};
         ++g_time_feedback_copies;
         static unsigned logged = 0u;
@@ -3780,7 +3861,6 @@ Texture *render_texture(State &s, const DrawCall &call, const Source &read_from,
     const auto counted = [&](Texture *made) {
         if (palette_read && made != nullptr) {
             ++g_time_palette_reads;
-            g_palette_this_frame = true;
             static unsigned said = 0u;
             if (said++ < 8u)
                 log("a draw reads a drawn buffer as a 16-bit palette texture: looked up in its own program (buffer "
@@ -4308,10 +4388,187 @@ bool skip_next_frame() { return portablekit::bench::drawing_suspended() || vita:
 
 static void advance_map_probe() { portablekit::bench::on_flip(now_us()); }
 
+// The screen's 2D draws with vertices made here wait in g_held until a draw of another kind, a block transfer
+// or the flip. Then each that is alpha-tested and writes one depth goes without its depth write when a later
+// held depth clear over the whole screen covers it first and no held draw between reads its depth (one whose
+// depth test could come out otherwise). After the last held draw nothing is known: the rest keep theirs.
+struct HeldDraw {
+    DrawCall call;
+    float x0{}, y0{}, x1{}, y1{}, z{};
+    float z_min{};  // its vertices' least depth
+    bool candidate{};
+};
+std::vector<HeldDraw> g_held;
+// The last held depth clear: no draw after it can lose its depth write, so none is looked at past it.
+std::size_t g_held_last_clear = 0u;
+bool g_held_any_clear = false;
+const psprecomp::GuestMemory *g_held_memory = nullptr;
+std::uint32_t g_time_held_dropped = 0u, g_time_held_kept = 0u, g_time_drew_nothing = 0u;
+// Holding only pays where a depth clear comes after an alpha-tested depth-writing draw it covers, in the same run
+// of such 2D draws. A frame holds when the frame before had one, seen whether it held or not; otherwise its 2D
+// draws go straight to the screen, as before test 258 (the same picture: they keep their depth writes).
+// (Character select: 1175 such draws a frame, none dropping a depth write, the copies cost the drawer its 30 fps.)
+struct HoldRect {
+    float x0, y0, x1, y1;
+};
+std::vector<HoldRect> g_hold_rects;  // this run's candidates, while not holding
+bool g_hold_on = true, g_hold_next = false;
+std::uint32_t g_time_held_frames = 0u, g_time_unheld_draws = 0u;
+
+// A draw's vertex rectangle within its scissor.
+HoldRect hold_rect(const DrawCall &call) {
+    HoldRect r{1e9f, 1e9f, -1e9f, -1e9f};
+    for (const Vertex &v : call.vertices) {
+        r.x0 = std::min(r.x0, v.position[0]);
+        r.x1 = std::max(r.x1, v.position[0]);
+        r.y0 = std::min(r.y0, v.position[1]);
+        r.y1 = std::max(r.y1, v.position[1]);
+    }
+    const ViewportState &v = call.viewport;
+    r.x0 = std::max(r.x0, static_cast<float>(v.scissor_x1));
+    r.x1 = std::min(r.x1, static_cast<float>(v.scissor_x2) + 1.0f);
+    r.y0 = std::max(r.y0, static_cast<float>(v.scissor_y1));
+    r.y1 = std::min(r.y1, static_cast<float>(v.scissor_y2) + 1.0f);
+    return r;
+}
+
+// Notes, for the next frame's choice, a held kind of draw that is not held.
+void note_unheld(const DrawCall &call) {
+    if (call.clear_mode) {
+        if ((call.clear_flags & 4u) == 0u || g_hold_rects.empty() || g_hold_next) return;
+        const HoldRect c = hold_rect(call);
+        for (const HoldRect &a : g_hold_rects)
+            if (c.x0 <= a.x0 && c.x1 >= a.x1 && c.y0 <= a.y0 && c.y1 >= a.y1) {
+                g_hold_next = true;
+                return;
+            }
+        return;
+    }
+    if (call.depth.test_enabled && call.depth.write_enabled && call.alpha_test.enabled && call.blend.enabled)
+        g_hold_rects.push_back(hold_rect(call));
+}
+
+// A draw whose every pixel the alpha test throws away: alpha 0 (vertex or material) times the texture's, and
+// the test "greater than".
+bool draws_nothing(const DrawCall &call) {
+    if (call.clear_mode || !call.alpha_test.enabled || call.alpha_test.function != 6u || call.vertices.empty()) return false;
+    if (call.texture.enabled && call.texture.function != 0u) return false;
+    if (!call.through && call.lighting_enabled) return false;
+    if (!call.has_vertex_color) return (call.material_color >> 24u) == 0u;
+    for (const Vertex &v : call.vertices)
+        if ((v.color >> 24u) != 0u) return false;
+    return true;
+}
+
+bool holdable(State &s, const DrawCall &call) {
+    if (!call.through || call.raw_vertices != nullptr || call.vertices.empty() || !s.ready) return false;
+    const std::uint32_t target = vram_offset(call.target.color_address);
+    return std::find(s.shown.begin(), s.shown.end(), target) != s.shown.end();
+}
+
+void hold(const DrawCall &call, const psprecomp::GuestMemory &memory) {
+    HeldDraw h;
+    h.call = call;
+    h.x0 = h.y0 = 1e9f;
+    h.x1 = h.y1 = -1e9f;
+    float z0 = 1e9f, z1 = -1e9f;
+    for (const Vertex &v : call.vertices) {
+        h.x0 = std::min(h.x0, v.position[0]);
+        h.x1 = std::max(h.x1, v.position[0]);
+        h.y0 = std::min(h.y0, v.position[1]);
+        h.y1 = std::max(h.y1, v.position[1]);
+        z0 = std::min(z0, v.position[2]);
+        z1 = std::max(z1, v.position[2]);
+    }
+    h.z = z1;
+    h.z_min = z0;
+    if (call.clear_mode && (call.clear_flags & 4u) != 0u) {
+        g_held_last_clear = g_held.size();
+        g_held_any_clear = true;
+    }
+    h.candidate = !call.clear_mode && call.depth.test_enabled && call.depth.write_enabled && call.alpha_test.enabled &&
+                  call.blend.enabled && z0 == z1;
+    if (g_held.capacity() == 0u) g_held.reserve(512u);
+    g_held.push_back(std::move(h));
+    g_held_memory = &memory;
+    g_repeat.valid = false;
+}
+
+void flush_held() {
+    g_hold_rects.clear();
+    if (g_held.empty()) return;
+    constexpr float kMargin = 1.0f;
+    // Only a later depth clear can take a draw's depth write: a draw after the last one keeps it, and the
+    // search for one never goes past it (the same decisions as looking at every later draw, without the square).
+    const std::size_t end = g_held_any_clear ? g_held_last_clear + 1u : 0u;
+    for (std::size_t i = 0; i < g_held.size(); ++i) {
+        HeldDraw &a = g_held[i];
+        if (!a.candidate) continue;
+        bool dead = false;
+        for (std::size_t j = i + 1; j < end; ++j) {
+            const HeldDraw &b = g_held[j];
+            const DrawCall &c = b.call;
+            if (c.clear_mode) {
+                // The clear's rectangle within its scissor, and a's within a's.
+                const ViewportState &cv = c.viewport, &av = a.call.viewport;
+                const float cx0 = std::max(b.x0, static_cast<float>(cv.scissor_x1));
+                const float cx1 = std::min(b.x1, static_cast<float>(cv.scissor_x2) + 1.0f);
+                const float cy0 = std::max(b.y0, static_cast<float>(cv.scissor_y1));
+                const float cy1 = std::min(b.y1, static_cast<float>(cv.scissor_y2) + 1.0f);
+                const float ax0 = std::max(a.x0, static_cast<float>(av.scissor_x1));
+                const float ax1 = std::min(a.x1, static_cast<float>(av.scissor_x2) + 1.0f);
+                const float ay0 = std::max(a.y0, static_cast<float>(av.scissor_y1));
+                const float ay1 = std::min(a.y1, static_cast<float>(av.scissor_y2) + 1.0f);
+                // Both fill by the same rule: a rectangle inside the clear's has every pixel cleared.
+                if ((c.clear_flags & 4u) != 0u && cx0 <= ax0 && cx1 >= ax1 && cy0 <= ay0 && cy1 >= ay1) {
+                    dead = true;
+                    break;
+                }
+                continue;
+            }
+            if (!c.depth.test_enabled) continue;
+            if (!(a.x0 - kMargin < b.x1 && b.x0 - kMargin < a.x1 && a.y0 - kMargin < b.y1 && b.y0 - kMargin < a.y1)) continue;
+            const std::uint32_t f = c.depth.function;
+            if (f == 0u || f == 1u) continue;
+            const float bz = b.z_min;
+            if (f == 7u && bz >= a.z) continue;
+            if (f == 6u && bz > a.z) continue;
+            break;  // its depth test could come out otherwise: a keeps its depth write
+        }
+        if (dead) {
+            a.call.depth.write_enabled = false;
+            ++g_time_held_dropped;
+            g_hold_next = true;
+        } else {
+            ++g_time_held_kept;
+        }
+    }
+    for (const HeldDraw &h : g_held) submit_draw(h.call, *g_held_memory);
+    g_held.clear();
+    g_held_any_clear = false;
+    g_held_last_clear = 0u;
+    g_repeat.valid = false;
+}
+
 void submit(const DrawCall &call, const psprecomp::GuestMemory &memory) {
     if (g_skip_frame) return;
     const std::uint64_t start = draw_clock();
-    submit_draw(call, memory);
+    State &s = state();
+    if (holdable(s, call)) {
+        if (draws_nothing(call)) {
+            ++g_time_drew_nothing;
+            g_repeat.valid = false;
+        } else if (g_hold_on) {
+            hold(call, memory);
+        } else {
+            note_unheld(call);
+            ++g_time_unheld_draws;
+            submit_draw(call, memory);
+        }
+    } else {
+        flush_held();
+        submit_draw(call, memory);
+    }
     g_submit_us.fetch_add(draw_clock() - start, std::memory_order_relaxed);
 }
 
@@ -4363,7 +4620,22 @@ bool repeat_draw(const DrawCall &call) {
 void submit_repeat(const DrawCall &call, const psprecomp::GuestMemory &memory) {
     if (g_skip_frame) return;
     const std::uint64_t start = draw_clock();
-    if (!repeat_draw(call)) submit_draw(call, memory);
+    State &s = state();
+    if (holdable(s, call)) {
+        if (draws_nothing(call)) {
+            ++g_time_drew_nothing;
+            g_repeat.valid = false;
+        } else if (g_hold_on) {
+            hold(call, memory);
+        } else {
+            note_unheld(call);
+            ++g_time_unheld_draws;
+            submit_draw(call, memory);
+        }
+    } else {
+        flush_held();
+        if (!repeat_draw(call)) submit_draw(call, memory);
+    }
     g_submit_us.fetch_add(draw_clock() - start, std::memory_order_relaxed);
 }
 
@@ -4396,6 +4668,15 @@ void emit_draw(State &s, const DrawCall &call, const Emit &e, std::uint64_t t3, 
         s.depth_after_split = true;
     const std::uint64_t tu = draw_clock();
     stage(Stage::Uniforms);
+    g_depth_nudge = 0.0f;
+    if (want == -1 && draw.depth_test) {
+        const float toward = draw.depth_function == 6u || draw.depth_function == 7u   ? 1.0f
+                             : draw.depth_function == 4u || draw.depth_function == 5u ? -1.0f
+                                                                                       : 0.0f;
+        g_depth_nudge = toward * kNudgeStep * static_cast<float>(g_nudge_writes);
+        const bool first_scene = s.display_scenes == 0u || (s.display_scenes == 1u && s.in_scene && s.scene == -1);
+        if (first_scene && draw.depth_write && toward != 0.0f && g_nudge_writes < kNudgeMost) ++g_nudge_writes;
+    }
     if (raw) gpu_uniforms(call, gpu, uniforms);  // (it keeps the last draw's when the state is the same)
     g_time_uniforms += draw_clock() - tu;
     stage(Stage::State);
@@ -4640,6 +4921,11 @@ void emit_draw(State &s, const DrawCall &call, const Emit &e, std::uint64_t t3, 
         const void *const vertices =
             raw ? static_cast<const void *>(call.raw_vertices) : static_cast<const void *>(draw.vertices.data());
         copy_vertices(into, vertices, vertex_bytes);
+        if (!raw && g_depth_nudge != 0.0f) {  // PSP depth ties: CPU vertices moved as the clip matrix moves the GPU's
+            auto *moved = static_cast<PreparedVertex *>(into);
+            for (std::size_t i = 0; i < draw.vertices.size(); ++i)
+                moved[i].z = draw.vertices[i].z + g_depth_nudge * draw.vertices[i].w;
+        }
     }
     const std::uint32_t number_from = res != nullptr ? res->first : b.vertex_count;
     std::uint16_t *out = b.indices + b.index_count;
@@ -4794,6 +5080,17 @@ void submit_draw(const DrawCall &call, const psprecomp::GuestMemory &memory) {
     State &s = state();
     g_repeat.valid = false;  // (set again below once this draw's state is worked out)
     if (!s.ready) return;
+    // D012_SKIP_TEXTURE=<address> (env.txt): draws with that texture are left
+    // out, to tell whether a picture that is wrong comes from them.
+    static const std::uint32_t skip_texture = [] {
+        const char *text = std::getenv("D012_SKIP_TEXTURE");
+        const std::uint32_t address = text != nullptr ? static_cast<std::uint32_t>(std::strtoul(text, nullptr, 16)) : 0u;
+        if (address != 0u) log("draws with the texture at 0x" + hex(address) + " are left out (D012_SKIP_TEXTURE)");
+        return address;
+    }();
+    if (skip_texture != 0u && call.texture.enabled && !call.clear_mode &&
+        (call.texture.address & 0x3FFFFFFFu) == (skip_texture & 0x3FFFFFFFu))
+        return;
     const StageScope in_draw(Stage::Enter);
     // Only what is drawn to a buffer the game shows; and nothing that reads a buffer the game drew.
     const std::uint32_t target = vram_offset(call.target.color_address);
@@ -4871,7 +5168,15 @@ void submit_draw(const DrawCall &call, const psprecomp::GuestMemory &memory) {
                 for (const Vertex &v : call.vertices) read.add({v.texcoord[0], v.texcoord[1], v.texcoord[0], v.texcoord[1]});
                 read = {read.x0 - 2.0f, read.y0 - 2.0f, read.x1 + 2.0f, read.y1 + 2.0f};  // (two texels for the filter)
             }
-            if (want >= 0 && known && !read.overlaps(writes) && !read.overlaps(s.scene_written)) {
+            // This frame's copy, when what it reads is in it and not drawn over since: no read to keep apart from
+            // the scene's writes.
+            const bool in_copy = known && s.feedback_which == want && s.feedback_frame == s.frame &&
+                                 !read.overlaps(s.feedback_dirty) &&
+                                 std::min(s.offscreens[static_cast<std::size_t>(want)].reach_x,
+                                          s.offscreens[static_cast<std::size_t>(want)].size) <= s.feedback_w &&
+                                 std::min(s.offscreens[static_cast<std::size_t>(want)].reach_y,
+                                          s.offscreens[static_cast<std::size_t>(want)].size) <= s.feedback_h;
+            if (want >= 0 && known && !in_copy && !read.overlaps(writes) && !read.overlaps(s.scene_written)) {
                 s.scene_read.add(read);
                 ++g_time_direct_reads;
                 log_once("rt-direct", "a draw reads the off-screen buffer it draws into without a copy (what it "
@@ -5134,7 +5439,34 @@ void submit_draw(const DrawCall &call, const psprecomp::GuestMemory &memory) {
                               fragment, gpu_variant, vertex_program, texture};
         }
     }
-    if (g_effect_log_frames != 0u && (call.through || want != -1 || from_render)) {
+    // A full-screen rectangle in one colour (2D, no texture, no vertex colour: the material's), as the game
+    // flashes the screen: one line a frame while there is one, to time the flash (graphics test 242).
+    if (call.through && !call.texture.enabled && !call.has_vertex_color && !call.clear_mode && call.vertices.size() >= 2u &&
+        (call.material_color >> 24u) != 0u) {
+        float fx0 = 1e9f, fx1 = -1e9f, fy0 = 1e9f, fy1 = -1e9f;
+        for (const Vertex &v : call.vertices) {
+            fx0 = std::min(fx0, v.position[0]);
+            fx1 = std::max(fx1, v.position[0]);
+            fy0 = std::min(fy0, v.position[1]);
+            fy1 = std::max(fy1, v.position[1]);
+        }
+        static std::uint64_t flash_frame = ~std::uint64_t{0};
+        static unsigned flash_lines = 0u;
+        static std::uint64_t flash_first_us = 0u, flash_last_frame = 0u;
+        if (fx0 <= 0.0f && fy0 <= 0.0f && fx1 >= 480.0f && fy1 >= 272.0f && flash_frame != s.frame && flash_lines < 400u) {
+            const std::uint64_t now = now_us();
+            if (flash_last_frame + 1u != s.frame) flash_first_us = now;   // a new flash
+            flash_frame = flash_last_frame = s.frame;
+            ++flash_lines;
+            char line[200];
+            std::snprintf(line, sizeof line, "full-screen flash: colour 0x%08X, blend %s %u %u, %.0f ms into it (frame %llu)",
+                          call.material_color, call.blend.enabled ? "on" : "off", call.blend.source_factor,
+                          call.blend.destination_factor, static_cast<double>(now - flash_first_us) / 1000.0,
+                          static_cast<unsigned long long>(s.frame));
+            log(line);
+        }
+    }
+    if (g_effect_log_frames != 0u && (g_draw_log_all || call.through || want != -1 || from_render)) {
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
         for (const Vertex &v : call.vertices) {
             x0 = std::min(x0, v.position[0]);
@@ -5157,6 +5489,104 @@ void submit_draw(const DrawCall &call, const psprecomp::GuestMemory &memory) {
                       call.blend.equation, call.blend.fixed_source & 0xFFFFFFu, call.blend.fixed_destination & 0xFFFFFFu,
                       g_palette_draw.on ? "palette read; " : "", from_render ? "reads a drawn buffer" : "");
         log(line);
+        {
+            // The colours the texture is combined with: the texture function,
+            // the vertex colours' range (or the material colour) and alpha.
+            std::uint32_t lo = 0xFFFFFFFFu, hi = 0u;
+            unsigned alpha_lo = 255u, alpha_hi = 0u;
+            for (const Vertex &v : call.vertices) {
+                lo = std::min(lo, v.color & 0xFFFFFFu);
+                hi = std::max(hi, v.color & 0xFFFFFFu);
+                alpha_lo = std::min(alpha_lo, static_cast<unsigned>(v.color >> 24u));
+                alpha_hi = std::max(alpha_hi, static_cast<unsigned>(v.color >> 24u));
+            }
+            char colours[240];
+            std::snprintf(colours, sizeof colours,
+                          "effect draw %u colours: tfx %u tcc %u double %u; vertex colour %s rgb 0x%06X-0x%06X alpha "
+                          "%u-%u; material 0x%08X; alpha test %s %u ref %u; clear 0x%X",
+                          g_effect_log_draw - 1u, call.texture.function, call.texture.alpha_from_texture ? 1u : 0u,
+                          call.texture.color_double ? 1u : 0u, call.has_vertex_color ? "yes" : "no",
+                          call.vertices.empty() ? 0u : lo, hi, call.vertices.empty() ? 0u : alpha_lo, alpha_hi,
+                          call.material_color, call.alpha_test.enabled ? "on" : "off", call.alpha_test.function,
+                          call.alpha_test.reference, call.clear_flags);
+            log(colours);
+            {
+                // Depth and stencil: what decides which pixels the draw reaches (the stencil is not
+                // drawn yet: the GE keeps it in the frame buffer's alpha).
+                float z_lo = 1e9f, z_hi = -1e9f;
+                for (const Vertex &v : call.vertices) {
+                    z_lo = std::min(z_lo, v.position[2]);
+                    z_hi = std::max(z_hi, v.position[2]);
+                }
+                char tests[260];
+                std::snprintf(tests, sizeof tests,
+                              "effect draw %u tests: depth %s func %u write %u, range %u-%u, vertex z %.0f-%.0f; stencil %s "
+                              "func %u ref %u mask 0x%X, ops %u %u %u; clear mode %u; colour mask 0x%X alpha mask 0x%X",
+                              g_effect_log_draw - 1u, call.depth.test_enabled ? "on" : "off", call.depth.function,
+                              call.depth.write_enabled ? 1u : 0u, call.depth.range_near, call.depth.range_far,
+                              call.vertices.empty() ? 0.0f : z_lo, call.vertices.empty() ? 0.0f : z_hi,
+                              call.stencil.test_enabled ? "on" : "off", call.stencil.function, call.stencil.reference,
+                              call.stencil.mask, call.stencil.fail, call.stencil.depth_fail, call.stencil.pass,
+                              call.clear_mode ? 1u : 0u, call.pixel_mask_color, call.pixel_mask_alpha);
+                log(tests);
+            }
+            if (g_draw_log_all && !call.vertices.empty() && call.vertices.size() <= 8u) {
+                std::string vs = "effect draw " + std::to_string(g_effect_log_draw - 1u) + " vertices (primitive " +
+                                 std::to_string(static_cast<unsigned>(call.primitive)) + "):";
+                for (const Vertex &v : call.vertices) {
+                    char one[96];
+                    std::snprintf(one, sizeof one, " (%.0f %.0f %.0f uv %.1f %.1f #%08X)", v.position[0], v.position[1],
+                                  v.position[2], v.texcoord[0], v.texcoord[1], v.color);
+                    vs += one;
+                }
+                log(vs);
+            }
+            // A paletted texture: its palette's place and what its texels' alpha comes to (the
+            // index histogram, which swizzling does not change, through the palette).
+            const auto format = call.texture.format;
+            if (call.texture.enabled && (format == TextureFormat::Clut4 || format == TextureFormat::Clut8)) {
+                const bool four = format == TextureFormat::Clut4;
+                const std::uint32_t texels = std::max<std::uint32_t>(call.texture.buffer_width, call.texture.width) *
+                                             call.texture.height;
+                const std::uint32_t bytes = four ? texels / 2u : texels;
+                const std::uint32_t clut_bytes = std::clamp<std::uint32_t>(call.texture.clut_load_bytes, 4u, 1024u);
+                const std::uint8_t *data = memory.raw_pointer(call.texture.address, bytes);
+                const std::uint8_t *clut =
+                    call.texture.clut_address != 0u ? memory.raw_pointer(call.texture.clut_address, clut_bytes) : nullptr;
+                char summary[260];
+                if (data != nullptr && clut != nullptr && bytes != 0u) {
+                    std::uint32_t count[256] = {};
+                    for (std::uint32_t i = 0; i < bytes; ++i) {
+                        if (four) {
+                            ++count[data[i] & 15u];
+                            ++count[data[i] >> 4u];
+                        } else {
+                            ++count[data[i]];
+                        }
+                    }
+                    double alpha = 0.0, clear = 0.0, opaque = 0.0, total = 0.0;
+                    for (std::uint32_t i = 0; i < 256u; ++i) {
+                        if (count[i] == 0u) continue;
+                        const std::uint32_t entry = ((i >> call.texture.clut_shift) & call.texture.clut_mask) |
+                                                    call.texture.clut_offset << 4u;
+                        const std::uint32_t a = clut_entry(clut, clut_bytes, call.texture.clut_format, entry) >> 24u;
+                        alpha += static_cast<double>(a) * count[i];
+                        clear += a == 0u ? count[i] : 0u;
+                        opaque += a == 255u ? count[i] : 0u;
+                        total += count[i];
+                    }
+                    std::snprintf(summary, sizeof summary,
+                                  "effect draw %u palette: at 0x%08X format %u, %u bytes loaded; texels' alpha: mean %.0f, "
+                                  "%.0f%% clear, %.0f%% opaque",
+                                  g_effect_log_draw - 1u, call.texture.clut_address, call.texture.clut_format, clut_bytes,
+                                  alpha / total, 100.0 * clear / total, 100.0 * opaque / total);
+                } else {
+                    std::snprintf(summary, sizeof summary, "effect draw %u palette: at 0x%08X (not readable)",
+                                  g_effect_log_draw - 1u, call.texture.clut_address);
+                }
+                log(summary);
+            }
+        }
         if (g_palette_draw.on && g_palette_draw.entries != nullptr) {
             const std::uint32_t first = call.texture.clut_offset << 4u;
             const std::uint32_t count = std::min<std::uint32_t>(call.texture.clut_mask + 1u, 64u);
@@ -5308,6 +5738,10 @@ std::string decode_cost_report(double frames) {
 } // namespace
 
 void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
+    flush_held();
+    g_hold_on = g_hold_next;
+    g_hold_next = false;
+    if (g_hold_on) ++g_time_held_frames;
     State &s = state();
     if (!s.ready) return;
     if (g_skip_frame) {
@@ -5439,6 +5873,13 @@ void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
                           g_trim_why[kTrimNotRectangle] / f, g_trim_why[kTrimWhole] / f, g_time_opaque / f);
             log(more);
             std::snprintf(more, sizeof more,
+                          "HUD (2D draws held to the end of the frame): %.1f a frame without depth write (a later depth "
+                          "clear covers them first), %.1f alpha-tested kept it; %.1f a frame left out, drawing nothing "
+                          "(alpha 0); held in %.0f%% of frames, %.1f a frame drawn at once (nothing to drop the frame before)",
+                          g_time_held_dropped / f, g_time_held_kept / f, g_time_drew_nothing / f,
+                          100.0 * g_time_held_frames / f, g_time_unheld_draws / f);
+            log(more);
+            std::snprintf(more, sizeof more,
                           "opaque: vertex alpha all 255 %.1f/%.0f (drawn opaque if their texture is); not, a frame "
                           "(draws/vertices): vertex alpha below 255 %.1f/%.0f; texture %.1f/%.0f; material or light "
                           "%.1f/%.0f; blend %.1f/%.0f; alpha test %.1f/%.0f; another buffer %.1f/%.0f",
@@ -5531,6 +5972,8 @@ void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
                 log(blocked);
             }
             g_time_opaque = 0u;
+            g_time_held_dropped = g_time_held_kept = g_time_drew_nothing = 0u;
+            g_time_held_frames = g_time_unheld_draws = 0u;
             for (auto &n : g_opaque_why) n = 0u;
             for (auto &n : g_opaque_why_vertices) n = 0u;
             g_opaque_vertex_alpha_255 = g_opaque_vertex_alpha_255_vertices = 0u;
@@ -5665,6 +6108,7 @@ void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
     const bool drawn = s.display_drawn;
     s.display_drawn = false;
     s.display_scenes = 0u;
+    g_nudge_writes = 0u;
     // The screen's depth is kept between its scenes for a while after the last frame that needed it, not only
     // the frame after: an effect that splits the frame on and off kept losing its depth on the frames after
     // one that did not split.
@@ -5727,27 +6171,28 @@ void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
     s.buffer = (s.buffer + 1u) % kFrameBuffers;
     s.vertex_used = s.index_used = 0u;
     s.frame_scenes = 0u;
-    if (g_effect_log_frames != 0u && --g_effect_log_frames == 0u) log("effect draws: end of the log");
-    if (g_palette_this_frame && !g_effect_logged) {
-        g_effect_logged = true;
-        g_effect_log_frames = 2u;
-        log("effect draws: the next two frames' 2D draws, draws into other buffers and reads of drawn buffers follow");
-    }
-    {
-        static std::uint64_t last_flip = 0u;
-        static unsigned slow = 0u;
-        const std::uint64_t now = now_us();
-        slow = last_flip != 0u && now - last_flip > 45000u && g_stat_draws.load() > 300u ? slow + 1u : 0u;
-        last_flip = now;
-        if (slow >= 3u && !g_slow_logged && g_effect_log_frames == 0u) {
-            g_slow_logged = true;
-            g_effect_log_frames = 2u;
-            log("effect draws (slow frames): the next two frames' 2D draws, draws into other buffers and reads of "
-                "drawn buffers follow");
+    if (g_draw_log_all) {
+        // The logged frame's off-screen buffers, once the GPU has drawn them.
+        sceGxmFinish(s.context);
+        const unsigned frame = g_draw_log_pictures++;
+        for (std::size_t i = 0; i < s.offscreens.size(); ++i) {
+            const State::Offscreen &o = s.offscreens[i];
+            if (o.memory == nullptr || o.size == 0u) continue;
+            write_picture("draw_log_" + std::to_string(frame) + "_offscreen_" + std::to_string(i) + "_at_" + hex(o.base),
+                          o.memory, o.size, o.size, o.pitch);
         }
     }
+    if (g_effect_log_frames != 0u && --g_effect_log_frames == 0u) {
+        log("effect draws: end of the log");
+        g_draw_log_all = false;
+    }
+    if (const unsigned asked = g_draw_log_requested.exchange(0u); asked != 0u) {
+        g_effect_log_frames = asked;
+        g_draw_log_all = true;
+        g_effect_log_draw = 0u;
+        log("effect draws (asked for by a tap): every draw of the next " + std::to_string(asked) + " frames follows");
+    }
     if (g_effect_log_frames != 0u) log("effect draws: a frame begins");
-    g_palette_this_frame = false;
     static std::uint32_t overlays_seen = 0u;
     if (const std::uint32_t now_overlays = portablekit::overlay_generation(); now_overlays != overlays_seen) {
         overlays_seen = now_overlays;
@@ -6040,6 +6485,7 @@ void gpu_profile_flip(State &s) {
 } // namespace
 
 void block_transfer(const BlockTransfer &t) {
+    flush_held();
     if (g_skip_frame) return;
     State &s = state();
     if (!s.ready || t.width == 0u || t.height == 0u) return;
@@ -6222,6 +6668,11 @@ bool grouped_draws() { return g_grouped_now.load(std::memory_order_relaxed); }
 std::uint8_t cpu_work() { return g_cpu_work_now.load(std::memory_order_relaxed); }
 bool odd_frame() { return (state().frame & 1u) != 0u; }
 void request_gpu_profile() { g_gpu_profile_requested.store(true); }
+
+void request_draw_log(unsigned frames) {
+    g_picture_dumps.store(std::min(frames, 8u));
+    g_draw_log_requested.store(std::min(frames, 8u));
+}
 std::uint64_t gpu_profile_until_us() { return g_profile_until_shown.load(std::memory_order_relaxed); }
 bool half_shading_wanted() { return g_half_wanted.load(); }
 void set_half_shading(bool on) { g_half_wanted.store(on); }

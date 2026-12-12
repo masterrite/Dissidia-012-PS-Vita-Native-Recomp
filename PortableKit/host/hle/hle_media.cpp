@@ -1008,8 +1008,10 @@ std::uint32_t &sampled_extra() {
 
 #if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
 // SELECT held for most of a second opens the Settings page: Cheats (the
-// cheat file's cheats, on and off) and Engine settings (the switches that
-// vita_platform.cpp and the port register, kept in ux0:data/D012/vita_settings.ini).
+// cheat file's cheats, on and off), then the switches that vita_platform.cpp
+// and the port register (kept in ux0:data/D012/vita_settings.ini) on three
+// pages by their keys: Game, Display and system, Developer (with the
+// measurements).
 // The game waits while it is up. Enter turns the row under the cursor on or
 // off, back goes up a page and closes the menu from the top one.
 // Opened only from the game's own pad reads (may_open): the latch is sampled
@@ -1065,41 +1067,76 @@ void vita_cheats_page() {
     }
 }
 
-void vita_engine_page() {
+// Which page a toggle is on, by its key.
+enum class Page { game, display, developer };
+Page page_of(const std::string &key) {
+    if (key.rfind("camera.", 0) == 0 || key.rfind("game.", 0) == 0 || key == "system.cross_confirms") return Page::game;
+    if (key.rfind("render.", 0) == 0 || key.rfind("system.", 0) == 0) return Page::display;
+    return Page::developer;
+}
+
+// One page of toggles; the developer page also has the measurements, which
+// close the menu (true) when chosen.
+bool vita_toggle_page(const std::string &title, Page page) {
     namespace settings = vita::settings;
     int cursor = 0;
     for (;;) {
-        std::vector<settings::Toggle> toggles = settings::toggles();
-        // Grouped by what they belong to.
-        const auto rank = [](const std::string &key) {
-            for (int i = 0; const char *group : {"render.", "camera.", "system."}) {
-                if (key.rfind(group, 0) == 0) return i;
-                ++i;
-            }
-            return 4;
-        };
-        std::stable_sort(toggles.begin(), toggles.end(),
-                         [&rank](const settings::Toggle &a, const settings::Toggle &b) { return rank(a.key) < rank(b.key); });
+        std::vector<settings::Toggle> toggles;
+        for (settings::Toggle &t : settings::toggles())
+            if (page_of(t.key) == page) toggles.push_back(std::move(t));
         std::vector<vita::ListRow> rows;
+        // The developer page's measurements come first.
+        int actions = 0;
+        if (page == Page::developer) {
+            const bool counting = stall_watchdog::counting_build();
+            const std::vector<std::pair<std::string, std::string>> measure = {
+                {"Record CPU profile (30 s)", "Keep playing; do not open this menu for 30 s"},
+                {"Record GPU profile (40 s)", "In a heavy scene; keep playing for 40 s"},
+                {"Test world map drawing", "On the world map; drawing comes back by itself"},
+                {"Test renderer changes", "On the world map, about 2 minutes; settings come back by themselves"},
+            };
+            for (const auto &[name, help] : measure) {
+                vita::ListRow row;
+                row.title = name;
+                row.detail = help;
+                rows.push_back(std::move(row));
+            }
+            if (counting) {
+                vita::ListRow row;
+                row.title = "Count guest instructions (30 s)";
+                row.detail = "Counts what the game runs here";
+                rows.push_back(std::move(row));
+            }
+            actions = static_cast<int>(rows.size());
+        }
         for (const settings::Toggle &t : toggles) {
             vita::ListRow row;
             // An option of another toggle: indented under it.
             const std::string indent = t.parent.empty() ? "" : "      ";
-            row.title = indent + t.label;
-            row.detail = indent + (t.get() ? "On" : "Off") + "  -  " + t.help;
+            row.title = indent + t.label + ":  " + (t.get() ? "On" : "Off");
+            row.detail = indent + t.help;
             rows.push_back(std::move(row));
         }
         if (rows.empty()) {
             vita::ListRow row;
-            row.title = "No settings";
+            row.title = "Nothing here yet";
             row.selectable = false;
             rows.push_back(std::move(row));
         }
-        const int answer = vita_menu_list("Settings - Engine", std::move(rows), cursor);
-        if (answer < 0 || static_cast<std::size_t>(answer) >= toggles.size()) return;
+        const int answer = vita_menu_list(title, std::move(rows), cursor);
+        if (answer < 0) return false;
         cursor = answer;
-        const settings::Toggle &t = toggles[static_cast<std::size_t>(answer)];
-        settings::set(t.key, !t.get());
+        if (answer < actions) {
+            if (answer == 0) portablekit::bench::request_cpu_profile_here();
+            else if (answer == 1) gpu::gxm::request_gpu_profile();
+            else if (answer == 2) portablekit::bench::request_map_draw_test();
+            else if (answer == 3) portablekit::bench::request_render_memory_test();
+            else stall_watchdog::count_instructions("counted here", 30u);
+            return true;
+        }
+        const std::size_t chosen = static_cast<std::size_t>(answer - actions);
+        if (chosen >= toggles.size()) return false;
+        settings::set(toggles[chosen].key, !toggles[chosen].get());
     }
 }
 
@@ -1129,45 +1166,22 @@ void vita_settings_menu(vita::Pad &pad, bool may_open) {
     stall_watchdog::note_menu(true);
     int cursor = 0;
     for (;;) {
-        const bool counting = stall_watchdog::counting_build();
-        std::vector<vita::ListRow> rows(counting ? 7 : 6);
-        rows[4].title = "Record CPU profile (30 s)";
-        rows[4].detail = "Anywhere (in battle too): keep playing, do not open this menu for 30 s";
-        rows[5].title = "Record GPU profile (40 s)";
-        rows[5].detail = "In a heavy scene: keep playing for 40 s (a frame every 2 s is slower)";
-        if (counting) {
-            rows[6].title = "Count guest instructions (30 s)";
-            rows[6].detail = "Counting build: counts what the game runs here";
-        }
+        std::vector<vita::ListRow> rows(4);
         rows[0].title = "Cheats";
         rows[0].detail = "Turn the cheat file's cheats on and off";
-        rows[1].title = "Engine settings";
-        rows[1].detail = "Renderer, camera, buttons";
-        rows[2].title = "Test world map drawing";
-        rows[2].detail = "Run on the map. Drawing resumes automatically.";
-        rows[3].title = "Test renderer changes";
-        rows[3].detail = "Run on the map, about 2 minutes. Settings come back automatically.";
+        rows[1].title = "Game";
+        rows[1].detail = "Camera, costumes, buttons";
+        rows[2].title = "Display and system";
+        rows[2].detail = "Anti-aliasing, clocks";
+        rows[3].title = "Developer";
+        rows[3].detail = "Measurements, and engine switches for comparing";
         const int answer = vita_menu_list("Settings", std::move(rows), cursor);
         if (answer < 0) break;
         cursor = answer;
         if (answer == 0) vita_cheats_page();
-        else if (answer == 1) vita_engine_page();
-        else if (answer == 6) {
-            stall_watchdog::count_instructions("counted here", 30u);
-            break;
-        } else if (answer == 5) {
-            gpu::gxm::request_gpu_profile();
-            break;
-        } else if (answer == 4) {
-            portablekit::bench::request_cpu_profile_here();
-            break;
-        } else if (answer == 3) {
-            portablekit::bench::request_render_memory_test();
-            break;
-        } else {
-            portablekit::bench::request_map_draw_test();
-            break;
-        }
+        else if (answer == 1) vita_toggle_page("Settings - Game", Page::game);
+        else if (answer == 2) vita_toggle_page("Settings - Display and system", Page::display);
+        else if (vita_toggle_page("Settings - Developer", Page::developer)) break;
     }
     vita::close_dialog();
     stall_watchdog::note_menu(false);

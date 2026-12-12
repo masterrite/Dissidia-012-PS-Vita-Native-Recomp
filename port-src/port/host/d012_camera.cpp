@@ -466,7 +466,7 @@ struct TiltSwitches {
 #if defined(__vita__)
         namespace settings = portablekit::vita::settings;
         settings::add({"camera.world_map_tilt", "Overworld vertical camera",
-                       "Up and down on the right stick or D-pad look up and down in the overworld.",
+                       "Up and down on the right stick or D-pad look up and down on the world map.",
                        [] { return g_tilt.load(); }, [](bool on) { g_tilt = on; }});
         settings::add({"camera.world_map_tilt_invert", "Invert control", "Up looks down, down looks up.",
                        [] { return g_tilt_invert.load(); }, [](bool on) { g_tilt_invert = on; }, true,
@@ -854,7 +854,7 @@ void install(portablekit::HleRegistrar &hle) {
 // "Hand-written functions" in Engine settings, for the reviewer's comparison
 // off and on in one session.
 namespace d012 {
-std::atomic<bool> g_natives_on{false};   // (off by default since test 209: exact, no measurable gain)
+std::atomic<bool> g_natives_on{true};   // (on by default from test 270: 0x089B1994 by hand measured -13% to -20% a call)
 } // namespace d012
 namespace {
 struct NativesSwitch {
@@ -862,8 +862,7 @@ struct NativesSwitch {
 #if defined(__vita__)
         namespace settings = portablekit::vita::settings;
         settings::add({"engine.natives", "Hand-written functions",
-                       "On: the game functions rewritten by hand run in place of the generated code. Off: the "
-                       "generated code runs (to compare in one session).",
+                       "On: game functions rewritten by hand run. Off: the generated code, to compare.",
                        [] { return d012::g_natives_on.load(); }, [](bool on) { d012::g_natives_on = on; }});
 #endif
     }

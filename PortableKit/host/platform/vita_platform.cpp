@@ -10,8 +10,8 @@
 // first one is drawn and whenever the left half of the touch screen is
 // tapped, the status screen: frames, the game's frame rate, how long the
 // recompiled code takes per frame, interpreter fallbacks, the renderer's
-// counts and the newest log lines. Taps on the right half are the renderer's
-// debug switches: top moves the vertex work between GPU and CPU, bottom turns face culling off.
+// counts and the newest log lines. Taps on the right edge: top records the CPU
+// profile (30 s), middle logs three frames' draws, bottom takes a memory snapshot.
 
 #if defined(__vita__)
 
@@ -24,6 +24,7 @@
 
 #include "fonts/game_font.hpp"
 #include "bench/timed_tests.hpp"
+#include "gpu/draw_prep.hpp"
 #include "gpu/gxm_renderer.hpp"
 #include "install/installer.hpp"
 #include "overlay_module.hpp"
@@ -1113,7 +1114,7 @@ bool prepare_dialog_text() {
 }
 
 // The clocks: CPU 444 MHz, bus 222, GPU 222, GPU crossbar 166. Set at start and
-// again after each resume, when the "Set the clocks" setting is on; left as
+// again after each resume, when the "Full speed clocks" setting is on; left as
 // they are when it is off.
 std::atomic<bool> g_set_clocks{true};
 void apply_clocks() {
@@ -1134,10 +1135,9 @@ void status_screen_thread() {
     const std::uint64_t started = now_us();
     std::uint64_t last_count_us = started, last_flips = 0;
     double flips_per_second = 0.0;
-    bool was_touched = false, dialog_armed = false, rear_was_touched = false;
+    bool was_touched = false, dialog_armed = false;
     unsigned tick = 0u;
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
-    sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
     for (;;) {
         const std::uint64_t now = now_us();
         if (now - last_count_us >= 1000000u) {
@@ -1146,15 +1146,30 @@ void status_screen_thread() {
             last_flips = flips;
             last_count_us = now;
         }
-        // A tap on the left half swaps the status screen and the game's picture.
+        // Front touch, in panel units (1920 x 1088, twice the screen's pixels).
+        // A tap on the left half swaps the status screen and the game's picture;
+        // a tap in the upper right corner (the screen's top right 160 x 136
+        // pixels) records the CPU profile (5 s settling, then 30 s of the game's call
+        // chains; [cpu-profile] lines); one on the right edge between
+        // the corners logs the next three frames' draws and writes their pictures;
+        // one in the lower right corner takes a memory snapshot (it writes 24
+        // MB, which holds up the game's own reads of the card: test 238's tap
+        // in battle froze the game 1.3 s). The game never sees the touch panel.
         SceTouchData touch{};
         const bool touched = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0 && touch.reportNum > 0;
-        if (touched && !was_touched && touch.report[0].x < 960 && portablekit::gpu::gxm::available()) g_show_game = !g_show_game;
-        // A tap on the rear touchpad: a memory snapshot (the costume search; the game never sees it).
-        SceTouchData rear{};
-        const bool rear_touched = sceTouchPeek(SCE_TOUCH_PORT_BACK, &rear, 1) > 0 && rear.reportNum > 0;
-        if (rear_touched && !rear_was_touched) portablekit::stall_watchdog::request_snapshot();
-        rear_was_touched = rear_touched;
+        if (touched && !was_touched) {
+            const int x = touch.report[0].x, y = touch.report[0].y;
+            const bool corner = x >= 1600 && y < 272, lower_corner = x >= 1600 && y >= 816;
+            const bool edge = x >= 1600 && !corner && !lower_corner;
+            std::cout << "[touch] " << x << ", " << y << " (screen " << x / 2 << ", " << y / 2 << ")"
+                      << (corner ? ": CPU profile" : edge ? ": draw log and pictures" : lower_corner ? ": snapshot"
+                          : x < 960 ? ": status screen / game" : "")
+                      << std::endl;
+            if (x < 960 && portablekit::gpu::gxm::available()) g_show_game = !g_show_game;
+            else if (corner) portablekit::bench::request_cpu_profile_here();
+            else if (edge && portablekit::gpu::gxm::available()) portablekit::gpu::gxm::request_draw_log(3u);
+            else if (lower_corner) portablekit::stall_watchdog::request_snapshot();
+        }
         // A resume: the clocks set again.
         SceAppMgrSystemEvent event{};
         while (sceAppMgrReceiveSystemEvent(&event) == 0) {
@@ -1193,11 +1208,13 @@ void status_screen_thread() {
             continue;
         }
         dialog_armed = false;
-        if (!g_show_game && ++tick % 2u == 0u) {
+        // Touch is looked at every 20 ms (a quick tap lasts about 50 ms); the
+        // status screen is drawn every 200 ms, as before.
+        if (!g_show_game && ++tick % 10u == 0u) {
             draw(screen, started, flips_per_second);
             sceDisplayWaitVblankStart();
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (g_stopped) {
             SceCtrlData pad{};
             sceCtrlPeekBufferPositive(0, &pad, 1);
@@ -1619,8 +1636,12 @@ int main(int, char **) {
     {
         namespace gxm = portablekit::gpu::gxm;
         namespace settings = portablekit::vita::settings;
-        settings::add({"render.msaa", "4x anti-aliasing", "Smoother edges, on frames the game draws in one pass.",
+        settings::add({"render.msaa", "4x anti-aliasing", "Smoother edges.",
                        [] { return gxm::msaa(); }, [](bool on) { gxm::set_msaa(on); }});
+        settings::add({"engine.unlit_material", "2D shapes in the game's colour",
+                       "Off: 2D shapes without their own colour are white while lighting is on (before test 244).",
+                       [] { return portablekit::gpu::unlit_material(); },
+                       [](bool on) { portablekit::gpu::set_unlit_material(on); }, false});
         // (The renderer's other switches are settled: their ways always on:
         // tests 96-120 (opaque drawing too, test 120); model vertices kept in
         // GPU memory (132-134), model list draws merged (135), EX Revenge in
@@ -1628,21 +1649,19 @@ int main(int, char **) {
         // in graphics test 156. Off: the batch census, 4x in split frames,
         // the compiler's shadow check (its replays exact in every report,
         // tests 129-135; its host test keeps it).)
-        settings::add({"system.clocks", "Set the clocks",
-                       "On: CPU 444 MHz, GPU 222 MHz, at start and after each resume. Off: the clocks are left as the "
-                       "system or PSVshell set them.",
+        settings::add({"system.clocks", "Full speed clocks",
+                       "On: CPU 444 MHz, GPU 222 MHz. Off: as the system or PSVshell sets them.",
                        [] { return g_set_clocks.load(); },
                        [](bool on) {
                            g_set_clocks.store(on);
                            apply_clocks();
                        }});
         settings::add({"engine.tail_chain", "Jump tables called directly",
-                       "On: a jump table's jump to code outside its function calls it directly instead of going "
-                       "back through the dispatcher (test 200; on by default since test 202). Off: as before.",
+                       "On: faster jumps between game functions. Off: through the dispatcher, to compare.",
                        [] { return psprecomp::Runtime::tail_chain(); },
                        [](bool on) { psprecomp::Runtime::set_tail_chain(on); }});
-        settings::add({"system.cross_confirms", "Cross confirms (next start)",
-                       "Off: circle confirms and cross goes back, as on a Japanese PSP.",
+        settings::add({"system.cross_confirms", "Cross confirms",
+                       "Off: circle confirms, as on a Japanese PSP. Applies at the next start.",
                        [] { return g_cross_confirms_next.load(); }, [](bool on) { g_cross_confirms_next.store(on); }});
         settings::load(std::string(kDataDir) + "/vita_settings.ini");
         if (!fs::exists(std::string(kDataDir) + "/vita_settings.ini", ec)) settings::save();
@@ -1665,7 +1684,7 @@ int main(int, char **) {
     apply_clocks();
     std::cout << "CPU " << scePowerGetArmClockFrequency() << " MHz, bus " << scePowerGetBusClockFrequency()
               << " MHz, GPU " << scePowerGetGpuClockFrequency() << " MHz"
-              << (g_set_clocks.load() ? " (set by the game)" : " (left as they were: \"Set the clocks\" off)") << std::endl;
+              << (g_set_clocks.load() ? " (set by the game)" : " (left as they were: \"Full speed clocks\" off)") << std::endl;
 
     const std::string disc = find_disc_image();
     const std::string eboot = std::string(kDataDir) + "/EBOOT.ELF";
@@ -1738,7 +1757,7 @@ int main(int, char **) {
         namespace settings = portablekit::vita::settings;
         for (const std::string scene : {"map", "gateway", "battle"}) {
             portablekit::vita::settings::add({"bench." + scene, "Mark " + scene,
-                "Start a timed log window, then close Settings.",
+                "Starts a timed log window when Settings closes.",
                 [] { return false; },
                 [scene](bool on) {
                     if (!on) return;

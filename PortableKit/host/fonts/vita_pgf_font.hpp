@@ -16,6 +16,13 @@ bool ready();
 [[nodiscard]] GlyphMetrics metrics(std::uint32_t code);
 [[nodiscard]] GlyphBitmap render(std::uint32_t code, float shift_x, float shift_y);
 
+// Another of the console's PSP fonts, for a port's own lines of text
+// (platform/screen_text.hpp): the bold serif Latin face, found by style. Its
+// metrics and bitmaps are as the library gives them (not fitted into the
+// game's 20-pixel cell). Not found: nothing (metrics with found false).
+[[nodiscard]] GlyphMetrics serif_metrics(std::uint32_t code);
+[[nodiscard]] GlyphBitmap serif_render(std::uint32_t code);
+
 } // namespace portablekit::fonts::pgf
 
 #endif

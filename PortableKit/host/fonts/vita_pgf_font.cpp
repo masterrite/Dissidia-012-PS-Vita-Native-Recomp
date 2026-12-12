@@ -290,6 +290,93 @@ GlyphBitmap render(std::uint32_t code, float shift_x, float shift_y) {
     return s.bitmaps.emplace(key, std::move(bitmap)).first->second;
 }
 
+namespace {
+// The bold serif face: opened on first use, with its own caches.
+struct Serif {
+    bool tried{};
+    SceFontHandle font{};
+    std::unordered_map<std::uint32_t, GlyphMetrics> metrics;
+    std::unordered_map<std::uint32_t, GlyphBitmap> bitmaps;
+};
+Serif &serif() {
+    static Serif s;
+    return s;
+}
+
+SceFontHandle serif_font_locked() {
+    Serif &f = serif();
+    if (f.tried) return f.font;
+    f.tried = true;
+    State &s = state();
+    if (!s.tried) open(s);
+    if (!s.usable) return nullptr;
+    SceFontStyle style{};
+    style.fontFamily = SCE_FONT_FAMILY_SERIF;
+    style.fontStyle = SCE_FONT_STYLE_BOLD;
+    style.fontLanguage = SCE_FONT_LANGUAGE_LATIN;
+    unsigned int error = 0u;
+    const int index = sceFontFindOptimumFont(s.library, &style, &error);
+    if (index < 0 || error != 0u) {
+        std::cout << "[font] no bold serif face (" << hex(error) << ")\n";
+        return nullptr;
+    }
+    f.font = sceFontOpen(s.library, index, 0, &error);
+    if (f.font == nullptr || error != 0u) {
+        std::cout << "[font] the bold serif face did not open (" << hex(error) << ")\n";
+        f.font = nullptr;
+        return nullptr;
+    }
+    SceFontInfo info{};
+    if (sceFontGetFontInfo(f.font, &info) >= 0) {
+        info.fontStyle.fontName[63] = '\0';
+        std::cout << "[font] port text: the console's " << info.fontStyle.fontName << " (font " << index << ")\n";
+    }
+    return f.font;
+}
+
+GlyphMetrics serif_metrics_locked(std::uint32_t code) {
+    Serif &f = serif();
+    if (const auto found = f.metrics.find(code); found != f.metrics.end()) return found->second;
+    GlyphMetrics metrics;
+    SceFontCharInfo info{};
+    if (const SceFontHandle font = serif_font_locked(); font != nullptr && sceFontGetCharInfo(font, code, &info) >= 0) {
+        metrics.width = static_cast<int>(info.bitmapWidth);
+        metrics.height = static_cast<int>(info.bitmapHeight);
+        metrics.left = static_cast<int>(info.bitmapLeft);
+        metrics.top = static_cast<int>(info.bitmapTop);
+        metrics.advance = static_cast<float>(info.sfp26AdvanceH) / 64.0f;
+        metrics.found = metrics.width > 0 || metrics.advance > 0.0f;
+    }
+    return f.metrics.emplace(code, metrics).first->second;
+}
+} // namespace
+
+GlyphMetrics serif_metrics(std::uint32_t code) {
+    std::lock_guard guard(g_lock);
+    return serif_metrics_locked(code);
+}
+
+GlyphBitmap serif_render(std::uint32_t code) {
+    std::lock_guard guard(g_lock);
+    Serif &f = serif();
+    if (const auto found = f.bitmaps.find(code); found != f.bitmaps.end()) return found->second;
+    GlyphBitmap bitmap;
+    const GlyphMetrics glyph = serif_metrics_locked(code);
+    if (f.font != nullptr && glyph.width > 0 && glyph.height > 0) {
+        bitmap.width = glyph.width + 1;
+        bitmap.height = glyph.height + 1;
+        bitmap.pixels.assign(static_cast<std::size_t>(bitmap.width) * static_cast<std::size_t>(bitmap.height), 0u);
+        SceFontGlyphImage image{};
+        image.pixelFormat = SCE_FONT_PIXELFORMAT_8;
+        image.bufWidth = static_cast<unsigned short>(bitmap.width);
+        image.bufHeight = static_cast<unsigned short>(bitmap.height);
+        image.bytesPerLine = static_cast<unsigned short>(bitmap.width);
+        image.bufferPtr = reinterpret_cast<unsigned int>(bitmap.pixels.data());
+        if (sceFontGetCharGlyphImage(f.font, code, &image) < 0) bitmap = GlyphBitmap{};
+    }
+    return f.bitmaps.emplace(code, std::move(bitmap)).first->second;
+}
+
 } // namespace portablekit::fonts::pgf
 
 #endif

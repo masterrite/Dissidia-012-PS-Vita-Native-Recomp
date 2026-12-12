@@ -4,5 +4,5 @@
 #pragma once
 
 namespace portablekit::vita_build {
-inline constexpr int kGraphicsTest = 230;
+inline constexpr int kGraphicsTest = 270;
 }  // namespace portablekit::vita_build

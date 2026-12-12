@@ -4,6 +4,581 @@ What each graphics test changed. The build logs only its number
 (`build: graphics test N`, from `PortableKit/host/platform/vita_build.hpp`); this file
 holds the rest. Newest first.
 
+## Test 270 (the upper right tap records the CPU profile; the hand-written evaluation always on)
+
+Made on test 269.
+
+- **vita_platform.cpp**: a tap in the upper right corner (x >= 1600, y < 272 panel units) now calls
+  bench::request_cpu_profile_here() (5 s settling, then 30 s of the game's call chains, the [cpu-profile]
+  lines: each function's ms a frame with its callees and on its own, the commonest call paths), as the
+  Developer page's "Record CPU profile (30 s)" does. The GPU profile (test 257) has no tap now.
+- **pmu.cpp**: the windows no longer alternate (the user: the alternation caused a hitch somewhere; test 267's
+  log measured the evaluation by hand again, -12.5% a call, t -2.3, Replay 17). d012_fast_mask fixed at 12
+  (0x089B1994's evaluation by hand and the volume prefetch), d012_fast_on 1; the counter lines stay.
+- **d012_camera.cpp**: "Hand-written functions" (engine.natives) on by default (was off since test 209); a
+  saved choice still wins.
+- No regeneration (none of these files is in regenerate.sh's fingerprint). VitaSDK -O3 compile of the three
+  files: no warnings.
+
+## Test 269 (half-size glow layer removed)
+
+- gxm_renderer.cpp/.hpp and vita_platform.cpp back to test 259's, with 267's flush_held and 268's hold choice applied
+  again. Measured: no gain (EX finish 16.5-18.5 vs 15.5-17.8 fps; Replay 17 27.13 vs 27.21/27.41).
+
+## Test 268 (HUD hold only when it can drop a depth write)
+
+- 267 logs: character select 1175 held draws a frame, 0 dropped, drawer 95% busy (32 ms; test 146: 7-8 ms for 1177).
+- `g_hold_on` per frame, from the frame before: set by a dropped depth write, or (not holding) by `note_unheld`
+  seeing a depth clear whose rectangle covers an earlier candidate's in the same run (`g_hold_rects`, cleared at each
+  flush point). Not holding: the draw goes to submit_draw at once. Log: held % of frames, draws drawn at once.
+
+## Test 267 (HUD hold: no quadratic scan)
+
+- Character select at 8 fps (log of 264): 633-882 held 2D draws a frame, 0 dropped depth writes, renderer 106 ms
+  a frame in Stage::Queue. flush_held compared each candidate with every later held draw, min-z over vertices
+  per overlapping pair.
+- `hold` keeps `z_min` and the index of the last held depth clear; flush_held's inner loop ends there (no depth
+  clear: no loop). Same decisions (PC check, 266882 random candidates, 0 different).
+
+## Test 266 (glow layer: its own depth, drawn by the GPU)
+
+- The user: have the GPU calculate the depth itself (265's no depth test was wrong).
+- `glow_log` (end of submit_draw and repeat_draw): while `glow_logging()`, each screen draw with depth write and no
+  drawn-buffer texture is copied (pixel masks all set, or a clear's flags cut to depth; versions xor bit 63 so no
+  memo of the colour draw is taken), at most 2048 a frame (`g_glow_depth_full` then: no layer). A full-screen
+  depth clear sets `base`.
+- `glow_open` (submit_draw, before a layer's first glow draw): begin_scene(kLayerScene) with the layer's TILED
+  depth stored (and loaded when the frame's last layer stored draws [base, upto)), then submit_draw of each kept
+  draw from base or upto with `g_glow_replaying` (want forced to the layer). emit_draw: depth test as the draw's
+  own again; a replay's nudge a quarter PSP step back. Flip: `glow_forget_depth`.
+- Layer depth background = the screen depth surface's. Trim bounds for the layer: the screen's.
+
+## Test 265 (glow layer: no depth test)
+
+- The user (264): arcs still gone until the hits land; asked for the layer not to rely on depth. 264's check had
+  passed every step (rows, low 24 bits, the byte read, later draws in the same scene), so the cause in the layer
+  was not found.
+- emit_draw: in kLayerScene the depth function is ALWAYS and depth writes off. The layer begins with `glow_clear`
+  (glow_flat, colour 0). Removed: glow_depth_copy, glow_check and its passes, glow_depth_x/low/high, split
+  scenes, kGlowDepthBack, g_depth_linear and the flip's re-layout: the screen's depth is TILED always.
+
+## Test 264 (glow layer: later draws against the copied depth checked; split scenes)
+
+- 263 log: "stored in rows, the depth in the low 24 bits" (8192/8192); glow_depth_x 1101/2048, glow_depth_low
+  2048/2048 (used). The user: arcs gone until they hit, flicker, 17-18 fps at the finish.
+- glow_check pass 3: after the copy, a depth-tested (GEQUAL, writing) slope 0.95 - 0.6x - 0.25y, in the copy's
+  scene and in a second scene with force load; want max(copy, slope) within 256/16777215 at 99%. Same scene
+  first, else split (`g_glow.split`: begin_scene opens a copy scene storing the layer's LINEAR depth, then the
+  glow scene loading it), else off. Simulated: depth tested against the quad's raster depth (0.75) 1292/2048.
+- Heavy-moment start also needs flip-to-flip over 40 ms (`kGlowSlowPeriodUs`); 263 log: on at a steady 30 fps.
+
+## Test 263 (glow layer: the depth read checked at start)
+
+- 262 log, a paused EX frame: glow layer 76 draws in 0.96 ms (and 2.32 ms another time) for the 20.7 Mpx the probe
+  counts; on the screen such glow costs about 2 ns a pixel. The user's screenshots of that frame: burst present,
+  burst gone. The X8U24_SD read (from Vita3k's texture code) was never checked on hardware.
+- `glow_check` (end of `glow_ready`, at start): pass 1 draws depth 0.1 + 0.6x + 0.25y into a 128x64 LINEAR S8D24
+  surface (force store, main memory, pre-filled 0xA5), finishes, and matches the words against six layouts (rows
+  or 32x32 tiles; low 24, high 24, float). Pass 2 for each read (glow_depth_x: X8U24_SD; glow_depth_low and
+  glow_depth_high: U8U8U8U8 bytes) runs the layer's program into a 64x32 surface read back the same way; the
+  first with 99% of pixels within 16/16777215 of min(2x2) - kGlowDepthBack is used (format, tiled or linear
+  texture, program). None: the layer is off with the reason logged.
+- t263 (PC): the CPU side on synthetic words of every layout; each found, a read one texel off gives 0 right.
+
+## Test 262 (glow layer: all of a moment's glow or none; the switch live)
+
+- The user: the flicker is gone with the switch off. 261 log, 128.3 s: 3.09 layers a frame of a cap of 4, 137 of
+  259 candidates in the layer, so effects alternated between half and full size from frame to frame.
+- `glow_takes`: no per-frame cap; a frame wanting a 9th layer (kGlowMostOpens 8) ends the moment (`ended`), which
+  then stays off until 30 frames in a row at or under 25 ms flip-to-drawn.
+- The flip re-lays out the screen's depth (rows or tiles) when the switch changes, so it no longer needs a
+  restart (the user's log: switched on mid-session at 166 s, on 61% of frames at 383-390 s with 0 draws).
+- Log line: most layers in one frame, moments ended for too many.
+
+## Test 261 (glow layer: built at start, heavy moments only, background kept on the screen)
+
+- 260 log: "no memory for d012_glow_depth" then the shader compiler loaded and glow_depth built at 129.5-130.05 s,
+  561 ms without a frame. `glow_ready` now runs at the end of init; layer memory is USER_RW_UNCACHE; the shader is
+  `glow_depth_b` (new source, new cache name). The composite's fragment program is looked up when drawn, since
+  that cache is per multisampling mode and init runs with 4x on.
+- 260 turned on from one slow frame (the hitch) and the off rule (30 frames under 16 candidates) never fired in a
+  fight (15-230 candidates a frame). Now on after 3 frames in a row with flip-to-drawn over 50 ms and 16+
+  candidates; off after 30 in a row at or under 25 ms.
+- `glow_takes` needs `display_scenes >= 2`: the EX background dome (1200- and 1488-vertex additive passes over a
+  depth-writing pass of the same mesh, screen#1) stays on the screen.
+- glow_depth_b writes the 2x2 farthest depth minus 1/(4*65535).
+
+## Test 260 (glow at half size in heavy moments)
+
+- 258b's profile of Replay 20's EX finish (330.7 s): 62.9 ms on the GPU, screen#4 37.5 ms for 17.7 Mpx, 465 draws,
+  461 GPU-vertex. Of the top 15 batches, 6 of the 7 GPU-vertex ones on screen#4 are As*src + 1*dst with depth
+  test on and write off; 2 of screen#1's (sky) are too.
+- `glow_takes`: GPU-vertex, not through, not clear mode, blend add with destination fixed 0xFFFFFF and source
+  As, 2As or fixed 0xFFFFFF, no depth write, no pixel mask. Such draws go to scene -5, a 480x272 A8B8G8R8 layer
+  with its own S8D24 depth; on opening, a full quad writes colour 0 and depth = min over 2x2 of the screen's
+  depth (read as X8U24_SD from the screen's depth, now LINEAR when the layer is wanted and MSAA is off).
+- The layer is added (One/One, RGB) onto the screen at the next screen scene, at the flip, a block transfer or
+  a read of the screen, so draw order is kept.
+- On when the last frame's flip-to-drawn was over 50 ms and it had 16+ candidates; off after 30 frames under 16.
+  At most 4 layers a frame. 0 candidates in the 18 battle frames of the 9 existing draw logs.
+- Settings row `render.glow_half`. Log line "glow at half size (heavy moments)".
+
+## Test 259 (the automatic draw logs out)
+
+Made on test 258.
+
+- **The logs** (two 258 runs, 251, 253, 256): Replay 17's longest mid-fight frame, 133-167 ms at 33-38 s in, is
+  "effect draws (slow frames)": three frames over 45 ms in a row (with over 300 draws) started a two-frame draw log
+  of every 2D draw, draw into another buffer and read of a drawn buffer, written as it went. A first palette read
+  did the same ("effect draws: the next two frames' ..."). Once a session each.
+- **flip**: both triggers removed, with g_slow_logged, g_palette_this_frame and g_effect_logged. The draw log is the
+  tap's alone (request_draw_log: every draw of the next three frames).
+- VitaSDK (GCC 15.2.0) -O3 compile of gxm_renderer.cpp: no warnings. Not run.
+
+## Test 258 (the screen's 2D draws held to the end of the frame; HUD depth writes dropped where nothing reads them)
+
+Made on test 257.
+
+- **Why** (test 256's logs): the HUD is ~185 alpha-tested, depth-writing 2D draws a frame plus 84 one-pixel strips
+  with vertex alpha 0. Alpha test with depth write is the GPU's slowest kind of draw (test 254: about 5 ms a frame
+  for these). The HUD layers itself by depth, so its depth writes cannot all go (256 broke the health bars and the
+  EX Burst background that way).
+- **submit / submit_repeat**: a draw to a shown buffer, 2D (through), with its vertices made here, is held in g_held
+  (copied: the drawer reuses its DrawCall). Any other draw, block_transfer and flip send the held ones first
+  (flush_held), in order. A held draw that draws nothing (draws_nothing: not a clear, alpha test "greater", texture
+  function modulate or no texture, vertex or material alpha 0 throughout) is left out.
+- **flush_held**: a held draw that is alpha-tested, blended, writes depth and has one depth is drawn without depth
+  write when a later held clear with the depth bit, its rectangle within its scissor, contains the draw's (within
+  its scissor) before any held draw that overlaps it (1-pixel margin) and tests depth with a result that could
+  differ (not always/never; GEQUAL with a depth below the draw's; GREATER with one not above). Otherwise, and when
+  the held draws run out first, it keeps it.
+- **Checked**: the decision loop, copied from gxm_renderer.cpp and compiled on the PC, on test 256's Replay 17 draw
+  log (two frames, full-screen scissors assumed: the log has none): 145 of 185 dropped, 40 kept per frame, the same
+  draws as a separate Python model; 84 a frame left out as drawing nothing.
+- The log: "HUD (2D draws held to the end of the frame): ... without depth write, ... kept it; ... left out".
+- VitaSDK (GCC 15.2.0) -O3 compile of gxm_renderer.cpp: no warnings. Not run.
+
+## Test 257 (test 256's depth-write rule out; GPU profile on the upper-right tap)
+
+Made on test 253. Tests 254-256 (not in this tree): 254 measured, on probe frames, the screen's blended,
+alpha-tested, depth-writing draws with depth write off or alpha test off (GPU frame 32.1 -> 26.2 / 25.8 ms, Replay
+17); 255 turned depth write off for such 3D draws with CPU vertices (it hit none); 256 for such draws 2D or 3D.
+
+- **Test 256's logs**: the rule ran (415-460 draws a frame) and took the GPU frame from 31.9 to 26.9 ms in Replay
+  17. The draw log (logB, 80.66 s, Replay 17) shows what it hit: 269 draws of the frame, all 2D with a fixed small
+  depth (0-56), blended (2/3 or 2/10), alpha test > 0, depth write on: the HUD (bars at y 254-270, gauges at x
+  465-480 and 0-16, frames, the 1-pixel strips at z 0/1). The HUD's parts are layered by depth, so the health bars
+  lost their damage trail, and the EX Burst background froze in the first replay. Test 254's gain was this HUD.
+- **vita_platform.cpp**: tap in the upper right corner (x >= 1600, y < 272 panel units): request_gpu_profile();
+  the right edge between the corners: request_draw_log(3); lower right: snapshot. The header's description of the
+  taps updated.
+- VitaSDK (GCC 15.2.0) -O3 compile of gxm_renderer.cpp and vita_platform.cpp: no warnings. Not run.
+
+## Test 253 (the off-screen copy cut to what the buffer reaches; this frame's copy read first)
+
+Made on test 251 (test 252's swizzled textures left out: Replay 17 and 20 profiles, screens #4/#5 ns a pixel
+2.21/2.41 and 1.98/2.25 in 251, 2.34/2.47 and 1.96/2.24 in 252; decoding 60 -> 88 ns a texel).
+
+- **The profiles (251)**: every fight frame, the shadow buffer 0x0CC000 is drawn into itself (draws 978-981 of the
+  test 245 draw log: four 2D strips halving it), so it is copied: 1.95 ms a frame (Replay 17), 2.15 (Replay 20).
+  The copy was the surface's 1024 x 1024; its draws reach 1024 x 544.
+- **feedback_copy**: an off-screen buffer's copy covers what its draws reach (reach_x, reach_y: everything drawn
+  into it since it took that buffer), on the smallest target that holds it (128 or 256 square, 512 square, 1024 x
+  544, else the whole surface), as begin_scene fits its scenes. feedback_w / feedback_h: the part copied; a copy
+  that no longer covers the reach is made again.
+- **gpu_copy**: the copy's render target by its size.
+- **submit_draw**: a draw reading the off-screen buffer it draws into reads this frame's copy when what it reads is
+  not drawn over since and the copy covers the reach, before reading the buffer itself. Draws 980 and 981 read it
+  directly before; 980's read (with its margins) met 981's strip, so 981 began a scene of its own (0.39 ms in the
+  Replay 20 probe).
+- VitaSDK (GCC 15.2.0) -O3 compile of gxm_renderer.cpp: no warnings. Not run.
+
+## Test 251 (0x089B1994's channel evaluation written by hand; measured in paired windows)
+
+Made on test 250. The plan and the paths: vita/natives/REWRITE_089B1994.md.
+
+- **d012_native_089B1994.hpp, evaluate_native** (bit 3 of d012_fast_mask): each channel's keys,
+  interpolation and write as plain C++ instead of the generated statements. Half-float keys; the key
+  search (forwards and backwards from the cursor, exact key times, no next key) on integers and floats,
+  the cursor, s0/s2/s4/s6/s7 and hi/lo (the madd) left as the statements leave them; interpolation types
+  0, 1 (lerp), 4 (slerp: the near-equal, near-opposite and full paths) and the types that keep C000;
+  target kinds 72, below 76 and 76 and up with the flags, bone[66], slot weight and bone[200]; the plain
+  write and the weighted one (bone + (value - bone) * weight). The VFPU lanes these paths use (0-31) are
+  a local array with constant indices; at the end only the lanes the statements write go back to the
+  context, with their values, and the prefixes and condition codes as they leave them. Declines before
+  any write (the statements run) for float keys, types 2 and 3, kinds 73 and 74, kind 75 with a weight
+  below 1 and pending VFPU prefixes.
+- **Verified** (vita/natives/tests/native_eval_test.cpp, new): every case on two copies of one state,
+  the statements against the native; compared bit for bit the 64 KiB memory window, all 128 VFPU
+  registers, the VFPU control, hi, lo and the loop's s registers. Random channels: half and float keys,
+  0-8 keys of 3-4 values, unit quaternions near and far apart, random halves (NaN, infinity, denormal),
+  types 0-15, kinds 70/72/73/74/75/76/77/78/100, weights 1/1.5/0.5/0.25/0.999/inf/NaN/0/-1, the time
+  anywhere, on a key, before the first, NaN. x86 -O1: 12,332 compared, 0 differ; x86 -O3, three seeds:
+  91,414 compared, 0 differ (10,969 full slerps); ARM (qemu-arm -cpu cortex-a9, -O3), two seeds:
+  36,441 compared, 0 differ. Planted faults (a VFPU lane, the bone's value, s4) caught in 4,460-9,567.
+- **On the PC** (callgrind, the same channels as the profile): a slerp channel 1,509 instructions with
+  the statements, 657 by hand; a single-key channel 497, 321. (The statements' cost: the VFPU's generic
+  vh2f, prefixes read at run time, every value through the context.)
+- **pmu.cpp**: the windows alternate the generated evaluation (mask 4) and the one by hand (mask 12),
+  the volume prefetch on in both; the [anim] line counts channels evaluated, taken by hand and
+  declined. Without the plugin: mask 4 (by hand off).
+- **The rule, fixed before the run**: a gain only if 0x089B1994's paired mean cycles a call is lower by
+  hand with t below -2, on the map and on Replay 17 both.
+- VitaSDK -O3 compile of generated_unit_0107.cpp (with the native) and pmu.cpp.
+
+## Test 250 (the white-flash draw log removed)
+
+- **Test 249's log** (replay 17): the EX Burst background moves and the floor is
+  clean (the user). Test 248's once-a-session draw log after a white
+  full-screen flash fired at 21.5 s on a menu flash, a minute before the first
+  battle: a pause and pictures of a menu.
+- **Removed** (the user's call): g_white_flash_log_at, the white-flash check and
+  the request_draw_log(2) it made. The flash timeline lines stay.
+- VitaSDK -O3 compile of gxm_renderer.cpp.
+
+## Test 249 (PSP depth ties always on: the switch removed)
+
+Made on test 248.
+
+- **The switch removed** (the user's call): g_psp_ties_wanted, psp_ties() /
+  set_psp_ties() and the "PSP depth ties" setting. The depth move of test 248
+  (kNudgeStep, a 64th of a PSP step per depth-writing draw of the frame's
+  first screen scene, at most kNudgeMost = 16) now applies to every screen draw
+  with a depth test, always.
+- VitaSDK -O3 compile of gxm_renderer.cpp and vita_platform.cpp.
+
+## Test 248 (PSP depth ties: a quarter of a step at most; the EX Burst logged by itself)
+
+- **The user** (tests 246 and 247): the EX Burst background stands still with
+  test 246's "PSP depth" on and moves with it off; with test 247's ties on it
+  stands still. Both let a later layer win against an earlier one up to one
+  (246: rounded to the nearest step) or two (247: 32 x 1/16) PSP depth steps in
+  front of it. The PSP truncates depth, so layers a fraction of a step apart
+  stay apart there.
+- **The nudge** (gxm_renderer.cpp): kNudgeStep a 64th of a PSP step, at most 16
+  a frame (kNudgeMost): a quarter of a step in all.
+- **The EX Burst logged by itself**: a full-screen flash whose colour is white
+  (rgb 0xFFFFFF), the first of a session, asks for the draw log
+  (request_draw_log(2): every draw, the screen's picture after each scene) 45
+  frames after it begins.
+- Checked: gxm_renderer.cpp and vita_platform.cpp compile against the VitaSDK's
+  own headers with no new errors or warnings. Not built with VitaSDK, not run.
+
+## Test 247 (PSP depth ties: later layers in one plane win, at no GPU cost)
+
+Made on test 245 (test 246's "PSP depth" left out).
+
+- **Test 246's log**: "PSP depth" on from 52.6 s fixed the floor (the user)
+  but the game waited on the renderer 17-48 ms a frame in fights (125-191 s),
+  14-18 fps; the EX Burst background stood still (the user). A program writing
+  its own depth leaves the GPU no hidden-pixel removal for that draw.
+- **PSP depth ties** (gxm_renderer.cpp, "render.psp_ties", on by default): every
+  screen draw with a depth test of greater (or equal) gets a clip-depth move of
+  kNudgeStep (2 / (16 x 65535): a sixteenth of a PSP depth step) times the
+  depth-writing screen draws of the frame's first screen scene before it (at
+  most 32: two PSP steps); less (or equal), the other way. GPU vertices: in the
+  depth row's offset of the clip matrix (gpu_uniforms; its block rebuilt when
+  the move changes); CPU vertices: z + move x w as they are copied for the GPU.
+  Off-screen draws are not moved. The count restarts each frame.
+- Checked: gxm_renderer.cpp and vita_platform.cpp compile against the VitaSDK's
+  own headers with no new errors or warnings. Not built with VitaSDK, not run.
+
+## Test 245 (a picture of the screen after each of its scenes)
+
+- **Test 244's log**: the EX Burst flash fades (the user: fixed). On Edge of
+  Madness (Omega) the floor at the bottom of the screen shows a mosaic once the
+  battle HUD is up (screen pictures 11-13; off-screen picture 0 at 0x1A4000 is
+  the game's smaller copy of such a frame).
+- **Not test 244's change**: in the logged frames the draws it can change are
+  2D draws without vertex colours: the screen copies (material white either
+  way), the clear of the 60 x 34 glow buffer (drawn over completely right after)
+  and the two glow overlays over the whole screen. Every clear-mode draw in the
+  log has vertex colours.
+- **Locked to the GPU's tiles**: every block edge of the mosaic is at a multiple
+  of 32 screen pixels (the Vita GPU's tile), in the bottom five tile rows only,
+  the same in all three pictures. The frame is drawn in four screen scenes; the
+  stage pieces with main-memory textures (draws 404-464 of frame 13) come in
+  the second and test against the depth the first left. Lava showing through
+  in whole tiles fits depth lost in those tiles between scenes; not shown yet.
+- **gxm_renderer**: in a tapped draw log, each screen scene's end is logged
+  ("screen scene N ends after draw D") and the screen is written as
+  draw_log_<frame>_pass_<N>.ppm (after sceGxmFinish). The off-screen pictures
+  share the frame numbers.
+- **draw_prep.cpp / vita_platform.cpp**: set_unlit_material() and its switch
+  "2D shapes in the game's colour" (Developer page, on, not saved): test 244's
+  change off restores test 243's colour choice.
+- VitaSDK -O3 compile.
+
+## Test 244 (2D draws without vertex colours drawn in their material colour)
+
+- **The EX Burst white**: test 240's pictures of the flash frames whose
+  material colour is 0xAAAAAAAA, 0x99999999 and 0x88888888 have pure white
+  pixels (255, 255, 255): the rectangle was drawn opaque white every frame and
+  never faded. It has no vertex colour, so its colour is the material colour,
+  but the 3D scene before it leaves the lighting enable on. draw_prep took the
+  material colour only when lighting was off, and otherwise the vertices'
+  default colour, white. A 2D (through-mode) or clear-mode draw is never lit,
+  so it now takes the material colour whatever the lighting enable says.
+- **draw_prep.cpp**: use_material = no vertex colour and not lit (was: no
+  vertex colour and the lighting enable off). Lit draws are unchanged.
+- **Test 243's switch removed** ("Leave out 2D shapes past the edge"): the
+  guess it tested was wrong.
+- VitaSDK -O3 compile.
+
+## Test 243 (a test switch: 2D shapes reaching past the drawing area left out)
+
+- **Test 242's timeline**: Cloud's EX Burst flash (124.19 s) is full white one
+  frame, then 0xEEEEEEEE ... 0x22222222, one step a frame, 0.44 s in all, as
+  the game asks at its 30 fps. The user: the white is what should not be there;
+  the PlayStation Store copy shows a blink. What is left between the two: what
+  the flash fades into. Test 239's pictures: the scene copied in the middle of
+  the frame is dark; after the light-ray quads (2D, rotated, up to 708 x 707,
+  vertices at x down to -252 and y up to 756) the frame is a pale lavender
+  wash. The HUD's 2D draws all stay inside 0-480 x 0-272.
+- **gxm_renderer**: set_cull_outside_2d(): 2D draws with a vertex below 0 or at
+  4096 and up are left out (counted in the log). A guess to test, not a known
+  GE behaviour: whether the GE draws such primitives is not traced here. The
+  tap's draw log also lists each vertex (position, uv, colour) and the
+  primitive of draws of up to 8 vertices.
+- **vita_platform.cpp**: the switch is "Leave out 2D shapes past the edge" on
+  the Developer page, off, not saved.
+- VitaSDK -O3 compile.
+
+## Test 242 (the EX Burst flash timed)
+
+- **Test 241's draw logs**: the full-screen flash rectangle has the depth test
+  off, the stencil test off, every channel written (no write mask), blend
+  source alpha; vertex z 0 against a depth range of 10000-50000, which every 2D
+  draw of the logs has too (the HUD included), so not something that keeps it
+  off. Its colour went 0xBBBBBBBB, 0xAAAAAAAA, 0x99999999 and 0x99999999,
+  0x88888888, 0x77777777 in two taps (down 0x11 a frame; test 240: 0xFFFFFFFF
+  for three frames). So nothing in this frame keeps it off the picture on a
+  PSP either; how long it lasts is what is left to compare.
+- **The ray atlas** (0x08C73A70, CLUT8 128x128 with the 8888 palette at
+  0x08C77AC0, decoded from test 238's snapshot): a linear HUD atlas (digits,
+  arrows, a soft glow, a streak); the large quads draw the soft parts. Mean
+  alpha 63 over all of it.
+- **gxm_renderer**: every frame with a full-screen one-colour 2D rectangle logs
+  one line: its colour, blend, the time since the flash began and the frame
+  (at most 400 lines a session).
+- VitaSDK -O3 compile.
+
+## Test 241 (the EX Burst white is the game's full-screen flash: depth and stencil logged)
+
+- **Test 240's draw logs** (four taps): the white is one draw, after the 3D
+  scene and before the HUD: a 2D rectangle over the whole screen (0-480 x
+  0-272), texture off, no vertex colour, so drawn in the material colour,
+  alpha blended. Its material colour: 0xFFFFFFFF for at least three frames
+  (467.9 s), then 0xEEEEEEEE, ... 0xAAAAAAAA, 0x99999999, 0x88888888 (down
+  0x11 a frame). The renderer draws it as asked, over everything: 93% of the
+  shown pixels above 240. The user's report from the PlayStation Store copy:
+  a flash, not a white screen. The light-ray quads' atlas (0x08C73A70,
+  palette 0x08C77AC0 format 3) is 54% clear, 13% opaque over all its texels.
+- What could keep such a rectangle off most of the picture is a test the log
+  did not show: depth (its z against the scene's) or the stencil, which the
+  renderer does not draw yet (the GE keeps it in the frame buffer's alpha).
+- **gxm_renderer**: each logged draw also gets a "tests" line: depth test,
+  function, write, range, the vertices' z; stencil test, function, reference,
+  mask, operations; clear mode; the colour and alpha write masks.
+- VitaSDK -O3 compile.
+
+## Test 240 (Cloud's EX Burst: the brightening is in the light-ray quads; their palette's alpha logged)
+
+- **Test 239's pictures** (D012.zip: three frames, 326.5 s): the shown frame is
+  a pale lavender wash (mean brightness 199 of 255, 35% of pixels above 240)
+  with light rays; the quarter-size copy of the screen the game takes in the
+  middle of the frame (draws 60-63, off-screen 0x0CC000) still shows the dark
+  cloudy backdrop. So the brightening comes after it: the zoom blur passes
+  (64-67) draw that dark copy back, draw 166 adds nothing (vertex alpha 0),
+  and the rest are large rotated quads (176-234, up to 708 x 707 pixels) with
+  the paletted texture 0x08C73A70 (CLUT8, colour doubled, vertex colours grey,
+  teal, blue and red, alpha blend; 234 added). Blend handling for the
+  frame's draws (reverse subtract 55-58, fixed factors) checked in
+  plan_blend/blend_factor: as the GE does.
+- **gxm_renderer**: the draw log gives each paletted draw its palette's address,
+  format and loaded size, and what its texels' alpha comes to through it
+  (index histogram: mean, clear and opaque shares). D012_SKIP_TEXTURE=<hex
+  address> in env.txt leaves out every draw with that texture.
+- VitaSDK -O3 compile.
+
+## Test 239 (the label's drop shadows; draw logs with pictures; the snapshot tap moved)
+
+- **The user**: the CPU Select label should look like Player Select's, drop
+  shadows included. Measured on the user's screenshot: LOOK's stems rgb(197,
+  208, 248), the look white, each over a near-black shadow 2 pixels right and 2
+  down (soft under LOOK, hard under the look).
+- **screen_text**: a style's drop shadow has an offset and a softness (a box
+  blur of 0 to 2 pixels); the margin makes room for it.
+- **d012_costume.cpp**: LOOK in that lavender, shadow (2, 2) soft; the colon
+  and the look white, shadow (2, 2) hard; both rgb(16, 16, 28).
+- **Test 238's draw log** (Cloud's EX Burst, 293.59 s, 640 draws a frame): no
+  full-screen draw adds white by its colours; the full-screen passes that do
+  show are a zoom blur (draws 59-67: the screen copied to a quarter-size 8888
+  buffer at 0x040CC000, stride 128, then drawn back four times at alpha 0x80,
+  0x58, 0x20 and 0x30 added). The 1.3 s freeze at 295.5 s was the tap's own
+  snapshot: its 24 MB write held a 48 KiB memory stick read (sceIoReadAsync,
+  1277 ms).
+- **gxm_renderer**: a draw log also writes each logged frame's shown picture
+  and, once the GPU has drawn them, its off-screen buffers, to
+  ux0:data/D012/draw_log_*.ppm (on threads of their own).
+- **vita_platform.cpp**: upper right corner: draw log and pictures; lower right
+  corner: snapshot.
+- VitaSDK -O3 compile of the changed units.
+
+## Test 238 (a tap logs every draw of the next three frames: Cloud's EX Burst white screen)
+
+- **The user**: Cloud's EX Burst still turns the screen white for about a
+  second after its button prompt. Test 236's log has no marker of the moment;
+  its one slow-frame dump (457.65 s) shows full-screen 2D draws (a CLUT8
+  overlay into the screen, an off-screen copy and a reverse-subtract pass) but
+  not their colours, and may be another moment.
+- **gxm_renderer**: request_draw_log(frames): from the next flip, every draw of
+  that many frames (at most 8) is logged, with a second line each: texture
+  function, TCC, colour doubling, vertex colours' rgb and alpha range,
+  material colour, alpha test, clear mode.
+- **vita_platform.cpp**: the upper right corner tap asks for three frames of it
+  before the snapshot.
+- VitaSDK -O3 compile of both units.
+
+## Test 237 (the CPU Select label at Player Select's size)
+
+- **Test 236**: everything worked (the user's report; the serif face is
+  FTT-Matisse Pro Latin, font 14). Measured on the user's screenshots: Player
+  Select's "LOOK" capitals 16 pixels tall and 68 wide, the look's 15.5 tall;
+  test 236's 12 and 13 (the size asked is the 'L' bitmap's, which is taller
+  than its ink).
+- **d012_costume.cpp**: the label asked at 20 (LOOK) and 16.5 (the colon and
+  the look). VitaSDK -O3 compile.
+
+## Test 236 (Identical costumes setting; Settings pages; CPU Select prompt, label and sound)
+
+- **Test 235's log**: CPU Select recognised before and after battles; the CPU's
+  record keeps its look (costume 10 in the battle record). With "an assist like
+  the CPU's look", the same-look check (0x088FB434) still gave the player's
+  assist the next costume: test 235 kept only the CPU's look.
+- **d012_costume.cpp**: "Identical costumes" (Game page, key
+  game.identical_costumes, on by default): the same-look check changes
+  nothing, through the existing hook at 0x088FB934 by return address (a
+  replacement costume is the row's own, 0x088FB4CC and 0x088FB578, s2 the row;
+  a comparison looks up character 0, 0x088FB508 and 0x088FB590). The setting
+  arms the hook (d012_costume_choice counts it), so no new hook and no
+  regeneration. The battle log line has the assist row too.
+- On CPU Select: "LOOK" in the console's bold serif PSP face (found with
+  sceFontFindOptimumFont), ":" and the look in the game's font, where Player
+  Select draws them; the prompt "[square badge] Look" at the top right, the
+  badge drawn (a dark disc, a light rounded square). Square plays the game's
+  menu sound 0x088D4BF4(0) at the next pad read (call_guest before the read);
+  D012_LOOK_SOUND in env.txt picks another id, -1 none.
+- **screen_text**: styles (face, ink, shade colour and strength, right
+  alignment), badges, 8 slots. **vita_pgf_font**: serif_metrics/serif_render.
+- **Settings**: the top page is Cheats, Game, Display and system, Developer;
+  toggles go to a page by key (camera., game., system.cross_confirms: Game;
+  render., system.: Display and system; the rest: Developer, with the
+  measurements that were on the top page). Each row reads "Name:  On" over one
+  plain help line; test numbers out of the help texts. "Set the clocks" is
+  "Full speed clocks".
+- Not found: the white screen after Cloud's EX Burst prompt (nothing in the log
+  marks the moment).
+- Checked (x86) on the snapshots: the screen decoding as in test 235; the
+  same-look rules on test 230's battle snapshot, on and off. VitaSDK -O3
+  compile of every changed unit.
+
+## Test 235 (CPU Select by the select screen's phase; the same-look check; the record's costume)
+
+- **Test 234's logs and snapshots**: the swap works (CPU Terra loaded in DLC 2,
+  then DLC 8). In the session before, the game's same-look check (0x088FB434)
+  put CPU Lightning back to costume 1: the player's assist was Lightning in DLC
+  6, the look chosen for the CPU. The VS screen's portrait stayed the default:
+  the record's costume (+0x1059) is still 0xFF (the builder at 0x088FA3xx
+  stores its s1 there after the lookup). 0x08B8DAB4 was 0 on Player Select in
+  one session and 4 on CPU Select after a second battle.
+- **d012_costume.cpp**: the select screen object at 0x09705540 (its +0x28 is
+  the workspace 0x097055C0) has 6 at +4 on every CPU Select snapshot and 2 on
+  two of the three Player Select ones; CPU Select = that 6 and 0x08B8DAB4 not
+  1 (the third Player Select snapshot has 1 there). Both are logged.
+- The hook: from the record builder (return address 0x088FA3D8) it also sets
+  s1 to the look, so the record keeps it; from the same-look check it keeps
+  the chosen look (the replacement costume at 0x088FB4CC is the look; an
+  assist in the look, looked up at 0x088FB508, becomes character 0, so -1,
+  never equal). Each is logged.
+- Checked on all snapshots (x86): every CPU Select one and both confirmations
+  recognised (one at the cursor's first cell in row 1 after the second battle),
+  Player Select, the stage screen, a snapshot taken during the change of
+  screen, other menus and the battles not; the hook rules on test 230's battle
+  snapshot. VitaSDK -O3 compile of the unit.
+
+## Test 234 (the cursor's grid row; CPU Select by Player Select's panel)
+
+- **Test 233's log and snapshots**: the user played Terra (11, P_SIX100) against
+  Shantotto (21, P_GST100) and pressed Square on Shantotto; the log has every
+  Square on a top-row character. W+0x608 is the cursor's column only; its row
+  is W+0x60C (snapshots: column 5 row 1 -> cell 15 -> layout row 11, Terra; the
+  layout row is also at W+0x5FC). Every row gave the top row's character, so
+  the label named the wrong one and the look went to it. 0x08B97B98 is 2 with
+  the cursor on the player's own character (Lightning: no label); 0x08B979F4
+  is 1 on CPU Select after a battle (no label there).
+- **d012_costume.cpp**: the cell is grid row * 10 + column. CPU Select = the
+  select screen's list present and the u16 at 0x08B8DAB4 = 0 (1 on Player
+  Select in all three of its snapshots, all with the cursor on Lightning; 0 on
+  every CPU Select one, before and after a battle). The old words are logged.
+  Every hook call while a look is chosen is logged (24 after each overlay
+  change), and both side records when the battle overlay comes in.
+- Checked on all 20 snapshots (x86): Vaan, Laguna, Terra (twice, one after a
+  battle), the first cell of row 1 (character 1) and both confirmations
+  recognised; Player Select, the stage screen and the battles not. VitaSDK -O3
+  compile of the unit.
+
+## Test 233 (CPU Select recognised by the side being chosen)
+
+- **Test 232's log**: the u16 at 0x08B977C4 (tests 231, 232's "step") follows
+  the cursor, not the screen: on CPU Select it was 2 on Vaan and 1 on every
+  other character, so only Vaan got the label. The layout rows decoded right
+  (row 0 Lightning 31, 1 Vaan 30, 2 Laguna 27).
+- **d012_costume.cpp**: CPU Select (and its confirmation) is now the u16 at
+  0x08B979F4 = 2 and the u16 at 0x08B97B98 = 1 (Player Select: 1 and 2), found
+  by comparing the snapshots of both screens (tests 227, 230, 232: three Player
+  Select, three CPU Select, two confirmations, the stage screen, battles). Both
+  are logged with the rest.
+- Checked on all 18 snapshots (x86): the three CPU Select ones (Vaan, Laguna,
+  Yuna) and both confirmations recognised; Player Select, the stage screen and
+  the battles not. VitaSDK -O3 compile of the unit.
+
+## Test 232 (test 231's costume label and snapshot tap did nothing: logged)
+
+- **Test 231's log**: no [costume] line after the install line, although Square
+  reached the game (it changed the player's own look on CPU Select), and no
+  snapshot. Test 230's log has no Square line either.
+- **d012_costume.cpp**: what the screen's memory says (overlay word, step, the
+  layout list's head, cell, its flags and row, the character) is logged at
+  every Square and whenever the decoded cursor changes. On CPU Select, with a
+  character decoded, Square is taken out of the game's pad buffer (the game
+  used it for the player's look).
+- **screen_text**: set() says whether the line has pixels; the costume code
+  logs once if not.
+- **vita_platform.cpp**: the touch screen is looked at every 20 ms (was 100 ms,
+  so a quick tap could fall between two looks); every new touch is logged with
+  its position. The status screen is still drawn every 200 ms.
+- The snapshots decode as before (x86). VitaSDK -O3 compile of the changed units.
+
+## Test 231 (the CPU's look on CPU Select, shown on screen; the snapshot tap moved)
+
+- **port-src/port/host/d012_costume.cpp**: Square steps a look only on CPU Select
+  (overlay 2, step u16 0x08B977C4 = 2), for the highlighted character only
+  (workspace 0x097055C0: cell +0x608, its row at cell+4, the character at layout
+  0x08A864D0 + 12 * row + 8; manikins and Chaos skipped). Each character keeps
+  its own look: Normal, Alt 1, Alt 2, the DLC looks with a fighter row, Normal
+  again. The hook gives a CPU (costume 0xFF) its character's look.
+- **PortableKit/host/platform/screen_text.cpp** (new; vita.cmake): up to four
+  lines of text in the game's font, blended into the shown picture after the
+  GPU has drawn it (gxm_renderer.cpp, display_callback). The costume code sets
+  "LOOK : <name>" at (288, 178) on CPU Select and its confirmation step, and
+  clears it elsewhere.
+- **vita_platform.cpp**: the snapshot tap is now the front touch screen's upper
+  right corner (screen x 800-959, y 0-135); the rear touchpad is no longer read.
+- Checked on the user's snapshots (x86): CPU Select step 2 with Vaan (30) and
+  Laguna (27) highlighted, the confirmation step 3; the hook on a battle
+  snapshot. VitaSDK -O3 syntax check of every changed unit.
+
 ## Test 230 (the CPU opponent's costume)
 
 - **port-src/port/host/d012_costume.cpp** (+ .hpp, CMakeLists, d012_hle.cpp; manikins skipped): Square

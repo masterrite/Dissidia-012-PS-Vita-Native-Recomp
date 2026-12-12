@@ -11,30 +11,28 @@
 #include <iostream>
 
 // The animation prefetch's switch (on: test 217 measured it) and the hand-written channel paths' switch
-// (vita/natives/d012_native_089B1994.hpp), flipped every report so they are measured in alternating
-// windows (test 222).
+// (vita/natives/d012_native_089B1994.hpp). Tests 222-269 flipped them every report to measure them in
+// alternating windows; test 270 keeps them fixed (below).
 extern "C" int d012_prefetch_on;
 extern "C" int d012_fast_on;
-// (test 229) The fast paths one at a time, the windows in turn: none, the single key + the volume loop's
-// prefetch, none, the slerp + the prefetch (bit 0 the single key, 1 the slerp, 2 the prefetch); and how
-// often the animation paths are reached and why they decline (d012_native_089B1994.hpp's count()).
+// The paths' mask (bit 0 the old single key, 1 the old slerp, 2 the volume prefetch, 3 the evaluation by
+// hand) and how often the animation paths are reached and taken (d012_native_089B1994.hpp's count()).
 extern "C" int d012_fast_mask;
 extern "C" unsigned int d012_anim_counts[8];
 extern "C" {
 int d012_prefetch_on = 1;
-int d012_fast_on = 0;
-int d012_fast_mask = 0;
+int d012_fast_on = 1;
+int d012_fast_mask = 8 | 4;   // (test 270) fixed: 0x089B1994's evaluation by hand and the volume prefetch, always
 unsigned int d012_anim_counts[8];
 }
 namespace {
-constexpr int kFastMasks[4] = {0, 1 | 4, 0, 2 | 4};
-int g_fast_phase = 0;
+// (tests 251-269 alternated the generated evaluation and the one by hand every window; test 270 keeps the one
+// by hand on, bit 3, with the volume loop's prefetch, bit 2; the old single-key and slerp paths, bits 0 and 1, off.)
 const char *fast_label(int mask) {
-    return mask == 0 ? "none" : mask == (1 | 4) ? "single key + volume prefetch" : mask == (2 | 4) ? "slerp + volume prefetch" : "?";
+    return mask == 4 ? "generated evaluation" : mask == (8 | 4) ? "evaluation by hand" : "?";
 }
 }  // namespace
-// The hand-written functions' switch (Engine settings; port-src's d012_camera.cpp), flipped every report
-// (test 224): the whole hand-written 0x089B1994 against the generated code, in alternating windows.
+// The hand-written functions' switch (Engine settings; port-src's d012_camera.cpp).
 namespace d012 {
 extern std::atomic<bool> g_natives_on;
 }
@@ -138,9 +136,8 @@ void on_game_flip() {
     {
         const unsigned int *n = d012_anim_counts;
         std::snprintf(line, sizeof line,
-                      "[anim] a frame: %.0f channels; single key taken %.0f, declined: not one plain key %.0f, weight "
-                      "below 1 %.0f, kind 73/74 %.0f, prefixes %.0f; slerps %.0f, taken %.0f; fast paths %s\n",
-                      n[0] / f, n[1] / f, n[2] / f, n[3] / f, n[4] / f, n[5] / f, n[6] / f, n[7] / f, fast_label(fast));
+                      "[anim] a frame: %.0f channels evaluated; by hand %.0f, declined %.0f; fast paths %s\n",
+                      n[0] / f, n[1] / f, n[2] / f, fast_label(fast));
         std::cerr << line;
         for (auto &x : d012_anim_counts) x = 0;
     }
@@ -170,9 +167,6 @@ void on_game_flip() {
         std::cerr << line;
     }
     d012PmuControl(6u, 0u, 0u);
-    g_fast_phase = (g_fast_phase + 1) & 3;   // the next window's paths
-    d012_fast_mask = kFastMasks[g_fast_phase];
-    d012_fast_on = d012_fast_mask != 0 ? 1 : 0;
     g_frames = g_cycles = 0;
     for (auto &e : g_events) e = 0;
 }

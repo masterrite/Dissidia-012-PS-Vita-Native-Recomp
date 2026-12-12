@@ -1,0 +1,10 @@
+# Added to hooks.txt for the +toggle configurations (run.py): flips
+# CorpusRuntime::fast_loops_ each time f_toggle (programs.py) reaches tt_join,
+# that is inside a call made from f_toggled's loop. The generator's fast and
+# slow loop code may rely on the setting changing only inside a call; this
+# checks that it then still gives the interpreter's results.
+[hook @tt_join]
+kind = observe
+include = test_hooks.hpp
+guard = loop_locals_test::toggling
+call = loop_locals_test::toggle(rt)

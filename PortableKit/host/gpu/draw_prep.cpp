@@ -3,6 +3,7 @@
 #include "gpu/draw_prep.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace portablekit::gpu {
@@ -340,6 +341,13 @@ void prepare_draw_state(const DrawCall &call, PreparedDraw &out, bool fogged, bo
     if (!call.clear_mode && call.stencil.test_enabled && call.target.color_format != 0u) out.color_mask &= 7u;
 }
 
+namespace {
+std::atomic<bool> g_unlit_material{true};
+}
+
+void set_unlit_material(bool on) { g_unlit_material.store(on); }
+bool unlit_material() { return g_unlit_material.load(); }
+
 bool prepare_draw(const DrawCall &call, PreparedDraw &out) {
     out.vertices.clear();
     out.indices.clear();
@@ -352,7 +360,11 @@ bool prepare_draw(const DrawCall &call, PreparedDraw &out) {
     s.lit = call.lighting_enabled && !call.through && !call.clear_mode;
     s.env_map = (call.texture_map & 3u) == 2u && call.texture.enabled && !call.through && !call.clear_mode;
     s.fogged = call.fog.enabled && !call.through && !call.clear_mode;
-    s.use_material = !call.has_vertex_color && !call.lighting_enabled;
+    // Without vertex colours an unlit draw is in the material's colour. A 2D or clear-mode draw is never lit,
+    // whatever the lighting enable says: test 243 drew the EX Burst flash (2D, no vertex colour, lighting left
+    // on by the 3D scene) in the vertices' default white instead of its fading material colour.
+    s.use_material = !call.has_vertex_color &&
+                     (g_unlit_material.load(std::memory_order_relaxed) ? !s.lit : !call.lighting_enabled);
     if (s.lit) prepare_lighting(s);
     if (!call.through) {
         s.world_view = multiply(call.view, call.world);

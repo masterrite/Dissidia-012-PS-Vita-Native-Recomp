@@ -1,3 +1,482 @@
+Dissidia 012 native PS Vita build (graphics test 270) - everything needed to build D012Native.vpk.
+Test 270, made on test 269:
+- A tap in the upper right corner now records the CPU profile: 5 seconds settling, then 30 seconds of the
+  game's call chains, written to the log as [cpu-profile] lines when it finishes. The GPU profile has no tap now.
+- The hand-written animation code no longer switches on and off every 5 seconds: it is always on.
+- "Hand-written functions" (Engine settings) is on by default. If you turned it off before, turn it on again.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 17. Once the fighting gets heavy, tap the upper right corner once and keep the replay running
+for about 35 seconds without opening the menu, until the log says the profile is complete. Send log.txt.
+
+(Test 269:)
+Test 269: the glow at half size taken out. Built on test 268.
+- It gained nothing anywhere it ran: the EX finish's worst seconds 16.5-18.5 fps with it, 15.5-17.8 without
+  (game code alone is 37-40 ms a frame there); Replay 17 27.1 fps with it, 27.2-27.4 without (it took 1-2 of
+  about 170 glow draws a frame). And with it came the vanishing arcs and the flicker.
+- The renderer is test 259's again, plus 267's and 268's HUD hold fixes. The Settings switch is gone (your
+  settings file drops it by itself).
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: an EX Burst: arcs and glow all there, no flicker at the edges; character select fps. Send log.txt.
+
+(Test 268:)
+Test 268: character select back to the drawing cost it had before test 258. Built on test 267.
+- Your 267 logs: character select went from 8 to 24-28 fps, but the drawing thread is still busy 95% of each
+  frame: 1175 menu draws a frame, every one copied and held by test 258's HUD hold, 0 of them dropping a depth
+  write. Test 146 drew the same 1177 draws in 7-8 ms a frame at 30 fps; 267 needs 32 ms.
+- Now a frame holds those 2D draws only when the frame before had a depth clear covering one of them (seen
+  whether it held or not); otherwise they are drawn at once, as before 258. Same picture: a held draw that keeps
+  its depth write is drawn exactly as an unheld one. Battles still hold (185-237 depth writes dropped a frame).
+- The HUD log line adds "held in N% of frames, N a frame drawn at once".
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: character select fps; then a fight, to see the HUD is unchanged. Send log.txt.
+
+(Test 267:)
+Test 267: the 8 fps character select fixed. Built on test 266.
+- Your log was test 264 (it says "graphics test 264"), so 266's glow depth is not in it yet.
+- The 8 fps is the renderer, not the game: 106 ms a frame, guest 0 ms, two thirds of it in the drawer's
+  "pipe queue", with 633-882 2D menu draws a frame held by test 258's HUD hold. For each held draw the hold
+  looked through every later draw for a depth clear that would let it drop the depth write (633 and 882 kept,
+  0 dropped), and recounted vertex depths for each overlapping pair: the work grew with the square of the draws.
+  No switch touches it, which is why none helped.
+- Now the look stops at the frame's last held depth clear (this screen has none, so no look at all), and each
+  held draw's least depth is worked out once when held. Same decisions as before: checked on the PC on 266882
+  random held draws, 0 different.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: the character select screen's fps, then Replay 20's EX Bursts (266's glow depth: arcs there and
+hidden where they should be, fps). Send log.txt.
+
+(Test 266:)
+Test 266: the glow layer's depth computed by the GPU itself. Built on test 265.
+- 265 drew the layer's glow with no depth test; that was not what you asked. Now the layer has a depth of its
+  own, drawn by the GPU: while a heavy moment is on, every depth-writing screen draw of the frame (characters,
+  stage, depth clears) is kept, and when a layer opens they are drawn again into its 480 x 272 depth, colour
+  off, then its glow is depth-tested against that like on the screen. No copying or reading of the screen's
+  depth, no formats to guess.
+- The layer's depth is stored after each layer, so the frame's next layer loads it and draws again only the
+  depth-writing draws that came since. A full-screen depth clear starts it over.
+- Drawn again a quarter of a PSP depth step farther back, so glow lying on a surface still shows.
+- Its cost: the renderer core draws those depth draws a second time in heavy moments. The log line gives
+  "depth: N screen draws a frame kept, N drawn again in the layer".
+- Left out: depth-writing draws that read a buffer the game drew (they are not drawn again; glow could show
+  through such a draw).
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 20's EX Bursts and finish: arcs and glow there and hidden where they should be, fps. Send log.txt.
+
+(Test 265:)
+Test 265: the glow layer no longer depth-tests at all. Built on test 264.
+- You asked for it: the half-size glow layer draws its glow with no depth test, so nothing there depends on the
+  screen's depth. Gone: the depth copy, the start-up depth check, its three shaders, and the screen's depth kept
+  in rows (it is in tiles again, as before 260, in every frame).
+- So arcs and glow cannot vanish in the layer. The cost: glow there also shows through things in front of it
+  (an arc passing behind a character is drawn over the character), only in the heavy moments the layer is on.
+- The layer still only runs when frames are under 25 fps and late to the screen; "Glow at half size when slow"
+  off in Settings turns it off.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 20's EX Bursts and finish: arcs, glow, anything showing through that should not, fps. Send log.txt.
+
+(Test 264:)
+Test 264: the glow layer's second depth fault. Built on test 263.
+- 263's check on your Vita: depth is stored in rows, in the low 24 bits; the old read (X8U24) got 1101 of 2048
+  layer pixels right, the byte read all 2048, and is used. Still the arcs vanished: the check tested the copy
+  alone, not glow drawn after it. If the GPU tests later draws in that scene against the copy quad's own flat
+  depth instead of the one its program writes, glow behind that depth vanishes and glow nearer shows: the arcs
+  gone until they hit.
+- The check now also draws a second slope after the copy, depth-tested, once in the copy's scene and once in a
+  second scene that loads the stored copy, and reads both back. The layer uses the first that is right; with the
+  second, each layer opening is two small scenes (copy, then glow). Neither, and the layer stays off. On the PC:
+  the fault described gives 1292 of 2048 right, a working test 2048.
+- The layer turns on only when frames come over 40 ms apart (under 25 fps) as well: in your log it ran through
+  the EX Burst at a steady 30 fps (124-138 s, 61-79% of frames), where it is not needed.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: start, Replay 20's EX Bursts and finish (arcs, glow, flicker, fps). Send log.txt; the "glow check"
+lines near the start say which way it chose.
+
+(Test 263:)
+Test 263: the glow layer checks how it reads the screen's depth before it is used. Built on test 262.
+- Your screenshots are one paused frame: the burst there with the glow on the screen, gone with it in the layer.
+  In that frame the layer drew its 76 glow draws about 5 times cheaper per pixel than the screen does: most of
+  their pixels failed the depth test. The layer read the screen's depth in a format taken from an emulator's
+  source, never checked on a Vita (as in tests 181-182: "depth wrong in the layer").
+- At start, the renderer now draws a known depth slope into a small depth surface like the screen's, reads it back
+  on the CPU to learn how the Vita really stores it (rows or 32 x 32 tiles; the depth in the low 24 bits, the high
+  24, or a float), then runs each of three ways of reading it (as X8U24, or as bytes with the depth in the low or
+  the high 24 bits) through the layer's own program and reads the result back. The first that gives the stored
+  depth, every layer pixel right, is the one used. None, and the layer stays off: nothing can flicker or vanish.
+- The log says what was found: "glow check: a linear depth surface is stored ...", then one line per way tried.
+  The three new shaders are built on the first start (a moment longer there), then read back.
+- The check's own arithmetic was tested on the PC with made-up depth in each of the six layouts: each one found,
+  and a read one pixel off rejected.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: start, Replay 20 (the EX Bursts, the finish: do effects still come and go?). Send log.txt; the "glow
+check" lines near the start matter most.
+
+(Test 262:)
+Test 262: the glow layer's flicker. Built on test 261.
+- You: the flicker goes with the switch off, so it is the layer. 261 allowed 4 layers a frame; at the finish
+  (128.3 s in your 261 log) frames used 3.09 on average and the layer took 137 of 259 glow draws a frame, so what
+  came after the 4th layer was drawn at full size: the same effect soft one frame, sharp the next.
+- Now a heavy moment sends all its glow to the layer. A frame that would need more than 8 layers ends the moment
+  (its glow back at full size until the slow frames are over): one change, not one a frame.
+- The Settings switch now works without a restart (the screen's depth is re-laid out at the next frame). In your
+  last log it was turned back on mid-session, so the layer was on for 61% of frames at 383-390 s but drew nothing.
+- The log line now also gives the most layers one frame used and how many moments were ended for too many.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 20's finish (flicker, fps) and Replay 17 (384-387 s is GPU-bound glow). Send log.txt.
+
+(Test 261:)
+Test 261: test 260's glow layer fixed on your 260 log. Built on test 260.
+- The hitch (561 ms at 130.1 s) was the layer being built mid-fight: the shader compiler loaded and its shader
+  built there. It is now built at start (its shader once, then read back), and in main memory.
+- It ran through normal fights: one slow frame turned it on and nothing turned it off. Now: on after 3 frames in a
+  row over 50 ms to the screen, off after 30 in a row under 25 ms. In your log's 15 s of GPU profile, the only
+  frames over 50 ms on the GPU were the EX finish (157.4-158.8 s); fights averaged 8-13 ms to the screen.
+- The EX Burst background: in your log it is the first screen pass, one dome drawn with depth and the same dome
+  twice more adding light at the same depth. 260 took those two into the layer (2 draws, 2688 vertices, after
+  screen#1 in each EX probe). The first screen pass now stays on the screen; the finish's glow (76-314 draws a
+  frame after screen#4 in the same probes) still goes to the layer.
+- The layer's copied depth is pushed back a quarter of a PSP depth step, so glow at the same depth as what is under
+  it passes instead of failing in bands. That is my reading of the banding, not proven by the log.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 20: no hitch in the fight, the EX Burst background, the finish (banding on the right, fps). The log
+should say "glow layer ready" near the start. Send log.txt.
+
+(Test 260:)
+Test 260: in heavy moments (an EX Burst's finish) the added glow is drawn at half size. Built on test 259.
+- The finish's cost is on the screen: 37.5 ms of 62.9 for 17.7 million pixels (258b's profile, 330.7 s), 461 of
+  its 465 draws with GPU vertices. In the profile's top 15, 6 of the 7 such batches add light (As*src + 1*dst,
+  depth test on, write off), and so do 2 of the sky's.
+- Those draws (3D, additive, no depth write) now go into a 480 x 272 layer instead of the screen. The layer takes
+  the screen's depth at half size (the farthest of each 2 x 2) so the glow still hides behind what is in front of
+  it, and it is added onto the screen before the next screen draw, so the order is kept. A quarter of the pixels.
+- Only in heavy moments: on when a frame took over 50 ms to draw and had 16 or more such draws; off after 30
+  frames with fewer. In all 18 frames of your 9 battle draw logs, 0 draws meet the rule, so normal fights are
+  untouched. At most 4 layers a frame; after that the rest of the frame's glow is drawn at full size.
+- The screen's depth is now kept in rows (not tiles) so it can be read; that is in every frame.
+- Settings: "Glow at half size when slow" (on). Off: no layer at once; the depth goes back to tiles after a restart.
+- Its shader builds on the Vita on first use; the log says "glow layer ready" or why it is not used.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 20's EX finish: fps there, and how the glow looks. Tap the upper right before the finish for a
+GPU profile. Fights' fps as before (the depth change). The "glow at half size (heavy moments)" line gives the
+counts: frames it was on, layers and draws a frame. Send log.txt.
+
+(Test 259:)
+Test 259: the automatic draw logs taken out. Built on test 258.
+- The hitch about 33 s into Replay 17 (133-146 ms in both 258 runs; 150-167 ms at 36-38 s in 251, 253 and 256)
+  was the renderer's own diagnostic: after three slow frames in a row it wrote the next two frames' draws to the
+  log, hundreds of lines, once a session. A second one did the same on the first palette read. Both are gone.
+- A draw log now comes only from the tap on the right edge.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: Replay 17: the hitch about 33 s in should be gone.
+
+(Test 258:)
+Test 258: the HUD's cost cut without changing a pixel. Built on test 257.
+- The renderer now holds the screen's 2D draws until the frame's next draw of another kind, a block transfer or
+  the flip, so it knows what follows each one.
+- A HUD draw that is alpha-tested and writes depth goes without its depth write only when a later depth clear
+  covers it first and no draw in between could have read its depth. After the last depth clear nothing is known,
+  so those keep theirs, and so does every HUD piece another sits behind (the health bars' damage trail).
+- Draws that can draw nothing (vertex alpha 0 with the alpha test "greater than") are left out.
+- Checked on your Replay 17 draw log (test 256's, 80.7 s), with the renderer's own decision code compiled on the PC:
+  per frame, 84 draws left out (they draw nothing), 145 of the HUD's 185 alpha-tested depth writes dropped, 40
+  kept, the health bar's among them. In 256 all of them were dropped; that broke the bars and the EX background.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: health bars (the damage trail), the EX Burst background (Replay 22 first, fresh start), fps in fights.
+The log's new "HUD (2D draws held to the end of the frame)" line gives the counts. Send log.txt.
+
+(Test 257:)
+Test 257: test 256's depth-write change taken out (this is test 253's renderer), and the GPU profile on a tap.
+- 256's rule hit 415-460 draws a frame, and in your draw log (Replay 17, 80.7 s) every one of them is the HUD: bar
+  frames, gauges, the health bars and their parts, all 2D, each at its own small depth. The HUD layers itself with
+  depth writes, so taking them away lost the health bars' damage trail, and most likely froze the EX Burst
+  background the same way (255, where the rule never ran, did not freeze it).
+- Tap the upper right corner: records the GPU profile (40 s, as the setting). The draw log (three frames and their
+  pictures) moved to the right edge between the corners. Lower right: snapshot, as before.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: health bars and the EX Burst background as in 253.
+
+(Test 253:)
+Test 253: the shadow buffer's copy made smaller, and one off-screen scene a frame fewer. Built on test 251 (test
+252's swizzled textures left out: no gain in your profiles, slower loading).
+- Every fight frame copies the shadow buffer (0x0CC000) once, because the game shrinks it by drawing it into
+  itself. The copy was 1024x1024; the buffer only uses 1024x544. It now copies only as far as the buffer's draws
+  reach. The copy took about 2 ms of GPU a frame in both replays.
+- The shrink is 4 draws. The last two read the buffer directly, and draw 981 then had to start a scene of its own
+  (about 0.4 ms). They now read this frame's copy, which holds the same pixels, so all four are one scene.
+Same pixels on screen. Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: GPU profile on, Replay 17 and Replay 20 as for 251/252. Per frame: the copy's ms, the number of
+0x0CC000 scenes (3 before the screen's third scene in 251, 2 now), the frame's GPU ms. The fight shadows: same as
+before?
+
+(Test 251:)
+Test 251: the first real rewrite of game code. 0x089B1994 (the animation evaluator) now works out each
+animation channel - finding the keyframes, interpolating, the quaternion slerp, writing into the bone - as
+ordinary C++ written from what it computes, instead of running the recompiled code's own statements. Checked
+bit for bit against the recompiled code on the PC (about 140,000 random channels on x86 and ARM, no
+difference). On the PC a slerp channel takes 2.3 times fewer instructions, a single-key channel 1.5 times.
+The performance counters switch it on and off every 5 seconds, so the log measures it against the old code
+in the same session. Includes test 250 (no draw log after a white flash).
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: the performance plugin installed, "Hand-written functions" on. Load your save, two minutes on the
+map, then Replay 17 all the way through. Does Replay 17 play out exactly as before? Send log.txt.
+
+(Test 250:)
+Test 250: test 248's one-time draw log after a white flash removed (in test 249 it fired on a menu, not an EX
+Burst, and paused there). Nothing else changed.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: nothing in particular; no pause in the menus about 20 s in.
+
+(Test 249:)
+Test 249: test 248 with its "PSP depth ties" switch removed. The depth fix for the floor is always on; there is
+no setting for it any more. Nothing else changed.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: as for test 248. An EX Burst: does the background move? Edge of Madness (Omega): is the floor clean?
+Send log.txt (and the draw_log pictures if it says it wrote them).
+
+(Test 248:)
+Test 248: the EX Burst background moving again, with the floor kept fixed. Test 246's rounding (one PSP depth
+step) and test 247's nudge (up to two steps) both let a later layer beat an earlier one that is really a
+fraction of a step in front of it: the EX Burst background's moving layer lost to the still one. The nudge is
+now at most a quarter of a step: enough to settle the floor's ties (the GPU's rounding, far smaller), too small
+to override a real layer. Still no GPU cost. And once a session, 1.5 s after an EX Burst's white flash, every
+draw of two frames is logged by itself, with a picture after each scene (a short pause there, once).
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: an EX Burst: does the background move? Edge of Madness (Omega): is the floor still clean? Send
+log.txt (and the draw_log pictures if it says it wrote them).
+
+(Test 247:)
+Test 247: the floor mosaic on Edge of Madness (Omega), fixed with no GPU cost. Made on test 245: test 246's
+"PSP depth" is not in it (it fixed the floor but the GPU lost its hidden-pixel removal: 14-18 fps).
+The floor's ground lies in the same plane as the lava under it; on the PSP they tie and the later one wins.
+Now each draw that writes depth in the frame's first part moves the draws after it a sixteenth of a PSP
+depth step towards the camera (at most two PSP steps a frame): the later layer wins, as on the PSP. The move
+is in numbers every draw already sends: the GPU does the same work as in test 245.
+Settings > Display and system > "PSP depth ties" (on; off = test 245).
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Edge of Madness (Omega): is the mosaic gone? Then a heavy fight and an EX Burst: is the frame rate
+as in test 245, and does anything else look wrong (characters' feet, shadows, the EX Burst background)?
+Send log.txt.
+
+(Test 245:)
+Test 245: pictures to find the floor mosaic on Edge of Madness (Omega). The mosaic lines up exactly with the Vita
+GPU's 32-pixel tiles, so it comes from how the renderer splits the frame, not from the game's picture or from
+test 244 (your log rules that out). In battle the screen is drawn in four parts ("scenes"). A tap now also saves
+the screen after each part: draw_log_<frame>_pass_<part>.ppm. That shows which part draws the blocks.
+- Also: Settings > Developer > "2D shapes in the game's colour" (on; off = before test 244). Not part of the test.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Edge of Madness (Omega). While the mosaic shows, tap the upper right corner once. Send log.txt and all
+the draw_log pictures.
+
+(Test 244:)
+Test 244: a fix for the EX Burst white. The flash is a full-screen 2D rectangle whose colour the game fades from
+white to nothing over 0.44 s. The renderer ignored that colour when the 3D scene before it had left lighting on,
+and drew the rectangle opaque white every frame until the game stopped drawing it. It now uses the game's colour,
+so the white fades out. Test 243's "Leave out 2D shapes past the edge" switch is removed.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Cloud's EX Burst. Is the white now a short fade (a blink)? Does anything else look different (other
+EX Bursts, menus, the HUD)? If the white is still there, tap the upper right corner once during it. Send log.txt.
+
+(Test 242:)
+Dissidia 012 native PS Vita build (graphics test 242) - everything needed to build D012Native.vpk.
+Test 242 times the EX Burst flash. Your test 241 log answers the question from test 241: the white rectangle
+has no depth test and no stencil test on it, so nothing in the frame keeps it off the picture, on a PSP either.
+It is fully white for a few frames and then fades by 1/15 a frame. So the difference from the PlayStation
+Store copy should be how long it lasts. This build logs one line a frame while the flash is up (its colour and
+the time since it began), without any tap, so the log shows its exact length here.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Cloud's EX Burst once, no tap. Send log.txt, and say roughly how long the flash lasts on the
+PlayStation Store copy (a blink, or about half a second?).
+
+(Test 241:)
+Dissidia 012 native PS Vita build (graphics test 241) - everything needed to build D012Native.vpk.
+Test 241: the EX Burst white screen is one draw by the game itself: right after the 3D scene and before the HUD
+it draws a white rectangle over the whole screen, fully white for a few frames, then fading by 1/15 a frame.
+This port draws it exactly as asked, over everything. Since your PlayStation Store copy shows only a flash,
+something must keep most of that rectangle off the picture there: the depth test, or the stencil test, which
+this renderer does not do yet. The draw log now records both for every draw, so one more tap shows which.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Cloud's EX Burst; tap the upper right corner once while the screen is white. Send log.txt (the
+pictures are not needed this time).
+
+(Test 240:)
+Dissidia 012 native PS Vita build (graphics test 240) - everything needed to build D012Native.vpk.
+Test 240 narrows down Cloud's EX Burst white screen. Your pictures from test 239 show where it starts: halfway
+through the frame the game takes a small copy of the screen, and that copy still has the dark cloudy backdrop;
+the white comes from what is drawn after it, a set of huge rotated light-ray quads with one paletted texture
+(0x08C73A70), brightened by the game's colour doubling. Either they are drawn far less transparent than they
+should be, or that is how the game draws them. This build tells which:
+- the draw log now gives, for each paletted draw, how transparent its texture is through its palette;
+- D012_SKIP_TEXTURE=0x08C73A70 in ux0:data/D012/env.txt leaves those draws out.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: 1. Cloud's EX Burst, tap the upper right corner during the white; send log.txt and draw_log_*.
+2. Add the line SKIP_TEXTURE=0x08C73A70 to ux0:data/D012/env.txt, start again, do the EX Burst again, and say
+what the screen looks like then (the white gone? what else is missing?). Take the line out afterwards.
+
+(Test 239:)
+Dissidia 012 native PS Vita build (graphics test 239) - everything needed to build D012Native.vpk.
+Test 239:
+- CPU Select's "LOOK : <look>" with drop shadows like Player Select's: LOOK in the pale lavender of your
+  screenshot over a soft near-black shadow, the colon and the look white over a hard one, both 2 pixels right and
+  2 down.
+- Cloud's EX Burst: the draw log from your tap shows no draw that whitens the screen by its own colours; what
+  covers the whole screen then is a zoom blur made from a quarter-size copy of the screen. So the next step is to
+  see the pixels: the upper right corner tap now also writes the next three pictures, and the off-screen buffers
+  the blur is made from, to ux0:data/D012/draw_log_*.ppm.
+- The 1.3 s freeze in your log right after the tap was the snapshot the tap took (it writes 24 MB to the card).
+  The snapshot is now the LOWER right corner; the upper right corner no longer takes one.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: a CPU Select screenshot; then Cloud's EX Burst: when the screen turns white, tap the upper right corner
+once. Send log.txt and the draw_log_*.ppm files (zip ux0:data/D012/draw_log_*).
+
+(Test 238:)
+Dissidia 012 native PS Vita build (graphics test 238) - everything needed to build D012Native.vpk.
+Test 238 = test 237 with a way to catch Cloud's EX Burst white screen: a tap in the upper right corner of the
+touch screen now also writes every draw of the next three frames to the log, with the colours each draw is
+combined with (texture function, vertex colours and alpha, material colour, alpha test, clears). The white
+lasts about a second, so a tap while it is up catches it. Includes test 237's larger LOOK line.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: a battle with Cloud; do his EX Burst; when the screen turns white, tap the upper right corner once.
+Send log.txt (the snap file is not needed).
+
+(Test 237:)
+Dissidia 012 native PS Vita build (graphics test 237) - everything needed to build D012Native.vpk.
+Test 237 = test 236 with the CPU Select "LOOK : <look>" line at Player Select's size: measured on your two
+screenshots, Player Select's LOOK is 16 pixels tall and the look 15.5; test 236 drew them 12 and 13. Same place.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: a screenshot of CPU Select with the label, to compare with Player Select.
+
+(Test 236:)
+Dissidia 012 native PS Vita build (graphics test 236) - everything needed to build D012Native.vpk.
+Test 236:
+- Settings: hold SELECT. The first page is now Cheats, Game, Display and system, Developer. Game has the camera
+  options, Identical costumes and Cross confirms; Display and system has anti-aliasing and the clocks;
+  Developer has the measurements and the engine switches for comparing. Each row shows "Name:  On/Off" over one
+  short line.
+- Identical costumes (Game, on by default): the game's same-look check does nothing, so neither the CPU nor
+  your assist is switched to another costume. Off: the game's own behaviour.
+- CPU Select: "LOOK : <look>" drawn like Player Select's line (LOOK in the console's bold serif font), the
+  "[square] Look" prompt at the top right, and the game's menu sound when Square changes the look. The sound
+  is the one the cursor makes; if it is the wrong one, D012_LOOK_SOUND=<number> in env.txt tries another
+  (0 to 40, -1 for none).
+- Not fixed: the white screen after Cloud's EX Burst prompt; nothing in the log shows the moment.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no new hook: no regeneration).
+
+THE TEST: Settings pages; CPU Select (label, prompt, sound); a battle where the CPU looks like your assist;
+Cloud's EX Burst once more if you can. Send log.txt.
+
+(Test 235:)
+Dissidia 012 native PS Vita build (graphics test 235) - everything needed to build D012Native.vpk.
+Test 235:
+- The label on CPU Select after a battle, and kept off Player Select: the screen is now told by the select
+  screen's own state (6 on every CPU Select snapshot, before and after battles; 2 on Player Select), together
+  with the panel value used before. It is logged at every cursor move.
+- The game's same-look check is skipped for the look you chose: your Lightning-assist/CPU-Lightning case
+  keeps DLC 6. The log says when the check would have changed it.
+- The VS screen portrait: test 234 changed only the model lookup; the CPU's record still said "no costume".
+  The record now gets the look as well. Whether the portrait reads the record is not known yet.
+Checked on your snapshots on the PC. Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle; Player Select (no label there, Square changes your own look); CPU Select (label on
+every character, Square changes it); fight a CPU with a chosen look; check the VS portrait and the model;
+back on CPU Select after the battle, check the label. Once: give the CPU the same character and look as your
+assist. Send log.txt.
+
+(Test 234:)
+Dissidia 012 native PS Vita build (graphics test 234) - everything needed to build D012Native.vpk.
+Test 234 fixes which character the costume choice goes to, and the label.
+- The wrong character: the value I read for the cursor was its column only. Its row is a separate value, so
+  on every row the code took the top row's character in the same column. With the cursor on Shantotto (bottom
+  row), Square set the look of the top-row character above her, and the label showed that one's look; the
+  battle then had nothing for Shantotto. The cell is now row * 10 + column: on your snapshots the cursor in
+  the second row reads as Terra, as it should.
+- No label on Lightning: one of test 233's two values is 2 when the cursor is on your own character, and the
+  other changes after a battle (no label there). CPU Select is now told by Player Select's LOOK/SET panel
+  being absent: that value is 1 on all three Player Select snapshots and 0 on every CPU Select one, including
+  the one after the battle. (All three Player Select snapshots have the cursor on Lightning, so if that
+  value also follows the cursor, the log will show it.)
+- The log has every costume lookup while a look is chosen and both fighters when the battle loads.
+Checked on all 20 of your snapshots on the PC. Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle; on CPU Select check the label on every row, Lightning included; press Square on the CPU
+you will fight (Alt 1 or Alt 2), confirm, fight; back on CPU Select check the label again. Send log.txt.
+
+(Test 233:)
+Dissidia 012 native PS Vita build (graphics test 233) - everything needed to build D012Native.vpk.
+Test 233 fixes test 232's label showing for Vaan only. The value tests 231 and 232 took for "which screen"
+follows the cursor instead: on CPU Select it was 2 on Vaan and 1 on everyone else, so only Vaan was taken for
+CPU Select. CPU Select is now recognised by the two values that say which side is choosing, found by comparing
+your snapshots of Player Select and CPU Select. On all 18 snapshots, every CPU Select one (Vaan, Laguna, Yuna)
+and both confirmations are recognised, and Player Select, the stage screen and the battles are not.
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle; on CPU Select move over several characters (the label should be there for each), press
+Square on two or three, confirm one with a look other than Normal; check the VS screen and the battle. Also
+press Square once on Player Select: it should still change your own look there. Send log.txt.
+
+(Test 232:)
+Dissidia 012 native PS Vita build (graphics test 232) - everything needed to build D012Native.vpk.
+Test 232 = test 231 with logging to find why its costume label and snapshot tap did nothing.
+Test 231's log has no costume line at all after startup, so the code never decided it was on CPU Select,
+although your Square presses reached the game. On your test 230 snapshots the same code finds CPU Select,
+Vaan and Laguna, so something differs on the live screen; this build logs what it reads:
+- every Square press and every cursor move logs one "[costume]" line with what the screen's memory says;
+- on CPU Select, once it is recognised, Square no longer reaches the game, so it cannot change your own look;
+- if the label is set but has no pixels, the log says so once;
+- the touch screen is now checked every 20 ms instead of 100 ms (a quick tap could fall between two checks),
+  and every tap is logged with its position ("[touch] ...").
+Compiled with the VitaSDK at -O3. A SHORT BUILD.
+
+THE TEST: Quick Battle; on Player Select press Square once; on CPU Select move the cursor over two or three
+characters and press Square on each; tap the upper right corner of the screen once on CPU Select. Send
+log.txt (and the snap file if one was written).
+
+(Test 231:)
+Dissidia 012 native PS Vita build (graphics test 231) - everything needed to build D012Native.vpk.
+Test 231 = test 230 with the costume choice moved onto CPU Select and shown on screen:
+- Square changes the look of the CPU character under the cursor, only on CPU Select (your own character
+  select and the other menus are left alone). Each character keeps its own choice: Normal, Alt 1, Alt 2, then
+  each DLC look it has, then Normal again. Manikins and Chaos have no choice.
+- "LOOK : <name>" is drawn on the screen (at x 288, baseline y 178) while CPU Select and its confirmation are
+  up, in the game's font. It is drawn over the finished picture, so the game itself is not changed.
+- The snapshot tap is now the upper right corner of the touch screen (about a fifth of the width, a quarter
+  of the height); the rear touchpad does nothing any more.
+Checked on your snapshots on the PC (Vaan and Laguna on CPU Select, the confirmation, a battle). Compiled with
+the VitaSDK at -O3. Not known yet: whether the label sits right on the Vita's screen, and whether the
+selection screen's 3D preview changes (the VS screen and the battle should).
+
+THE TEST: Quick Battle, choose your character, then on CPU Select move the cursor over a few characters and
+press Square on some: the label should show each character's own look and step through them. Confirm one with a look
+other than Normal; check the VS screen and the battle. Send log.txt ([costume] lines) and a screenshot of CPU
+Select with the label.
+
+(Test 230:)
 Dissidia 012 native PS Vita build (graphics test 230) - everything needed to build D012Native.vpk.
 Test 230 = test 229 + the CPU opponent's costume (port-src/port/host/d012_costume.cpp, a replace hook at
 0x088FB934 in vita/perf/hooks.txt, vita/natives/d012_costume_hook.hpp). A Quick Battle CPU's costume is

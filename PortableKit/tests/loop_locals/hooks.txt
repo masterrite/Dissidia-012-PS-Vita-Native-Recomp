@@ -1,0 +1,22 @@
+# Hooks for the loop-locals test program (programs.py), in the format of
+# PSPRECOMP_HOOKS_FILE (see PortableKit/docs/generator-hooks.md). run.py
+# replaces each @label with that label's address in programs.py before use, so
+# the program can grow without the addresses here going stale.
+
+# Observes every pass through the loop head with the loop counter (t0) as the
+# loop's code holds it, in a local while fast loops are on.
+[hook @h_loop]
+kind = observe
+include = test_hooks.hpp
+guard = loop_locals_test::observing
+call = loop_locals_test::observed += PSPRECOMP_HOOK_GPR(8)
+installed = loop_locals_test::installed = true
+
+# Replaces the block at h_site when a1 has bit 2 clear: the native does what
+# the guest block does and the code resumes at h_join.
+[hook @h_site]
+kind = replace
+resume = @h_join
+include = test_hooks.hpp
+guard = (PSPRECOMP_HOOK_GPR(5) & 4u) == 0u
+call = loop_locals_test::site(ctx, aot_mem)

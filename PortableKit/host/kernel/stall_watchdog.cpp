@@ -176,9 +176,9 @@ bool hitch_trace() {
 std::mutex g_recent_mutex;
 std::deque<std::pair<std::int64_t, std::string>> g_recent;
 
-// Memory snapshots for finding where the battle setup keeps a fighter's costume (tests 225, 227): a tap on
-// the rear touchpad (vita_platform.cpp; the game never sees it, unlike SELECT, which also switches the
-// equipment set in character select) writes the game's user memory (0x08800000-0x09FFFFFF, 24 MB) to
+// Memory snapshots for finding where the battle setup keeps a fighter's costume (tests 225, 227, 231): a
+// tap in the touch screen's upper right corner (vita_platform.cpp; the game never sees the touch screen,
+// unlike SELECT, which also switches the equipment set in character select) writes the game's user memory (0x08800000-0x09FFFFFF, 24 MB) to
 // ux0:data/D012/snap_<n>.bin, numbered on after the files already there, in a thread of its own. The
 // comparison is done on the PC (test 225's on the Vita read 96 MB back, 39 s, ignoring presses meanwhile).
 constexpr std::uint32_t kSnapStart = 0x08800000u, kSnapEnd = 0x0A000000u;

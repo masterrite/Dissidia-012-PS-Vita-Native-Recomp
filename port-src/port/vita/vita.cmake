@@ -9,6 +9,7 @@ target_sources(D012Native PRIVATE "${D012_PORTABLEKIT_DIR}/host/platform/vita_pl
     "${D012_PORTABLEKIT_DIR}/host/gpu/gxm_renderer.cpp"
     "${D012_PORTABLEKIT_DIR}/host/bench/timed_tests.cpp"
     "${D012_PORTABLEKIT_DIR}/host/platform/vita_settings.cpp"
+    "${D012_PORTABLEKIT_DIR}/host/platform/screen_text.cpp"
     "${D012_PORTABLEKIT_DIR}/host/fonts/vita_pgf_font.cpp")
 # The game code's optimization level, said in the log at start ("Game code
 # compiled at -O3"): on this one host file only, so a change of level recompiles

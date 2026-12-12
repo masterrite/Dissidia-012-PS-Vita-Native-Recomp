@@ -78,6 +78,12 @@ void note_followers(std::uint32_t count) noexcept;
 // "Record GPU profile": for 40 s, a probe frame every two seconds, each draw's pixels worked out and logged
 // with the GPU's time for each scene.
 void request_gpu_profile();
+// Logs the draws of the next `frames` frames ("effect draw" lines: target,
+// texture, blend, texture function, vertex and material colours), from the
+// next flip on, and writes those frames' pictures and off-screen buffers to
+// ux0:data/D012/draw_log_*.ppm. For a picture that is wrong only for a moment:
+// asked for by a tap on the touch screen while it is up.
+void request_draw_log(unsigned frames);
 // When the GPU profile's recording ends (the renderer's clock), 0 when none is recording.
 [[nodiscard]] std::uint64_t gpu_profile_until_us();
 // Taken at the next frame.

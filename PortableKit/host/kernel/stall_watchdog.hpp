@@ -41,8 +41,8 @@ void note_frame();
 // What the game core was doing in the last `window_ms` (sampled every 50 ms): the largest shares, as
 // the [hitch] lines give them (test 218; the audio's "ran dry" line).
 std::string recent_activity(std::int64_t window_ms);
-// A snapshot of the game's user memory to ux0:data/D012/snap_<n>.bin, in a thread of its own (the rear
-// touchpad's tap; tests 225, 227). Ignored while one is being written.
+// A snapshot of the game's user memory to ux0:data/D012/snap_<n>.bin, in a thread of its own (a tap in
+// the touch screen's upper right corner; tests 225, 227, 231). Ignored while one is being written.
 void request_snapshot();
 // The paused menu opened (true) or closed; no frames come meanwhile.
 void note_menu(bool open);

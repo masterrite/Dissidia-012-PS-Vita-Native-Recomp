@@ -293,9 +293,268 @@ constexpr std::size_t vfpu_scalar(std::uint32_t r) { return psprecomp::AllegrexC
     finish();
 }
 
+// Part 2c, the evaluation written from what it computes (test 251; REWRITE_089B1994.md). Half-float keys,
+// interpolation types 0, 1, 4 and the types that keep C000 (all but 2 and 3), every target kind but 73/74,
+// the plain write and the weighted one (kind 75's weighted slerp excepted). The key search on plain
+// integers and floats; the VFPU's registers as a local file of the 32 lanes these paths use (matrices 0
+// and 1; constant indices, so the compiler keeps them in registers), written back to the context once, only
+// the lanes the statements write, with the values they leave; prefixes and condition codes as they leave
+// them. Same float operations in the same order as the statements; vh2f by the VFPU's own conversion.
+// Declines (false, before any write) for anything else: the statements then run.
+[[gnu::always_inline]] inline void half_values(const Guest &g, std::uint32_t key, float *out) {
+    const auto *const p = psprecomp::aot_host(g.ram, key);
+    const auto h = [](std::uint32_t x) {
+        return std::bit_cast<float>(psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(x)));
+    };
+    out[0] = h(psprecomp::aot_at_load16(p, 2));
+    out[1] = h(psprecomp::aot_at_load16(p, 4));
+    out[2] = h(psprecomp::aot_at_load16(p, 6));
+    out[3] = h(psprecomp::aot_at_load16(p, 8));
+}
+
+[[gnu::noinline]] inline bool evaluate_native(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
+                                              float weight, AllegrexContext &ctx) {
+    const std::uint32_t format = g.u16(end, -8);
+    const std::uint32_t type = format & 0xFu;
+    const std::uint32_t kind = g.u8(end, -3);
+    const bool weighted = weight < l.one;   // (c.lt.s f22, f25: false for NaN)
+    if ((format & 0x80u) == 0u || type == 2u || type == 3u || kind == 73u || kind == 74u ||
+        (weighted && kind == 75u) || !ctx.vfpu_prefixes_default())
+        return false;
+
+    // The keys around the time (L_089B1BD0 .. L_089B1C9C).
+    std::uint32_t key, second;
+    float fraction = 0.0f;
+    const std::uint32_t count = g.u16(end, -6);
+    if (count < 2u) {   // L_089B2374: the first key, fraction 0
+        key = second = l.s0 = g.u32(end, -12);
+    } else {
+        const std::uint32_t keys = g.u32(end, -12);
+        const std::uint32_t stride = static_cast<std::uint32_t>(static_cast<std::int32_t>((g.u8(end, -4) << 2u) + 4u) >> 1);
+        {   // mtlo s7; madd s4, count - 1; mflo s6
+            const std::int64_t product = static_cast<std::int64_t>(static_cast<std::int32_t>(stride)) *
+                                         static_cast<std::int64_t>(static_cast<std::int32_t>(count - 1u));
+            const std::uint64_t result = ((static_cast<std::uint64_t>(ctx.hi) << 32u) | keys) + static_cast<std::uint64_t>(product);
+            ctx.lo = static_cast<std::uint32_t>(result);
+            ctx.hi = static_cast<std::uint32_t>(result >> 32u);
+        }
+        const std::uint32_t last = ctx.lo;
+        const float t = l.time;
+        std::uint32_t s0 = keys + g.u16(l.cursor, 0);
+        if (s0 < last) s0 += stride;
+        std::uint32_t s2 = l.s2, s4 = stride;
+        float f21 = half_to_float(g.u16(s0, 0)), f20 = f21;
+        if (f21 <= t) {   // forwards (L_089B2028)
+            s2 = s0;
+            if (!(s0 < last)) {
+                s4 = 0u;
+            } else {
+                for (;;) {
+                    s2 += s4;
+                    f21 = half_to_float(g.u16(s2, 0));
+                    if (t < f21) break;
+                    f20 = f21;
+                    s0 = s2;
+                    if (!(s2 < last)) { s4 = 0u; break; }
+                }
+            }
+        } else if (keys < s0) {   // backwards (L_089B1FF4)
+            for (;;) {
+                s0 -= s4;
+                f20 = half_to_float(g.u16(s0, 0));
+                if (f20 <= t) break;
+                f21 = f20;
+                if (!(keys < s0)) { s4 = 0u; break; }
+            }
+        } else {
+            s4 = 0u;
+        }
+        g.w16(l.cursor, 0, s0 - keys);   // L_089B1C70
+        second = s0;
+        if (!(t == f20)) {
+            second = s4 + s0;
+            if (second != s0) fraction = (t - f20) / (f21 - f20);
+        }
+        key = s0;
+        l.s0 = s0, l.s2 = s2, l.s4 = s4, l.s6 = last, l.s7 = keys;
+    }
+
+    // The values (L_089B1C9C, L_089B2114): a local file of the VFPU lanes 0-31.
+    constexpr VfpuLanes q0 = vfpu_lanes(0, 4), q4 = vfpu_lanes(4, 4), q5 = vfpu_lanes(5, 4), q6 = vfpu_lanes(6, 4),
+                        q7 = vfpu_lanes(7, 4), q2 = vfpu_lanes(2, 4), q3 = vfpu_lanes(3, 4), p1 = vfpu_lanes(1, 2);
+    constexpr VfpuLanes p36 = vfpu_lanes(36, 2), p37 = vfpu_lanes(37, 2), p38 = vfpu_lanes(38, 2), p39 = vfpu_lanes(39, 2);
+    constexpr std::size_t s0 = vfpu_scalar(0), s1 = vfpu_scalar(1), s2 = vfpu_scalar(2), s3 = vfpu_scalar(3),
+                          s32 = vfpu_scalar(32), s33 = vfpu_scalar(33), s34 = vfpu_scalar(34), s35 = vfpu_scalar(35),
+                          s64 = vfpu_scalar(64), s66 = vfpu_scalar(66), s96 = vfpu_scalar(96);
+    static_assert(q0.at[3] < 32 && q4.at[3] < 32 && q5.at[3] < 32 && q6.at[3] < 32 && q7.at[3] < 32 && q2.at[3] < 32 &&
+                  q3.at[3] < 32 && s66 < 32 && s96 < 32 && p36.at[1] < 32 && p39.at[1] < 32);
+    float v[32];
+    enum : unsigned { kQ0 = 1u, kQ4 = 2u, kQ5 = 4u, kQ6 = 8u, kQ7 = 16u, kS1 = 32u, kSlerpA = 64u, kSlerpB = 128u };
+    unsigned written = 0u;   // what goes back to the context
+    std::uint32_t cc = ctx.vfpu_ctrl[3];
+    bool prefixes_eaten = false;
+    if (type == 0u) {   // L_089B1CB0: the key's own values
+        float a[4];
+        half_values(g, key, a);
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = a[i];
+        written = kQ0;
+    } else if (type == 1u) {   // L_089B23D0: q4 + (q5 - q4) * fraction
+        float a[4], b[4];
+        half_values(g, key, a);
+        half_values(g, second, b);
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = a[i], v[q5.at[i]] = b[i] - a[i];
+        v[s1] = fraction;
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] *= v[s1];
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q5.at[i]];
+        written = kQ0 | kQ4 | kQ5 | kS1;
+    } else if (type == 4u) {   // L_089B212C: the slerp (as slerp_keys, on the local file)
+        float a[4], b[4];
+        half_values(g, key, a);
+        half_values(g, second, b);
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = a[i], v[q5.at[i]] = b[i];
+        v[s35] = std::bit_cast<float>(0x3F3504F3u);   // vcst
+        v[s3] = std::bit_cast<float>(0x3F7F8000u);    // vfim 15356
+        v[s2] = psprecomp::vfpu_saturate_m1_1(v[q4.at[0]] * v[q5.at[0]] + v[q4.at[1]] * v[q5.at[1]] +
+                                              v[q4.at[2]] * v[q5.at[2]] + v[q4.at[3]] * v[q5.at[3]]);
+        for (int i = 0; i < 4; ++i) {
+            const float x = v[q5.at[i]], y = v[q4.at[i]];
+            v[q6.at[i]] = x - y;
+            v[q7.at[i]] = x + y;
+        }
+        {   // vcmp lt, quad 2 (S prefix 0x400) against quad 3 (T prefix 0x28010)
+            float s[4], t[4];
+            for (int i = 0; i < 4; ++i) s[i] = v[q2.at[i]], t[i] = v[q3.at[i]];
+            ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x00000400u>(s);
+            ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x00028010u>(t);
+            const bool r0 = s[0] < t[0], r1 = s[1] < t[1], r2 = s[2] < t[2], r3 = s[3] < t[3];
+            const std::uint32_t update = static_cast<std::uint32_t>(r0) | static_cast<std::uint32_t>(r1) << 1u |
+                                         static_cast<std::uint32_t>(r2) << 2u | static_cast<std::uint32_t>(r3) << 3u |
+                                         static_cast<std::uint32_t>(r0 || r1 || r2 || r3) << 4u |
+                                         static_cast<std::uint32_t>(r0 && r1 && r2 && r3) << 5u;
+            cc = (cc & ~0x3Fu) | update;
+        }
+        v[s33] = fraction;               // mtv t2, 33
+        v[s66] = v[s2] * v[s2];          // vmul
+        if (((cc >> 3u) & 1u) != 0u) {   // vcmov 5, 5 (S prefix: negate all), cc 3
+            float s[4];
+            for (int i = 0; i < 4; ++i) s[i] = v[q5.at[i]];
+            ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x000F00E4u>(s);
+            for (int i = 0; i < 4; ++i) v[q5.at[i]] = s[i];
+        }
+        {
+            const float scale = v[s33];
+            for (int i = 0; i < 4; ++i) v[q6.at[i]] *= scale;
+            for (int i = 0; i < 4; ++i) v[q7.at[i]] *= scale;
+        }
+        const auto vocp = [](float x) {   // 1 - x (the forced -S + ONE)
+            const float source = -x;
+            return std::isnan(source) ? std::fabs(source) : 1.0f + source;
+        };
+        v[s66] = vocp(v[s66]);
+        prefixes_eaten = true;
+        written = kQ0 | kQ4 | kQ5 | kQ6 | kQ7 | kSlerpA;
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q6.at[i]];
+        if (((cc >> 0u) & 1u) != 0u) {
+            for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] - v[q7.at[i]];
+            if (((cc >> 1u) & 1u) == 0u) {   // L_089B21B8: the slerp itself
+                v[s34] = std::asin(v[s2]) * 0.63661977236758134308f;
+                v[s66] = std::fabs(std::sqrt(v[s66]));
+                v[s1] = vocp(v[s33]);
+                {
+                    float s[4]{v[s34]};
+                    ctx.apply_vfpu_source_prefix_ct<1u, 0u, 0x00000100u>(s);
+                    v[s34] = vocp(s[0]);
+                }
+                if (((cc >> 2u) & 1u) == 0u) v[s34] = std::asin(v[s66]) * 0.63661977236758134308f;
+                {
+                    const float scale = v[s34];
+                    v[p1.at[0]] *= scale;
+                    v[p1.at[1]] *= scale;
+                }
+                v[s34] = std::sin(v[s34] * 1.57079632679489661923f);
+                v[s1] = std::sin(v[s1] * 1.57079632679489661923f);
+                v[s33] = std::sin(v[s33] * 1.57079632679489661923f);
+                v[s34] = 1.0f / v[s34];
+                {
+                    const float t0 = v[p1.at[0]], t1 = v[p1.at[1]];
+                    const float r0 = v[p36.at[0]] * t0 + v[p36.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                    const float r1 = v[p37.at[0]] * t0 + v[p37.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                    const float r2 = v[p38.at[0]] * t0 + v[p38.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                    const float r3 = v[p39.at[0]] * t0 + v[p39.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                    v[s0] = r0, v[s32] = r1, v[s64] = r2, v[s96] = r3;
+                }
+                {
+                    const float scale = v[s34];
+                    for (int i = 0; i < 4; ++i) v[q0.at[i]] *= scale;
+                }
+                written |= kSlerpB;
+            }
+        }
+    } else {   // other types: C000 as it is (L_089B2124 to L_089B1CD0)
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = ctx.vfpu[q0.at[i]];
+    }
+
+    // The target (L_089B1CD0 .. L_089B1D4C), as evaluate_single_key.
+    const std::uint32_t flags = g.u16(bone, 2);
+    std::uint32_t target, bit, slot;
+    if (kind == 72u) {
+        target = bone + 80u, bit = 1u, slot = 1u;
+        g.w16(bone, 2, 72u | flags);
+    } else if (kind < 76u) {
+        target = bone + 96u, bit = 2u, slot = 2u;
+        g.w16(bone, 2, 2u | flags);
+    } else {
+        target = bone + 112u, slot = 3u;
+        bit = kind == 76u ? 4u : kind == 77u ? 8u : 16u;
+        const std::uint32_t cleared = flags & ~0x1Cu;
+        const std::uint32_t extra = g.u16(bone, 66) & 0xFF9Fu;
+        if (kind < 77u) g.w16(bone, 66, extra);
+        else g.w16(bone, 66, extra | (32u << (kind != 77u ? 1u : 0u)));
+        g.w16(bone, 2, bit | cleared);
+    }
+    if (l.mode == 0u) {
+        g.wf(bone, static_cast<std::int32_t>(204u + slot * 4u), weight);
+        if (g.f32(0x089D0000u, 8624) < weight) bit |= bit << 16u;
+        g.w32(bone, 200, g.u32(bone, 200) | bit);
+    }
+    if (weighted) {   // L_089B2064: bone + (value - bone) * weight
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = g.f32(target, 4 * i);
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = v[q0.at[i]];
+        v[s1] = weight;
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = v[q5.at[i]] - v[q4.at[i]];
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] *= v[s1];
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q5.at[i]];
+        written |= kQ0 | kQ4 | kQ5 | kS1;
+    }
+    for (int i = 0; i < 4; ++i) g.w32(target, 4 * i, std::bit_cast<std::uint32_t>(v[q0.at[i]]));
+
+    // Back to the context: the lanes the statements wrote, as they leave them.
+    float *const r = ctx.vfpu.data();
+    const auto put4 = [&](const VfpuLanes &q) { for (int i = 0; i < 4; ++i) r[q.at[i]] = v[q.at[i]]; };
+    if (written & kQ0) put4(q0);
+    if (written & kQ4) put4(q4);
+    if (written & kQ5) put4(q5);
+    if (written & kQ6) put4(q6);
+    if (written & kQ7) put4(q7);
+    if (written & (kS1 | kSlerpB)) r[s1] = v[s1];
+    if (written & kSlerpA) r[s2] = v[s2], r[s3] = v[s3], r[s33] = v[s33], r[s35] = v[s35], r[s66] = v[s66];
+    if (written & kSlerpB) r[s34] = v[s34];
+    if (prefixes_eaten) {
+        ctx.vfpu_ctrl[0] = 0xE4u;
+        ctx.vfpu_ctrl[1] = 0xE4u;
+        ctx.vfpu_ctrl[2] = 0u;
+        ctx.vfpu_ctrl[3] = cc;
+    }
+    return true;
+}
+
 [[gnu::noinline]] inline void evaluate_channel(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
                                                float weight, AllegrexContext &ctx, AotFastView &aot_mem) {
     count(0);
+    if (fast_path(3)) {   // (counts 1 and 2 as test 251's [anim] line reads them; bits 0 and 1 off there)
+        if (evaluate_native(g, l, end, bone, weight, ctx)) return count(1);
+        count(2);
+    }
     if (fast_path(0) && evaluate_single_key(g, l, end, bone, weight, ctx)) return;
     std::uint8_t *const aot_ram = g.ram;
     std::uint32_t g2 = 0, g3 = 0, g5 = 0, g6 = 0, g7 = 0, g8 = 0, g9 = 0, g10 = 0, g11 = 0, g12 = 0, g13 = 0;

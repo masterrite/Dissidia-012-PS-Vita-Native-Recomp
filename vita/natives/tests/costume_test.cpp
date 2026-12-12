@@ -1,4 +1,4 @@
-// d012_costume_resolve on a battle snapshot (rear-touch snap_N.bin): the costume each choice gives
+// d012_costume_resolve on a battle snapshot (snap_N.bin): the costume each choice gives
 // per character. g++ -std=c++20 -ffunction-sections ... costume_test.cpp costume_test_stubs.cpp
 // ../../../port-src/port/host/d012_costume.cpp -Wl,--gc-sections; ./a.out snap_4.bin
 #include "psprecomp/allegrex_context.hpp"
