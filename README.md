@@ -27,14 +27,18 @@ and on PortableKit (in `PortableKit/`), both released under the MIT License.
 ### Performance
 
 Frames displayed per second, sampled once per second, from the logs of test builds 227 and 228. The performance
-counter plugin was installed during these runs and cost about 2 ms per frame, so the game runs slightly faster
-without it.
+counter plugin was installed during these runs and cost about 2 ms per frame.
 
 | Scene | Minimum | 5th percentile | Median | Maximum | Duration |
 |---|---|---|---|---|---|
-| Battles (five Quick Battles, build 227) | 6.2 | 26.4 | 30.0 | 32.0 | 242 s |
-| Battle replay (Replay 17, build 228) | 18.8 | 22.4 | 27.4 | 31.0 | 138 s |
 | World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 | 543 s |
+| World map, usual test spot (build 297) | 26.2 | 27.5 | 29.0 | 30.5 | 203 s |
+| Battle replay (Replay 17) | 17.3 | 21.4 | 28.6 | 32.1 | 141 s |
+| Battle replay (Replay 17, build 228) | 18.8 | 22.4 | 27.4 | 31.0 | 138 s |
+
+The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M
+(build 297), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps. The replay's lowest samples
+(17.3-20.4 fps) all fall in its last ten seconds. Loading screens are excluded.
 
 The four lowest battle samples (6.2, 8.2, 8.6 and 12.7 fps) are one-second stalls in three of the five battles;
 all other battle samples were above 22 fps. Loading screens are excluded.
