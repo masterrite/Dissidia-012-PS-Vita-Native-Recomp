@@ -66,7 +66,7 @@ plugin was installed during the run and costs about 2 ms per frame, so the game 
 | Battle replay (Replay 17, heavy effects, build 228) | 18.8 | 22.4 | 27.4 | 31.0 |
 | Battle replay (Replay 17, heavy effects, build 296) | 17.4 | 23.0 | 29.2 | 31.7 |
 
-The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M (build 296), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps.
+The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M (build 296), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps. Mirage Tower has four enemies on the map, and is the heaviest area. Earlier builds saw FPS drops in other areas when moving through the forest, but when Mirage Tower moved up to 20+, those areas reached a stable 30 FPS. Onrac also has four enemies in the area, though these enemies are scattered, unlike Mirage Tower, where they can be concentrated in the same frame.
 
 Dissidia's battle replays are real-time replays of exact battle commands of a recorded battle. This gives a reproducible performance benchmark. Replay 17 is a heavy battle between a modded Terra and Lightning, each with their own assists, on the stage of Orphan's Cradle Ω. In my test, this is the heaviest stage I could find. This replay also has GPU-limited frames during heavy effects.
 
