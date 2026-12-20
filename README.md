@@ -1,87 +1,95 @@
 # D012Native
 
-A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00).
+A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00) written by Claude.
 
-The game's MIPS code is statically recompiled to C++ and compiled with the VitaSDK into a native ARM application that
-runs at the Vita's native resolution of 960x544. The PSP system layer (kernel, system modules, GE renderer on GXM,
-audio, input and save data) is provided by [PortableKit](https://github.com/TeamGDB/PortableKit).
+The game's MIPS code is statically recompiled to C++, and then into a native ARM application. Claude wrote a new GE-to-GXM renderer layer.
 
-This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia012-pc) by VCKing101 (in `port-src/`)
-and on PortableKit (in `PortableKit/`), both released under the MIT License.
+This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia012-pc) by VCKing101 (in `port-src/`) and PortableKit[PortableKit](https://github.com/TeamGDB/PortableKit) by TeamGDB (in `PortableKit/`) under the MIT License.
 
-> **You need your own legally obtained copy of the game.** This repository contains no game code, game data or keys,
-> and none are distributed. You supply your own decrypted `EBOOT.ELF`, from which the game code is generated on your
-> machine, and your own `keys.txt`. The VPK you build contains the game's code: do not distribute it.
+> **Please provide your own legally obtained copy of the game.**
 
-## Status
+## Progress
 
-- The game is playable through the menus, story mode and battles.
-- Runs at the stock 444 MHz CPU clock and 960x544. The target is a stable 30 fps.
-- Vita-specific work includes a GXM renderer, hand-written replacements for hot game functions (bit-exact, each
-  verified against the generated code), audio on a separate core, a font glyph cache, a fix for the crash when a
-  character and its assists exceed the polygon budget, and an optional kernel plugin for performance counters
-  (`port-src/port/vita/pmu_plugin`).
-- A right-stick battle camera.
-- In development: selecting the CPU opponent's costume with Square, rewrite of game code and renderer code
+### Features
+
+- PS Vita native 960x544 resolution @ 444 MHz
+
+- 30 fps in most cases
+
+- PSP save, cheat, and mod support
+	+ cheats are bundled
+
+- In-game port settings menu (hold SELECT)
+	+ cheats, game settings, display settings, dev settings
+
+- Vertical camera (from Dissidia012-pc)
+
+- 4x MSAA outside battles (new)
+
+- Change opponent costume in free battles (new)
+
+- Part of the game code rewritten for optimization on vita (new)
+
+### Bug fixes of original game
+
+- Character models going above the polygon limit no longer crashes the game (reallocated overflowed memory)
+
+- Scrolling lag in equipment menus that plagued Adrenaline is gone (font cache)
+
+- Cheats now work in Edge of Madness and Order's Sanctuary (original PSP cheat codes were wrong)
+
+- Identical costumes in free fights
+
+### Dev features
+
+- **tap left half of the screen**: Logging screen
+
+- **tap top right corner**: CPU profiler
+
+- **tap bottom right corner**: GPU profiler
+
+- **tap bottom left corner**: Memory snapshot
+
+Because of the dev features, please refrain from tapping corners as they WILL negatively affect gameplay experience.
 
 ### Performance
 
-Frames displayed per second, sampled once per second, from the logs of test builds 227 and 228. The performance
-counter plugin was installed during these runs and cost about 2 ms per frame.
+**The following section is analyzed and mostly written by Claude**
 
-| Scene | Minimum | 5th percentile | Median | Maximum | Duration |
-|---|---|---|---|---|---|
-| World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 | 543 s |
-| World map, usual test spot (build 297) | 26.2 | 27.5 | 29.0 | 30.5 | 203 s |
-| Battle replay (Replay 17) | 17.3 | 21.4 | 28.6 | 32.1 | 141 s |
-| Battle replay (Replay 17, build 228) | 18.8 | 22.4 | 27.4 | 31.0 | 138 s |
+Frames displayed per second, sampled once per second, from the log of test build 297. The performance counter
+plugin was installed during the run and costs about 2 ms per frame, so the game runs slightly faster without it.
 
-The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M
-(build 297), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps. The replay's lowest samples
-(17.3-20.4 fps) all fall in its last ten seconds. Loading screens are excluded.
+| Scene | Minimum | 5th percentile | Median | Maximum |
+|---|---|---|---|---|
+| World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 |
+| World map with four enemies (build 297) | 26.2 | 27.5 | 29.0 | 30.5 |
+| Battle replay (Replay 17, heavy effects, build 228) | 18.8 | 22.4 | 27.4 | 31.0 |
+| Battle replay (Replay 17, heavy effects, build 297) | 17.3 | 21.4 | 28.6 | 32.1 |
 
-The four lowest battle samples (6.2, 8.2, 8.6 and 12.7 fps) are one-second stalls in three of the five battles;
-all other battle samples were above 22 fps. Loading screens are excluded.
+The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M (build 297), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps.
 
-`BUILD.txt` records each test build and its measurements, and `vita/CHANGELOG.md` lists the changes. The current
-build number is defined in `PortableKit/host/platform/vita_build.hpp`.
-
-## Requirements
-
-- **Operating system:** Linux, or Windows 10/11 with WSL 2 and Ubuntu (run `wsl --install -d Ubuntu` in an
-  administrator PowerShell, then restart).
-- **Disk space:** about 25 GB for the VitaSDK, the FFmpeg sources and the build directory.
-- **Memory:** at least 8 GB. Each generated source file needs more than 1 GB to compile, so the build limits how many
-  compile at once.
-- **Build time:** the first build compiles all of the generated game code and takes several hours. Later builds only
-  recompile what changed, and ccache is used when installed.
-- **Game:** your own copy of Dissidia 012 (USA, ULUS10566).
-- **PS Vita:** with HENkaku/Ensō and VitaShell to install the VPK, the plugins listed under
-  [Vita plugins](#vita-plugins), and Adrenaline's folder layout, which the port shares.
-
-## Preparing the game files
-
-1. **Disc image.** Create an ISO of your own UMD, for example with a PSP running custom firmware.
-2. **Decrypted executable (`EBOOT.ELF`).** In PPSSPP, enable Settings > Tools > Developer tools > "Dump decrypted
-   EBOOT.BIN on game boot" and start the game from your ISO once. PPSSPP writes `PSP/SYSTEM/DUMP/ULUS10566.BIN` to
-   its memory stick folder. Rename that file to `EBOOT.ELF`. The output of pspdecrypt is the same file.
-3. **Overlays.** Extract `OVL_BATTLE_APP.ELF`, `OVL_MENU_APP.ELF`, `OVL_EXTRA_APP.ELF` and `LIBSUPPREACC.PRX` from
-   `PSP_GAME/USRDIR/data/module` in your ISO (7-Zip can open ISO files).
-4. **Console keys (`keys.txt`).** These are used to encrypt and decrypt saves the same way a PSP does, so your saves
-   remain compatible with Adrenaline and a real PSP. They are the PSP's fixed KIRK and save-data keys, which are
-   published in several open-source PSP projects, such as PPSSPP. Search on archive.org for psp keys.
- 
-
-Create a `game/` directory in the repository root and copy `EBOOT.ELF` and the four overlay files into it.
-Alternatively, set `D012_GAME_DIR` to the directory that contains them.
+Dissidia's battle replays are real-time replays of exact battle commands of a recorded battle. This gives a reproducible performance benchmark. Replay 17 is a heavy battle between a modded Terra and Lightning, each with their own assists, on the stage of Orphan's Cradle Ω. In my test, this is the heaviest stage I could find. This replay also has GPU-limited frames during heavy effects.
 
 ## Building
 
-### Windows
+### Hardware requirements
 
-Double-click `build.bat`. When it finishes, `D012Native.vpk` is in the same folder.
+- **Operating system:** Linux, or Windows 10/11 with WSL 2 and Ubuntu
+- **Disk space:** around 25 GB for the VitaSDK, the FFmpeg sources and the build directory.
+- **Memory:** at least 8 GB
 
-### Linux
+### File preparation
+
+1. **Disc image.** Create an ISO of your own copy of Dissidia 012 (USA, ULUS10566)
+2. **Decrypted executable (`EBOOT.ELF`).** In PPSSPP, enable Settings > Tools > Developer tools > "Dump decrypted EBOOT.BIN on game boot" and start the game. Rename the `PSP/SYSTEM/DUMP/ULUS10566.BIN` file to `EBOOT.ELF`
+3. **Overlays.** Extract `OVL_BATTLE_APP.ELF`, `OVL_MENU_APP.ELF`, `OVL_EXTRA_APP.ELF` and `LIBSUPPREACC.PRX` from `PSP_GAME/USRDIR/data/module` in your ISO
+4. **Console keys (`keys.txt`).** For encrypting and decrypting PSP saves. Search on archive.org for PSP keys
+
+### On PC
+Place all the required files and the `build.bat` file in the same folder. Double-click. When it finishes, `D012Native.vpk` is in the same folder.
+
+### On Linux
+Create a `game/` directory in the repository root and copy `EBOOT.ELF` and the four overlay files into it. Alternatively, set `D012_GAME_DIR` to the directory that contains them. Then run in the terminal:
 
 ```sh
 bash setup-wsl.sh     # first build: installs the build tools, the VitaSDK and FFmpeg
@@ -90,14 +98,9 @@ bash setup-wsl.sh     # first build: installs the build tools, the VitaSDK and F
 
 The VPK is written to `build/D012Native.vpk`.
 
-The first build takes several hours. The generated game code in `vita/work/` and the VPK contain the game's code and
-must not be distributed.
-
 ### LiveArea images and cheats
 
-The LiveArea images packed into the VPK are in `vita/livearea/`: `icon0.png` (128x128), `bg.png` (840x500),
-`startup.png` (280x158) and `pic0.png` (960x544), all 8-bit indexed PNGs. Replace them to use your own. If the folder is
-removed, the plain images in `port-src/port/vita/sce_sys` are used instead.
+The LiveArea images packed into the VPK are in `vita/livearea/`: `icon0.png` (128x128), `bg.png` (840x500), `startup.png` (280x158) and `pic0.png` (960x544), all 8-bit indexed PNGs. Replace them to use your own. If the folder is removed, the plain images in `port-src/port/vita/sce_sys` are used instead.
 
 The cheats go into `ux0:data/D012/cheats`.
 
@@ -107,31 +110,22 @@ Install `build/D012Native.vpk` with VitaShell, then copy the following files to 
 
 | File | Location |
 |---|---|
-| Decrypted executable | `ux0:data/D012/EBOOT.ELF` |
-| Disc image | Any ULUS10566 `.iso` in `ux0:pspemu/ISO/`, or `ux0:data/D012/disc.iso` |
+| Decrypted executable (`EBOOT.ELF`) | `ux0:data/D012/EBOOT.ELF` |
 | Console keys | `ux0:data/D012/keys.txt` |
-| Saves, DLC and mods | Adrenaline's layout: `ux0:pspemu/PSP/SAVEDATA` and `ux0:pspemu/PSP/GAME/ULUS10566` |
-| Settings | `ux0:data/D012/env.txt` |
-| Log | `ux0:data/D012/log.txt` |
 
-The application reads the game only from an ISO (not the PS Store version) and does not decrypt any executable; it
-uses the `EBOOT.ELF` you supplied. The `[keys]` line in the log reports how many keys were loaded. Without `keys.txt`,
-encrypted PSP saves cannot be read or written.
+Game ISO image, saves, DLCs, and mods all follow the PSP/Adrenaline scheme: `ux0:pspemu/PSP/SAVEDATA` and `ux0:pspemu/PSP/GAME/ULUS10566`. You're good to go if you already play Dissidia Duodecim in Adrenaline.
 
-### Vita plugins
+### Vita plugin requirement
 
-| Plugin | Status | Installation |
+| Plugin |  | Installation |
 |---|---|---|
-| `libshacccg.suprx` (shader compiler) | Required | Extract it with ShaRKF00D or the PIB Configuration Tool; it must be in `ur0:data/`. The VPK includes precompiled shaders, and any shader not among them is compiled on the Vita. |
-| `CapUnlocker.skprx` (GrapheneCt) | Recommended | Copy it to `ur0:tai/`, add `ur0:tai/CapUnlocker.skprx` under `*KERNEL` in `ur0:tai/config.txt` and restart. It lets the game use the Vita's fourth CPU core for disc reads; without it, they run on one of the three cores the game already uses. |
-| `d012_pmu.skprx` (performance counters) | Optional | See below. |
+| `libshacccg.suprx` | Required | Extract with ShaRKF00D or the PIB Configuration Tool and place in `ur0:data/`|
+| `CapUnlocker.skprx` | Required | Place in `ur0:tai/` and add `ur0:tai/CapUnlocker.skprx` under `*KERNEL` in `ur0:tai/config.txt`|
+|PSVshellPlus| Optional| [Follow instructions](https://github.com/GrapheneCt/PSVshellPlus)|
 
-### Performance counter plugin (optional)
+### Performance counter plugin
 
-The plugin is only needed for performance measurements. Copy `build/d012_pmu.skprx` to `ur0:tai/`, add the line
-`ur0:tai/d012_pmu.skprx` under `*KERNEL` in `ur0:tai/config.txt`, and restart the Vita. When the plugin is loaded,
-the log begins with `[pmu] d012_pmu.skprx found` and reports CPU counter values every 5 seconds. To uninstall it,
-remove the line and restart. The game runs normally without it.
+The plugin is only needed for performance measurements. Copy `build/d012_pmu.skprx` to `ur0:tai/`, add the line `ur0:tai/d012_pmu.skprx` under `*KERNEL` in `ur0:tai/config.txt`, and restart the Vita. When the plugin is loaded, the log begins with `[pmu] d012_pmu.skprx found` and reports CPU counter values every 5 seconds. To uninstall it, remove the line and restart. The plugin makes the game run 2 ms slower.
 
 ## License
 
