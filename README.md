@@ -42,13 +42,13 @@ This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia0
 
 ### Dev features
 
-- **tap left half of the screen**: Logging screen
+- **Tap left half of the screen**: Logging screen
 
-- **tap top right corner**: CPU profiler
+- **Tap top right corner**: CPU profiler
 
-- **tap bottom right corner**: GPU profiler
+- **Tap bottom right corner**: GPU profiler
 
-- **tap bottom left corner**: Memory snapshot
+- **Tap bottom left corner**: Memory snapshot
 
 Because of the dev features, please refrain from tapping corners as they WILL negatively affect gameplay experience.
 
