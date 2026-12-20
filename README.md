@@ -1,6 +1,6 @@
 # D012Native
 
-A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00) written by Claude.
+A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00) written by Claude. This is still a work-in-progress.
 
 The game's MIPS code is statically recompiled to C++, and then into a native ARM application. Claude wrote a new GE-to-GXM renderer layer.
 
