@@ -21,12 +21,10 @@ extern "C" int d012_fast_mask;
 extern "C" unsigned int d012_anim_counts[8];
 extern "C" unsigned int d012_split_counts[6];   // (test 279: d012_split.hpp's)
 extern "C" unsigned int d012_bypass_counts[8];   // (test 284: d012_matrix_bypass.hpp's)
-extern "C" unsigned int d012_collision_counts[6];   // (test 297: d012_native_collision.hpp's)
 extern "C" const void *d012_bypass_switch;
 extern "C" {
 unsigned int d012_split_counts[6];
 unsigned int d012_bypass_counts[8];
-unsigned int d012_collision_counts[6];
 const void *d012_bypass_switch;
 int d012_prefetch_on = 1;
 int d012_fast_on = 1;
@@ -173,15 +171,6 @@ void on_game_flip() {
                       : d012_bypass_switch == static_cast<const void *>(&d012::g_model_bypass_on) ? "is" : "IS NOT",
                       d012_bypass_switch, static_cast<const void *>(&d012::g_model_bypass_on));
         std::cerr << bypass;
-    }
-    {   // (test 297) Collision queries: how many have a callback, which the hand-written code hands back
-        unsigned int n[6];
-        for (int i = 0; i < 6; ++i) n[i] = __atomic_exchange_n(&d012_collision_counts[i], 0u, __ATOMIC_RELAXED);
-        std::snprintf(line, sizeof line,
-                      "[collision] a frame (calls, of them with a callback): ray 0x0889BEB0 %.1f, %.1f; sphere "
-                      "0x0889C708 %.1f, %.1f; moving sphere 0x0889CF04 %.1f, %.1f\n",
-                      n[0] / f, n[1] / f, n[2] / f, n[3] / f, n[4] / f, n[5] / f);
-        std::cerr << line;
     }
     for (unsigned int k = 0; k < kSlots; ++k) {
         if (g_slot_address[k] == 0u) continue;

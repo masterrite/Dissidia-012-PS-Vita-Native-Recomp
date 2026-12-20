@@ -1,6 +1,6 @@
 # D012Native
 
-A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00) written by Claude. This is still a work-in-progress.
+A native PS Vita port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA ULUS10566 v1.00) written by Claude.
 
 The game's MIPS code is statically recompiled to C++, and then into a native ARM application. Claude wrote a new GE-to-GXM renderer layer.
 
@@ -56,17 +56,17 @@ Because of the dev features, please refrain from tapping corners as they WILL ne
 
 **The following section is analyzed and mostly written by Claude**
 
-Frames displayed per second, sampled once per second, from the log of test build 297. The performance counter
+Frames displayed per second, sampled once per second, from the log of test build 296. The performance counter
 plugin was installed during the run and costs about 2 ms per frame, so the game runs slightly faster without it.
 
 | Scene | Minimum | 5th percentile | Median | Maximum |
 |---|---|---|---|---|
 | World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 |
-| World map with four enemies (build 297) | 26.2 | 27.5 | 29.0 | 30.5 |
+| World map with four enemies (build 296) | 25.2 | 26.6 | 28.1 | 30.8 |
 | Battle replay (Replay 17, heavy effects, build 228) | 18.8 | 22.4 | 27.4 | 31.0 |
-| Battle replay (Replay 17, heavy effects, build 297) | 17.3 | 21.4 | 28.6 | 32.1 |
+| Battle replay (Replay 17, heavy effects, build 296) | 17.4 | 23.0 | 29.2 | 31.7 |
 
-The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M (build 297), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps.
+The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.3 M (build 296), and the world map's median rose from 24.0 fps (build 228) to 29.0 fps.
 
 Dissidia's battle replays are real-time replays of exact battle commands of a recorded battle. This gives a reproducible performance benchmark. Replay 17 is a heavy battle between a modded Terra and Lightning, each with their own assists, on the stage of Orphan's Cradle Ω. In my test, this is the heaviest stage I could find. This replay also has GPU-limited frames during heavy effects.
 

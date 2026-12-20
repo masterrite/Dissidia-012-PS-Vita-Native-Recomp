@@ -863,15 +863,6 @@ std::atomic<bool> g_anim_split_on{false};   // (test 280; off from 282: the fram
 std::atomic<bool> g_model_bypass_on{true};   // (test 283) "Bypass: model matrices" (natives/d012_matrix_bypass.hpp)
 std::atomic<bool> g_swing_on{true};   // (test 286) "Hand-written: swing bones" (natives/d012_native_swing.hpp)
 } // namespace d012
-// (test 297) The switches hand-written code in an overlay module reads through the runtime
-// (CorpusRuntime::switch_on): an overlay is a module of its own that imports nothing. 0: "Hand-written
-// functions".
-extern "C" bool d012_switch_on(unsigned int id) {
-    switch (id) {
-    case 0u: return d012::g_natives_on.load(std::memory_order_relaxed);
-    default: return false;
-    }
-}
 namespace {
 struct NativesSwitch {
     NativesSwitch() {

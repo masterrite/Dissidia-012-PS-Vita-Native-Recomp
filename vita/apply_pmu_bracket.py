@@ -68,7 +68,7 @@ def main(generated: str, overlay: bool = False) -> int:
                 end = text.index("\n}\n", begin) + 3
                 cases = []
                 for address in sorted(set(addresses)):
-                    case = re.search(r"case (\d+)u: goto L_%08X;" % address, text)  # (the body may be wrapped already)
+                    case = re.search(r"case (\d+)u: goto L_%08X;" % address, text[begin:end])
                     if case is None:
                         print(f"apply_pmu_bracket: 0x{address:08X}: no entry id in {function}")
                         continue

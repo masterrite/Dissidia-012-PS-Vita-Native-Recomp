@@ -1,13 +1,4 @@
-Dissidia 012 native PS Vita build (graphics test 297) - everything needed to build D012Native.vpk.
-Test 297, made on test 296. 0x08A64400 (60% of 0x08B37604, test 296) gets its entry state captured for
-its rewrite; collision calls with a callback counted. Corpus ABI 10. Compiled with the VitaSDK at -O3.
-A REGENERATION.
-
-THE TEST: delete any old state_*.bin from ux0:data/D012/. Walk the world map at the usual spot for about
-a minute, then play Replay 17 once. You'll feel a few short freezes: those are the captures. Send log.txt
-and every state_08A64400_*.bin (up to six).
-
-(Test 296:)
+Dissidia 012 native PS Vita build (graphics test 296) - everything needed to build D012Native.vpk.
 Test 296, made on test 295. Swing bones finished: the check, its setting and the measuring code for it taken
 out. 0x08B37604 (the battle overlay's: the world map runs with it) split by its largest callees, each with a
 [pmu-fn] slot. Compiled with the VitaSDK at -O3. A REGENERATION.

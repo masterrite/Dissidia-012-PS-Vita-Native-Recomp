@@ -39,7 +39,6 @@ inputs() {
          "$here/vita/perf" "$here/vita/natives" "$here/vita/apply_hot_natives.py" "$here/vita/regenerate.sh" \
          "$here/vita/apply_hot_layout.py" "$here/vita/hot_functions.txt" \
          "$here/vita/apply_pmu_bracket.py" "$here/vita/pmu_functions.txt" \
-         "$here/vita/apply_capture.py" "$here/vita/capture_functions.txt" \
          "$here/port-src/tools/port/overlay_meta.py" "$here/port-src/port/config/dispatch-calls.txt" \
          -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.py' -o -name '*.sh' -o -name '*.txt' \) \
          ! -name 'count_blocks.py' | LC_ALL=C sort
@@ -115,8 +114,6 @@ for o in "${overlay_files[@]}"; do
             --recompiler "$tools/psp_recomp" "$D012_GAME_DIR/$o"
     )
     python3 "$here/PortableKit/tools/inline_leaves.py" "$fresh/overlays/$prefix" > /dev/null
-    # (Test 297) States of listed overlay functions captured for the rewrites' harness.
-    python3 "$here/vita/apply_capture.py" "$fresh/overlays/$prefix"
     # (Test 289) [pmu-fn] slots on overlay functions too (the world map's objects' methods are there).
     python3 "$here/vita/apply_pmu_bracket.py" "$fresh/overlays/$prefix" --overlay
 done

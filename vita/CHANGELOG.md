@@ -4,28 +4,6 @@ What each graphics test changed. The build logs only its number
 (`build: graphics test N`, from `PortableKit/host/platform/vita_build.hpp`); this file
 holds the rest. Newest first.
 
-## Test 297 (0x08A64400 captured for its rewrite; collision callbacks counted)
-
-Made on test 296.
-
-- **Test 296's result** (log 2f25631f), share of the frame with callees, map / battle: 0x08B37604 17.3% /
-  9.6%; of that 0x08A64400 10.6% / 5.2% (18.5% stalled on data, 111k instructions a call) and 0x08B3526C
-  2.5% / 1.4%; the other six callees under 1%. 0x08A64400 is the next rewrite (PLAN_CORES.md, item 1). The
-  six small slots are taken out; 0x08B37604 and 0x08A64400 keep theirs.
-- **Overlay state capture.** An overlay imports nothing, so CorpusHostApi gains capture_state and switch_on
-  (corpus ABI 10; every overlay is regenerated). vita/apply_capture.py wraps each function listed in
-  vita/capture_functions.txt (now 0x08A64400, battle overlay) so its entry passes the context to the host;
-  stall_watchdog.cpp writes calls 1000 and 3000 of each scene (the count restarts after two seconds without
-  a call), at most six files, as ux0:data/D012/state_08A64400_N.bin. Each one is a short freeze.
-- **switch_on(id)**: the module's way to read a setting; id 0 is "Hand-written" (d012_camera.cpp). Used by
-  the rewrite that follows.
-- **difftest** builds the main corpus and the battle overlay's as one library, so the captured states can
-  be replayed here.
-- **[collision] line**: calls a frame of the three hand-written collision queries (0x0889BEB0, 0x0889C708,
-  0x0889CF04) and how many pass a callback, for plan.md's collision item. Removed once read.
-- apply_capture.py and apply_pmu_bracket.py find the entry-id case anywhere in the unit (a function already
-  wrapped by the other script was missed).
-
 ## Test 296 (swing bones finished and its check taken out; 0x08B37604 split by its callees)
 
 Made on test 295.

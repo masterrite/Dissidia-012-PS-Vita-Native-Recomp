@@ -25,23 +25,11 @@
 #include <bit>
 #include <cstdint>
 
-// (test 297) How many queries each of the three take, and how many go to the generated code because they have
-// a callback (plan.md: "check how much of that is queries with a callback"): [collision] in the log
-// (PortableKit/host/bench/pmu.cpp). Pairs per function: calls, handed back for a callback. Measuring only:
-// taken out once answered.
-extern "C" [[gnu::weak]] unsigned int d012_collision_counts[6];
-
 namespace d012 {
 
 extern std::atomic<bool> g_natives_on;
 
 namespace collision {
-
-inline void tally(unsigned which, bool callback) {
-    if (d012_collision_counts == nullptr) return;
-    __atomic_fetch_add(&d012_collision_counts[which * 2u], 1u, __ATOMIC_RELAXED);
-    if (callback) __atomic_fetch_add(&d012_collision_counts[which * 2u + 1u], 1u, __ATOMIC_RELAXED);
-}
 
 using psprecomp::AllegrexContext;
 using psprecomp::AotFastView;
@@ -282,7 +270,6 @@ struct Memory {
 // stack: +0 a mask, +4 the value a face's first word must have under it; f12 the longest distance).
 // Returns v0: 1 for a hit (the nearest one in the record when there is one), else 0.
 [[gnu::noinline]] inline bool native_0889BEB0(AllegrexContext &ctx, AotFastView &memory) {
-    tally(0u, ctx.gpr[10] != 0u);
     if (!g_natives_on.load(std::memory_order_relaxed)) return false;
     if (ctx.gpr[10] != 0u) return false;   // a callback: the generated code
     if (!ctx.vfpu_prefixes_default()) return false;
@@ -494,7 +481,6 @@ struct Memory {
 // distance at +4, the nearest point at +12), each nearer face shrinking the sphere. Returns v0: 1 for a
 // touch, else 0. (Called through 0x088978C4 and 0x08897924.)
 [[gnu::noinline]] inline bool native_0889C708(AllegrexContext &ctx, AotFastView &memory) {
-    tally(1u, ctx.gpr[10] != 0u);
     if (!g_natives_on.load(std::memory_order_relaxed)) return false;
     if (ctx.gpr[10] != 0u) return false;   // a callback: the generated code
     if (!ctx.vfpu_prefixes_default()) return false;
@@ -535,7 +521,6 @@ struct Memory {
 // contact, a ray (0x0889BEB0, back faces too) from the old center to the new one: a hit puts the sphere back
 // where it started. The last record the queries wrote goes to the caller's. Returns v0: 1 after any contact.
 [[gnu::noinline]] inline bool native_0889CF04(AllegrexContext &ctx, AotFastView &memory) {
-    tally(2u, ctx.gpr[11] != 0u);
     if (!g_natives_on.load(std::memory_order_relaxed)) return false;
     if (ctx.gpr[11] != 0u) return false;   // t3, a callback for the sphere test: the generated code
     if (!ctx.vfpu_prefixes_default()) return false;

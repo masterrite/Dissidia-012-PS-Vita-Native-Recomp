@@ -1,5 +1,0 @@
-# Overlay functions whose entry state is captured for the rewrites' harness (vita/apply_capture.py; test 297).
-# "ADDRESS OVERLAY": placed only in the overlay whose directory name holds that word. The host writes the
-# calls numbered 1000 and 3000 of each scene, up to six files (stall_watchdog.cpp, d012_capture_context).
-# 0x08A64400: 60% of the battle overlay's 0x08B37604 (test 296), the next rewrite (PLAN_CORES.md, item 1).
-0x08A64400 battle

@@ -443,9 +443,7 @@ const CorpusHostApi g_api{
     psprecomp::kCorpusAbiVersion, api_chained_call, api_chained_unit, api_starvation, api_unsupported, api_overflow,
     api_stopped, api_import, api_capture, api_matches, api_extra, api_lwl, api_lwr, api_swl, api_swr,
     api_register_function, api_register_unit, api_unlabelled,
-    [](std::uint32_t, std::uint32_t) {}, [](std::uint32_t) {},
-    [](CorpusRuntime &, const AllegrexContext &, std::uint32_t) {},
-    [](std::uint32_t) { return true; }};
+    [](std::uint32_t, std::uint32_t) {}, [](std::uint32_t) {}};
 
 // ---- loading ----------------------------------------------------------------
 bool load(Side &s, const std::string &path) {

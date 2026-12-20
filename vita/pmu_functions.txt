@@ -5,11 +5,13 @@
 # call; the guest time on busy scenes went from 38.7 ms (test 214) to 40.2-41.5 ms (215 on) when these
 # brackets came in, about 490 pairs a frame on the map). So only functions called a few times a frame:
 # 0x08867FEC (321 calls a frame), 0x0889BEB0 (71), 0x089B2DE8 (43) and the non-function 0x08841604 out.
+0x089B1994
 # (Test 287) 0x0883C2E8 split by subtree (the standing rule in vita/natives/PLAN_CORES.md): its largest
 # callees, direct and through the object's method table at +1348 (tables 0x089C6A20, 0x089C7030, 0x089C7248,
 # 0x089C76A8, 0x089C7C78, 0x089C8AD8; 0x0880EA20 above is reached through 0x088281E0).
 # (Test 288) Five that never ran on the map (0x08827AC0, 0x08851078, 0x08815330, 0x0880496C, 0x08828248)
 # swapped for direct callees not yet measured.
+0x0886AB1C
 # (Test 289) Test 288 measured 0x0886E5D0, 0x08831DBC, 0x0882F664, 0x08833404, 0x088A98B4, 0x0882F784,
 # 0x08831360 and 0x0883D074 at 0.7% of the frame or less each: their slots go to the world map's objects'
 # methods in the menu overlay (six of the map's ten objects; table offsets +24, +48, +56, +64, +232; the +352
@@ -28,6 +30,10 @@
 # 5,952), 0x08831360 (main program, 101, 3,742), 0x08B39024 (48, 2,507), 0x08B36D2C (64, 2,180), 0x08B39630
 # (25, 1,184), 0x08A6307C (25, 1,048).
 0x08A64400 battle
-# (Test 297) Test 296's split: 0x08A64400 holds 60% of 0x08B37604 (10.6% of the map's frame, 5.2% of the
-# battle's); the others under 2.5% (0x08B3526C) or 1%. Kept: 0x08B37604 and 0x08A64400, the baseline for the
-# rewrite. 0x089B1994 and 0x0886AB1C out (rewritten earlier, tests 222-279; measured).
+0x08B3526C battle
+0x08ACC874 battle
+0x08831360
+0x08B39024 battle
+0x08B36D2C battle
+0x08B39630 battle
+0x08A6307C battle

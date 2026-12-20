@@ -26,9 +26,6 @@
 // The PS Vita build's counters (PortableKit/host/bench/pmu.cpp), absent elsewhere.
 extern "C" [[gnu::weak]] void d012_pmu_begin(unsigned int slot, unsigned int address);
 extern "C" [[gnu::weak]] void d012_pmu_end(unsigned int slot);
-// (test 297) The port's state capture and switches, for overlay modules (stall_watchdog.cpp, d012_camera.cpp).
-extern "C" [[gnu::weak]] void d012_capture_context(const psprecomp::AllegrexContext *ctx, unsigned int address);
-extern "C" [[gnu::weak]] bool d012_switch_on(unsigned int id);
 
 namespace psprecomp {
 
@@ -1776,10 +1773,6 @@ struct RuntimeCorpusHost {
             [](std::uint32_t slot) {
                 if (d012_pmu_end != nullptr) d012_pmu_end(slot);
             },
-            [](CorpusRuntime &, const AllegrexContext &ctx, std::uint32_t address) {
-                if (d012_capture_context != nullptr) d012_capture_context(&ctx, address);
-            },
-            [](std::uint32_t id) { return d012_switch_on != nullptr && d012_switch_on(id); },
         };
         return api;
     }

@@ -11,7 +11,6 @@
 #include "psprecomp/runtime.hpp"
 
 #include <array>
-#include <bit>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -964,39 +963,4 @@ void request_snapshot() {
 extern "C" void d012_capture_state(const std::uint32_t *registers, unsigned count, unsigned address) {
     using namespace portablekit::stall_watchdog;
     if (const psprecomp::Runtime *runtime = state().runtime.load()) capture_state(runtime, registers, count, address);
-}
-
-// (test 297) The same capture for overlay modules, which import nothing: the runtime passes the context on
-// (CorpusHostApi::capture_state; vita/apply_capture.py places the call at a listed function's entry). Which
-// calls are written is decided here: each address's calls are counted per scene (the count starts again after
-// two seconds without a call: a loading screen or a menu between the world map and a battle), and calls 1000
-// and 3000 of each scene are captured (roughly 7 and 20 s into the map, 17 and 50 s into a battle), at most
-// six files a run: the world map and a battle in one test.
-extern "C" void d012_capture_context(const psprecomp::AllegrexContext *ctx, unsigned address) {
-    struct Count {
-        unsigned calls = 0;
-        std::chrono::steady_clock::time_point last{};
-    };
-    static std::map<unsigned, Count> counts;
-    static unsigned written = 0;
-    const auto now = std::chrono::steady_clock::now();
-    Count &c = counts[address];
-    if (c.calls != 0u && now - c.last > std::chrono::seconds(2)) c.calls = 0;
-    c.last = now;
-    const unsigned n = ++c.calls;
-    if ((n != 1000u && n != 3000u) || written >= 6u) return;
-    ++written;
-    // The registers in d012_capture.hpp's order: gpr[32], hi, lo, pc, fpr[32], fcr31, vfpu[128], vfpu_ctrl[16].
-    std::uint32_t w[32u + 3u + 32u + 1u + 128u + 16u];
-    unsigned k = 0;
-    for (const std::uint32_t r : ctx->gpr) w[k++] = r;
-    w[k++] = ctx->hi;
-    w[k++] = ctx->lo;
-    w[k++] = address;
-    for (const float f : ctx->fpr) w[k++] = std::bit_cast<std::uint32_t>(f);
-    w[k++] = ctx->fcr31;
-    for (const float f : ctx->vfpu) w[k++] = std::bit_cast<std::uint32_t>(f);
-    for (const std::uint32_t r : ctx->vfpu_ctrl) w[k++] = r;
-    std::cout << "[capture] 0x" << std::hex << address << std::dec << ", call " << n << " of this scene\n";
-    d012_capture_state(w, k, address);
 }
