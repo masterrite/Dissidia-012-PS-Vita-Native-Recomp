@@ -86,7 +86,7 @@ Dissidia's battle replays are real-time replays of exact battle commands of a re
 4. **Console keys (`keys.txt`).** For encrypting and decrypting PSP saves. Search on archive.org for PSP keys
 
 ### On PC
-Place all the required files and the `build.bat` file in the same folder. Double-click. When it finishes, `D012Native.vpk` is in the same folder.
+Place all the required files and the `build.bat` file in the same folder. Download the repo as a ZIP file and place in the same folder. Double-click `build.bat`. When it finishes, `D012Native.vpk` is in the same folder.
 
 ### On Linux
 Create a `game/` directory in the repository root and copy `EBOOT.ELF` and the four overlay files into it. Alternatively, set `D012_GAME_DIR` to the directory that contains them. Then run in the terminal:
