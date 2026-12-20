@@ -61,8 +61,8 @@ plugin was installed during the run and costs about 2 ms per frame, so the game 
 
 | Scene | Minimum | 5th percentile | Median | Maximum |
 |---|---|---|---|---|
-| World map with four enemies (build 228) | 21.3 | 22.9 | 24.0 | 26.7 |
-| World map with four enemies (build 296) | 25.2 | 26.6 | 28.1 | 30.8 |
+| World map (Mirage Tower, build 228) | 21.3 | 22.9 | 24.0 | 26.7 |
+| World map (Mirage Tower, build 296) | 25.2 | 26.6 | 28.1 | 30.8 |
 | Battle replay (Replay 17, heavy effects, build 228) | 18.8 | 22.4 | 27.4 | 31.0 |
 | Battle replay (Replay 17, heavy effects, build 296) | 17.4 | 23.0 | 29.2 | 31.7 |
 
