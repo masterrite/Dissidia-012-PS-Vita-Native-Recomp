@@ -16,6 +16,7 @@
 // callee, or the chain's depth limit -- the generated code takes over from there.
 #pragma once
 
+#include "d012_split.hpp"
 #include "psprecomp/corpus_abi.hpp"
 
 #include <bit>
@@ -44,7 +45,7 @@ namespace d012::anim {
 // 0 channels, 1 single key taken, 2-5 declined (2 not one half-float key of type 0, 3 weight below 1,
 // 4 target kind 73/74, 5 VFPU prefixes pending), 6 slerps, 7 slerps taken.
 [[gnu::always_inline]] inline void count(int which) {
-    if (d012_anim_counts != nullptr) ++d012_anim_counts[which];
+    if (d012_anim_counts != nullptr) __atomic_fetch_add(&d012_anim_counts[which], 1u, __ATOMIC_RELAXED);   // (two threads: test 279)
 }
 
 using psprecomp::AllegrexContext;
@@ -312,15 +313,448 @@ constexpr std::size_t vfpu_scalar(std::uint32_t r) { return psprecomp::AllegrexC
     out[3] = h(psprecomp::aot_at_load16(p, 8));
 }
 
+// Part 2d (test 277): the channels part 2c leaves, written the same way: float keys (their search on float
+// times, in caller-saved registers: the s registers keep what they had), the cubic keys of type 2 (per
+// component a value and two tangents: a Bezier through key, key + out, next + in, next with the weights through
+// quad 1 and vtfm4 of M_36), type 3's keys (five words a component; the value stays C000), the Euler angles of
+// kinds 73/74 (to a quaternion, then as kind 75) and the weighted quaternion of kind 75 (the slerp from the
+// bone's quaternion by the weight). The rarer channels work on the whole local file of lanes 0-31, read from the
+// context first and written back whole. Only a VFPU prefix pending at the start declines (the statements run).
+[[gnu::noinline]] inline bool evaluate_rare(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
+                                              float weight, AllegrexContext &ctx) {
+    const std::uint32_t format = g.u16(end, -8);
+    const std::uint32_t type = format & 0xFu;
+    const std::uint32_t kind = g.u8(end, -3);
+    const bool weighted = weight < l.one;   // (c.lt.s f22, f25: false for NaN)
+    if (!ctx.vfpu_prefixes_default()) return false;
+    const bool half = (format & 0x80u) != 0u;   // half-float keys (else floats)
+    // The rarer channels work on the whole local file, read from the context first and written back whole.
+    const bool rare = !half || type == 2u || type == 3u || kind == 73u || kind == 74u || (weighted && kind == 75u);
+
+    // The keys around the time (L_089B1BD0 .. L_089B1C9C).
+    std::uint32_t key, second;
+    float fraction = 0.0f;
+    const std::uint32_t count = g.u16(end, -6);
+    if (count < 2u) {   // L_089B2374 (floats: L_089B2364): the first key, fraction 0
+        key = second = g.u32(end, -12);
+        if (half) l.s0 = key;
+    } else if (!half) {   // floats (L_089B1E14): the same search on float times, in the caller-saved registers
+        const std::uint32_t keys = g.u32(end, -12);
+        // A key: its time, then per component a value (a value, an in and an out tangent for type 2; five
+        // words for type 3).
+        const std::uint32_t n = g.u8(end, -4) * (type == 2u ? 3u : type == 3u ? 5u : 1u);
+        const std::uint32_t stride = (n << 2u) + 4u;
+        {
+            const std::int64_t product = static_cast<std::int64_t>(static_cast<std::int32_t>(stride)) *
+                                         static_cast<std::int64_t>(static_cast<std::int32_t>(count - 1u));
+            const std::uint64_t result = ((static_cast<std::uint64_t>(ctx.hi) << 32u) | keys) + static_cast<std::uint64_t>(product);
+            ctx.lo = static_cast<std::uint32_t>(result);
+            ctx.hi = static_cast<std::uint32_t>(result >> 32u);
+        }
+        const std::uint32_t last = ctx.lo;
+        const float t = l.time;
+        std::uint32_t k0 = keys + g.u16(l.cursor, 0);
+        if (k0 < last) k0 += stride;
+        std::uint32_t step = stride;
+        float upper = g.f32(k0, 0), lower = upper;
+        if (upper <= t) {   // forwards (L_089B1F8C)
+            if (!(k0 < last)) {
+                step = 0u;
+            } else {
+                for (;;) {
+                    const float next = g.f32(k0 + step, 0);
+                    upper = next;
+                    if (t < next) break;
+                    lower = next;
+                    k0 += step;
+                    if (!(k0 < last)) { step = 0u; break; }
+                }
+            }
+        } else if (keys < k0) {   // backwards (L_089B1E64)
+            for (;;) {
+                k0 -= step;
+                lower = g.f32(k0, 0);
+                if (lower <= t) break;
+                upper = lower;
+                if (!(keys < k0)) { step = 0u; break; }
+            }
+        } else {
+            step = 0u;
+        }
+        g.w16(l.cursor, 0, k0 - keys);   // L_089B1E88
+        second = k0;
+        if (!(t == lower)) {
+            second = step + k0;
+            if (second != k0) fraction = (t - lower) / (upper - lower);
+        }
+        key = k0;
+    } else {
+        const std::uint32_t keys = g.u32(end, -12);
+        const std::uint32_t n = g.u8(end, -4) * (type == 2u ? 3u : type == 3u ? 5u : 1u);
+        const std::uint32_t stride = static_cast<std::uint32_t>(static_cast<std::int32_t>((n << 2u) + 4u) >> 1);
+        {   // mtlo s7; madd s4, count - 1; mflo s6
+            const std::int64_t product = static_cast<std::int64_t>(static_cast<std::int32_t>(stride)) *
+                                         static_cast<std::int64_t>(static_cast<std::int32_t>(count - 1u));
+            const std::uint64_t result = ((static_cast<std::uint64_t>(ctx.hi) << 32u) | keys) + static_cast<std::uint64_t>(product);
+            ctx.lo = static_cast<std::uint32_t>(result);
+            ctx.hi = static_cast<std::uint32_t>(result >> 32u);
+        }
+        const std::uint32_t last = ctx.lo;
+        const float t = l.time;
+        std::uint32_t s0 = keys + g.u16(l.cursor, 0);
+        if (s0 < last) s0 += stride;
+        std::uint32_t s2 = l.s2, s4 = stride;
+        float f21 = half_to_float(g.u16(s0, 0)), f20 = f21;
+        if (f21 <= t) {   // forwards (L_089B2028)
+            s2 = s0;
+            if (!(s0 < last)) {
+                s4 = 0u;
+            } else {
+                for (;;) {
+                    s2 += s4;
+                    f21 = half_to_float(g.u16(s2, 0));
+                    if (t < f21) break;
+                    f20 = f21;
+                    s0 = s2;
+                    if (!(s2 < last)) { s4 = 0u; break; }
+                }
+            }
+        } else if (keys < s0) {   // backwards (L_089B1FF4)
+            for (;;) {
+                s0 -= s4;
+                f20 = half_to_float(g.u16(s0, 0));
+                if (f20 <= t) break;
+                f21 = f20;
+                if (!(keys < s0)) { s4 = 0u; break; }
+            }
+        } else {
+            s4 = 0u;
+        }
+        g.w16(l.cursor, 0, s0 - keys);   // L_089B1C70
+        second = s0;
+        if (!(t == f20)) {
+            second = s4 + s0;
+            if (second != s0) fraction = (t - f20) / (f21 - f20);
+        }
+        key = s0;
+        l.s0 = s0, l.s2 = s2, l.s4 = s4, l.s6 = last, l.s7 = keys;
+    }
+
+    // The values (L_089B1C9C, L_089B2114): a local file of the VFPU lanes 0-31.
+    static constexpr VfpuLanes q0 = vfpu_lanes(0, 4), q4 = vfpu_lanes(4, 4), q5 = vfpu_lanes(5, 4), q6 = vfpu_lanes(6, 4),
+                        q7 = vfpu_lanes(7, 4), q2 = vfpu_lanes(2, 4), q3 = vfpu_lanes(3, 4), p1 = vfpu_lanes(1, 2);
+    static constexpr VfpuLanes p36 = vfpu_lanes(36, 2), p37 = vfpu_lanes(37, 2), p38 = vfpu_lanes(38, 2), p39 = vfpu_lanes(39, 2);
+    static constexpr VfpuLanes q1 = vfpu_lanes(1, 4), p65 = vfpu_lanes(65, 2), p96 = vfpu_lanes(96, 2), p97 = vfpu_lanes(97, 2),
+                        p98 = vfpu_lanes(98, 2), p103 = vfpu_lanes(103, 2), t0 = vfpu_lanes(0, 3), t2 = vfpu_lanes(2, 3),
+                        t3 = vfpu_lanes(3, 3), t4 = vfpu_lanes(4, 3), t5 = vfpu_lanes(5, 3), t6 = vfpu_lanes(6, 3),
+                        t7 = vfpu_lanes(7, 3);
+    static constexpr std::size_t s0 = vfpu_scalar(0), s1 = vfpu_scalar(1), s2 = vfpu_scalar(2), s3 = vfpu_scalar(3),
+                          s32 = vfpu_scalar(32), s33 = vfpu_scalar(33), s34 = vfpu_scalar(34), s35 = vfpu_scalar(35),
+                          s64 = vfpu_scalar(64), s66 = vfpu_scalar(66), s67 = vfpu_scalar(67), s96 = vfpu_scalar(96);
+    static_assert(q1.at[3] < 32 && p65.at[1] < 32 && p96.at[1] < 32 && p97.at[1] < 32 && p98.at[1] < 32 &&
+                  p103.at[1] < 32 && t7.at[2] < 32 && s67 < 32 &&
+                  psprecomp::AllegrexContext::vfpu_matrix_index(36u, 4u, 3u, 3u) < 32);
+    static_assert(q0.at[3] < 32 && q4.at[3] < 32 && q5.at[3] < 32 && q6.at[3] < 32 && q7.at[3] < 32 && q2.at[3] < 32 &&
+                  q3.at[3] < 32 && s66 < 32 && s96 < 32 && p36.at[1] < 32 && p39.at[1] < 32);
+    float v[32];
+    if (rare) {   // (the rarer channels: the whole local file from the context)
+        for (std::size_t i = 0; i < 32u; ++i) v[i] = ctx.vfpu[i];
+    }
+    enum : unsigned { kQ0 = 1u, kQ4 = 2u, kQ5 = 4u, kQ6 = 8u, kQ7 = 16u, kS1 = 32u, kSlerpA = 64u, kSlerpB = 128u };
+    unsigned written = 0u;   // what goes back to the context
+    std::uint32_t cc = ctx.vfpu_ctrl[3];
+    bool prefixes_eaten = false;
+    // A key's four values: half floats at +2..+9 (vh2f), or floats at +4..+19.
+    const auto key_values = [&](std::uint32_t at, float *out) {
+        if (half) {
+            half_values(g, at, out);
+        } else {
+            for (int i = 0; i < 4; ++i) out[i] = g.f32(at, 4 + 4 * i);
+        }
+    };
+    const auto vocp = [](float x) {   // 1 - x (the forced -S + ONE)
+        const float source = -x;
+        return std::isnan(source) ? std::fabs(source) : 1.0f + source;
+    };
+    // The slerp from quad 4 to quad 5 by t (L_089B212C for keys, L_089B2424 for the weighted quaternion), into
+    // quad 0; quads 6 and 7, S002/S003, S021, S022, S023 and the condition codes as it leaves them.
+    const auto slerp = [&](float fraction) {
+            v[s35] = std::bit_cast<float>(0x3F3504F3u);   // vcst
+            v[s3] = std::bit_cast<float>(0x3F7F8000u);    // vfim 15356
+            v[s2] = psprecomp::vfpu_saturate_m1_1(v[q4.at[0]] * v[q5.at[0]] + v[q4.at[1]] * v[q5.at[1]] +
+                                                  v[q4.at[2]] * v[q5.at[2]] + v[q4.at[3]] * v[q5.at[3]]);
+            for (int i = 0; i < 4; ++i) {
+                const float x = v[q5.at[i]], y = v[q4.at[i]];
+                v[q6.at[i]] = x - y;
+                v[q7.at[i]] = x + y;
+            }
+            {   // vcmp lt, quad 2 (S prefix 0x400) against quad 3 (T prefix 0x28010)
+                float s[4], t[4];
+                for (int i = 0; i < 4; ++i) s[i] = v[q2.at[i]], t[i] = v[q3.at[i]];
+                ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x00000400u>(s);
+                ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x00028010u>(t);
+                const bool r0 = s[0] < t[0], r1 = s[1] < t[1], r2 = s[2] < t[2], r3 = s[3] < t[3];
+                const std::uint32_t update = static_cast<std::uint32_t>(r0) | static_cast<std::uint32_t>(r1) << 1u |
+                                             static_cast<std::uint32_t>(r2) << 2u | static_cast<std::uint32_t>(r3) << 3u |
+                                             static_cast<std::uint32_t>(r0 || r1 || r2 || r3) << 4u |
+                                             static_cast<std::uint32_t>(r0 && r1 && r2 && r3) << 5u;
+                cc = (cc & ~0x3Fu) | update;
+            }
+            v[s33] = fraction;               // mtv t2, 33
+            v[s66] = v[s2] * v[s2];          // vmul
+            if (((cc >> 3u) & 1u) != 0u) {   // vcmov 5, 5 (S prefix: negate all), cc 3
+                float s[4];
+                for (int i = 0; i < 4; ++i) s[i] = v[q5.at[i]];
+                ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x000F00E4u>(s);
+                for (int i = 0; i < 4; ++i) v[q5.at[i]] = s[i];
+            }
+            {
+                const float scale = v[s33];
+                for (int i = 0; i < 4; ++i) v[q6.at[i]] *= scale;
+                for (int i = 0; i < 4; ++i) v[q7.at[i]] *= scale;
+            }
+            const auto vocp = [](float x) {   // 1 - x (the forced -S + ONE)
+                const float source = -x;
+                return std::isnan(source) ? std::fabs(source) : 1.0f + source;
+            };
+            v[s66] = vocp(v[s66]);
+            prefixes_eaten = true;
+            written |= kQ0 | kQ4 | kQ5 | kQ6 | kQ7 | kSlerpA;
+            for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q6.at[i]];
+            if (((cc >> 0u) & 1u) != 0u) {
+                for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] - v[q7.at[i]];
+                if (((cc >> 1u) & 1u) == 0u) {   // L_089B21B8: the slerp itself
+                    v[s34] = std::asin(v[s2]) * 0.63661977236758134308f;
+                    v[s66] = std::fabs(std::sqrt(v[s66]));
+                    v[s1] = vocp(v[s33]);
+                    {
+                        float s[4]{v[s34]};
+                        ctx.apply_vfpu_source_prefix_ct<1u, 0u, 0x00000100u>(s);
+                        v[s34] = vocp(s[0]);
+                    }
+                    if (((cc >> 2u) & 1u) == 0u) v[s34] = std::asin(v[s66]) * 0.63661977236758134308f;
+                    {
+                        const float scale = v[s34];
+                        v[p1.at[0]] *= scale;
+                        v[p1.at[1]] *= scale;
+                    }
+                    v[s34] = std::sin(v[s34] * 1.57079632679489661923f);
+                    v[s1] = std::sin(v[s1] * 1.57079632679489661923f);
+                    v[s33] = std::sin(v[s33] * 1.57079632679489661923f);
+                    v[s34] = 1.0f / v[s34];
+                    {
+                        const float t0 = v[p1.at[0]], t1 = v[p1.at[1]];
+                        const float r0 = v[p36.at[0]] * t0 + v[p36.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                        const float r1 = v[p37.at[0]] * t0 + v[p37.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                        const float r2 = v[p38.at[0]] * t0 + v[p38.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                        const float r3 = v[p39.at[0]] * t0 + v[p39.at[1]] * t1 + 0.0f * 0.0f + 0.0f * 0.0f;
+                        v[s0] = r0, v[s32] = r1, v[s64] = r2, v[s96] = r3;
+                    }
+                    {
+                        const float scale = v[s34];
+                        for (int i = 0; i < 4; ++i) v[q0.at[i]] *= scale;
+                    }
+                    written |= kSlerpB;
+                }
+            }
+    };
+    if (type == 0u) {   // L_089B1CB0 (floats: L_089B1EC8): the key's own values
+        float a[4];
+        key_values(key, a);
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = a[i];
+        written = kQ0;
+    } else if (type == 1u) {   // L_089B23D0 (floats: L_089B2394): q4 + (q5 - q4) * fraction
+        float a[4], b[4];
+        key_values(key, a);
+        key_values(second, b);
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = a[i], v[q5.at[i]] = b[i] - a[i];
+        v[s1] = fraction;
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] *= v[s1];
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q5.at[i]];
+        written = kQ0 | kQ4 | kQ5 | kS1;
+    } else if (type == 2u) {   // L_089B256C (floats: L_089B24EC): a cubic Bezier through the tangents
+        // Per component: the value, the in tangent and the out tangent. Control points: key, key + out,
+        // next + in, next; the weights (1-t)^3, t^3, 3t(1-t)^2, 3t^2(1-t) through quad 1 and vtfm4 of M_36.
+        for (int c = 0; c < 4; ++c) {
+            if (half) {
+                const auto h = [&](std::uint32_t at, std::int32_t o) {
+                    return std::bit_cast<float>(
+                        psprecomp::AllegrexContext::vfpu_expand_half_bits(static_cast<std::uint16_t>(g.u16(at, o))));
+                };
+                v[q4.at[c]] = h(key, 2 + 6 * c);
+                v[q5.at[c]] = h(second, 2 + 6 * c);
+                v[q6.at[c]] = h(key, 6 + 6 * c);
+                v[q7.at[c]] = h(second, 4 + 6 * c);
+            } else {
+                v[q4.at[c]] = g.f32(key, 4 + 12 * c);
+                v[q5.at[c]] = g.f32(second, 4 + 12 * c);
+                v[q6.at[c]] = g.f32(key, 12 + 12 * c);
+                v[q7.at[c]] = g.f32(second, 8 + 12 * c);
+            }
+        }
+        for (int i = 0; i < 4; ++i) v[q6.at[i]] = v[q6.at[i]] + v[q4.at[i]];
+        for (int i = 0; i < 4; ++i) v[q7.at[i]] = v[q7.at[i]] + v[q5.at[i]];
+        v[s33] = fraction;
+        v[s1] = vocp(v[s33]);
+        {   // vscl by the T prefix's constant (0xFF00: three in every lane)
+            float k[4]{};
+            ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x0000FF00u>(k);
+            for (int i = 0; i < 4; ++i) v[q6.at[i]] = v[q6.at[i]] * k[i];
+            for (int i = 0; i < 4; ++i) v[q7.at[i]] = v[q7.at[i]] * k[i];
+        }
+        {
+            const float x = v[p1.at[0]], y = v[p1.at[1]];
+            v[p65.at[0]] = x * x;
+            v[p65.at[1]] = y * y;
+        }
+        {   // vmul quad 1 by itself through the swizzles 0x14 and 0xEE
+            float a[4], b[4];
+            for (int i = 0; i < 4; ++i) a[i] = b[i] = v[q1.at[i]];
+            ctx.apply_vfpu_source_prefix_ct<4u, 0u, 0x00000014u>(a);
+            ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x000000EEu>(b);
+            for (int i = 0; i < 4; ++i) v[q1.at[i]] = a[i] * b[i];
+        }
+        {   // vtfm4 C000 = M_36 x quad 1: each row summed from 0 in column order
+            float m[16], t[4], r[4];
+            for (std::uint32_t row = 0; row < 4u; ++row)
+                for (std::uint32_t col = 0; col < 4u; ++col)
+                    m[row * 4u + col] = v[psprecomp::AllegrexContext::vfpu_matrix_index(36u, 4u, row, col)];
+            for (int i = 0; i < 4; ++i) t[i] = v[q1.at[i]];
+            for (int row = 0; row < 4; ++row) {
+                float sum = 0.0f;
+                for (int col = 0; col < 4; ++col) sum += m[row * 4 + col] * t[col];
+                r[row] = sum;
+            }
+            for (int i = 0; i < 4; ++i) v[q0.at[i]] = r[i];
+        }
+        prefixes_eaten = true;
+    } else if (type == 4u) {   // L_089B212C (floats: L_089B221C): the slerp
+        float a[4], b[4];
+        key_values(key, a);
+        key_values(second, b);
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = a[i], v[q5.at[i]] = b[i];
+        slerp(fraction);
+    } else {   // other types: C000 as it is (L_089B2124 to L_089B1CD0)
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = ctx.vfpu[q0.at[i]];
+    }
+
+    // The target (L_089B1CD0 .. L_089B1D4C), as evaluate_single_key.
+    const std::uint32_t flags = g.u16(bone, 2);
+    std::uint32_t target, bit, slot;
+    if (kind == 72u) {
+        target = bone + 80u, bit = 1u, slot = 1u;
+        g.w16(bone, 2, 72u | flags);
+    } else if (kind < 76u) {
+        target = bone + 96u, bit = 2u, slot = 2u;
+        g.w16(bone, 2, 2u | flags);
+    } else {
+        target = bone + 112u, slot = 3u;
+        bit = kind == 76u ? 4u : kind == 77u ? 8u : 16u;
+        const std::uint32_t cleared = flags & ~0x1Cu;
+        const std::uint32_t extra = g.u16(bone, 66) & 0xFF9Fu;
+        if (kind < 77u) g.w16(bone, 66, extra);
+        else g.w16(bone, 66, extra | (32u << (kind != 77u ? 1u : 0u)));
+        g.w16(bone, 2, bit | cleared);
+    }
+    if (l.mode == 0u) {
+        g.wf(bone, static_cast<std::int32_t>(204u + slot * 4u), weight);
+        if (g.f32(0x089D0000u, 8624) < weight) bit |= bit << 16u;
+        g.w32(bone, 200, g.u32(bone, 200) | bit);
+    }
+    if (kind == 73u || kind == 74u) {   // L_089B22EC: Euler angles to a quaternion, then as kind 75
+        // The half angles' cosines and sines (the angles times 1/pi, through vcos/vsin's quarter turns), their
+        // products in pairs and threes, and q0 = q6 + q7 with lanes of q7 negated by the order (T prefix
+        // 0x000500E4 for 73, 0x000600E4 for 74).
+        constexpr float kQuarter = 1.57079632679489661923f;
+        v[s1] = std::bit_cast<float>(0x3EA2F983u);
+        {
+            const float k = v[s1];
+            for (int i = 0; i < 3; ++i) v[t0.at[i]] = v[t0.at[i]] * k;
+        }
+        v[s2] = std::cos(v[s0] * kQuarter);
+        v[s3] = std::sin(v[s0] * kQuarter);
+        v[s34] = std::cos(v[s32] * kQuarter);
+        v[s35] = std::sin(v[s32] * kQuarter);
+        v[s66] = std::cos(v[s64] * kQuarter);
+        v[s67] = std::sin(v[s64] * kQuarter);
+        const auto pair_product = [&](const VfpuLanes &d, const VfpuLanes &a, const VfpuLanes &b) {
+            const float x = v[a.at[0]] * v[b.at[0]], y = v[a.at[1]] * v[b.at[1]];
+            v[d.at[0]] = x, v[d.at[1]] = y;
+        };
+        const auto rotate_product = [&](const VfpuLanes &d, const VfpuLanes &a) {   // (y z, z x, x y)
+            const float x = v[a.at[0]], y = v[a.at[1]], z = v[a.at[2]];
+            const float r0 = y * z, r1 = z * x, r2 = x * y;
+            v[d.at[0]] = r0, v[d.at[1]] = r1, v[d.at[2]] = r2;
+        };
+        const auto triple_product = [&](const VfpuLanes &d, const VfpuLanes &a, const VfpuLanes &b) {
+            float r[3];
+            for (int i = 0; i < 3; ++i) r[i] = v[a.at[i]] * v[b.at[i]];
+            for (int i = 0; i < 3; ++i) v[d.at[i]] = r[i];
+        };
+        pair_product(p39, p96, p97);
+        rotate_product(t4, t2);
+        rotate_product(t5, t3);
+        pair_product(p103, p39, p98);
+        triple_product(t6, t4, t3);
+        triple_product(t7, t5, t2);
+        {
+            float a[4], b[4];
+            for (int i = 0; i < 4; ++i) a[i] = v[q6.at[i]], b[i] = v[q7.at[i]];
+            if (kind == 74u) ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x000600E4u>(b);
+            else ctx.apply_vfpu_source_prefix_ct<4u, 1u, 0x000500E4u>(b);
+            for (int i = 0; i < 4; ++i) v[q0.at[i]] = a[i] + b[i];
+        }
+        prefixes_eaten = true;
+    }
+    const bool quaternion = kind == 73u || kind == 74u || kind == 75u;
+    if (weighted && quaternion) {   // L_089B2424: from the bone's quaternion to the value by the weight
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = g.f32(target, 4 * i);
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = v[q0.at[i]];
+        slerp(weight);
+    } else if (weighted) {   // L_089B2064: bone + (value - bone) * weight
+        for (int i = 0; i < 4; ++i) v[q4.at[i]] = g.f32(target, 4 * i);
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = v[q0.at[i]];
+        v[s1] = weight;
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] = v[q5.at[i]] - v[q4.at[i]];
+        for (int i = 0; i < 4; ++i) v[q5.at[i]] *= v[s1];
+        for (int i = 0; i < 4; ++i) v[q0.at[i]] = v[q4.at[i]] + v[q5.at[i]];
+        written |= kQ0 | kQ4 | kQ5 | kS1;
+    }
+    for (int i = 0; i < 4; ++i) g.w32(target, 4 * i, std::bit_cast<std::uint32_t>(v[q0.at[i]]));
+
+    // Back to the context: the lanes the statements wrote, as they leave them (the rarer channels: all 32).
+    float *const r = ctx.vfpu.data();
+    if (rare) {
+        for (std::size_t i = 0; i < 32u; ++i) r[i] = v[i];
+        written = 0u;
+    }
+    const auto put4 = [&](const VfpuLanes &q) { for (int i = 0; i < 4; ++i) r[q.at[i]] = v[q.at[i]]; };
+    if (written & kQ0) put4(q0);
+    if (written & kQ4) put4(q4);
+    if (written & kQ5) put4(q5);
+    if (written & kQ6) put4(q6);
+    if (written & kQ7) put4(q7);
+    if (written & (kS1 | kSlerpB)) r[s1] = v[s1];
+    if (written & kSlerpA) r[s2] = v[s2], r[s3] = v[s3], r[s33] = v[s33], r[s35] = v[s35], r[s66] = v[s66];
+    if (written & kSlerpB) r[s34] = v[s34];
+    if (prefixes_eaten) {
+        ctx.vfpu_ctrl[0] = 0xE4u;
+        ctx.vfpu_ctrl[1] = 0xE4u;
+        ctx.vfpu_ctrl[2] = 0u;
+        ctx.vfpu_ctrl[3] = cc;
+    }
+    return true;
+}
+
 [[gnu::noinline]] inline bool evaluate_native(const Guest &g, Loop &l, std::uint32_t end, std::uint32_t bone,
                                               float weight, AllegrexContext &ctx) {
     const std::uint32_t format = g.u16(end, -8);
     const std::uint32_t type = format & 0xFu;
     const std::uint32_t kind = g.u8(end, -3);
     const bool weighted = weight < l.one;   // (c.lt.s f22, f25: false for NaN)
-    if ((format & 0x80u) == 0u || type == 2u || type == 3u || kind == 73u || kind == 74u ||
-        (weighted && kind == 75u) || !ctx.vfpu_prefixes_default())
-        return false;
+    if (!ctx.vfpu_prefixes_default()) return false;
+    if ((format & 0x80u) == 0u || type == 2u || type == 3u || kind == 73u || kind == 74u || (weighted && kind == 75u))
+        return evaluate_rare(g, l, end, bone, weight, ctx);   // (test 277: part 2d)
 
     // The keys around the time (L_089B1BD0 .. L_089B1C9C).
     std::uint32_t key, second;
@@ -573,6 +1007,154 @@ constexpr std::size_t vfpu_scalar(std::uint32_t r) { return psprecomp::AllegrexC
     l.s7 = g23;
 }
 
+// What a channel does: nothing (skip), evaluate (L_1BD0) or call 0x089B9150 (L_1F14), and its weight; in
+// blend modes other than 0 it also updates the bone's slots (bone[200], bone + 204 + slot * 4) on the way.
+enum class Do { skip, evaluate, call };
+struct Head {
+    Do what;
+    float weight;   // f22
+};
+inline Head channel_head(const Guest &g, const Loop &l, std::uint32_t end, std::uint32_t bone, std::uint32_t index,
+                         std::uint32_t bones) {
+    Do what = Do::skip;
+    float weight = 0.0f;   // f22
+    bool check = false;    // through L_1BA8 (the zero-weight check)
+    if (index < bones) {
+        const std::uint32_t active = g.u32(bone, 196);
+        if (l.mode == 0u) {
+            weight = l.weight_default;   // (the delay slot at 0x089B1AE0)
+            if (active == 0u) check = true;
+            else if ((l.flags & 0x1000u) != 0u) {   // L_1EFC: weight 1.0, no zero-weight check
+                weight = l.one;
+                what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
+            }
+        } else {
+            // L_1B14
+            weight = l.weight_default;
+            if (active != 0u && (l.flags & 0x1000u) != 0u) weight = 0.0f;
+            // L_1B30: the slot by the target kind
+            const std::uint32_t kind = g.u8(end, -3);
+            std::uint32_t bit, slot, clear, high;
+            if (kind == 72u) { bit = 1u; slot = 1u; clear = 0xFFFFFFFEu; high = 0x00010000u; }
+            else if (static_cast<std::int32_t>(kind) < 76) { bit = 2u; slot = 2u; clear = 0xFFFFFFFDu; high = 0x00020000u; }
+            else if (kind == 76u) { bit = 4u; slot = 3u; clear = 0xFFFFFFFBu; high = 0x00040000u; }   // L_233C
+            else if (kind == 77u) { bit = 8u; slot = 3u; clear = 0xFFFFFFF7u; high = 0x00080000u; }   // L_2384
+            else { bit = 16u; slot = 3u; clear = 0xFFFFFFEFu; high = 0x00100000u; }
+            // L_1B5C
+            std::uint32_t slots = g.u32(bone, 200);
+            if ((bit & slots) != 0u && (high & slots) == 0u) weight = l.one - g.f32(bone + slot * 4u, 204);
+            slots &= clear;
+            slots = (slots | static_cast<std::uint32_t>(static_cast<std::int32_t>(high & slots) >> 16)) & ~high;
+            g.w32(bone + slot * 4u, 204, 0u);
+            g.w32(bone, 200, slots);
+            check = true;
+        }
+        if (check && weight != 0.0f)   // L_1BA8 (c.eq.s: +-0 equal, NaN not)
+            what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
+    }
+    return Head{what, weight};
+}
+
+
+// The channel loop shared with the worker (test 279, PLAN_CORES.md; "Second core: animation"). A call qualifies
+// when its channels are all of interpolation types 0, 1, 2 or 4 and none of them can call out (the record's bit 0 at end - 14 set for every channel of a bone in
+// range: those channels evaluate or skip, never call 0x089B9150, whose calls could stop short and hand the
+// loop to the generated code). Its channels are grouped by bone (in blend modes other than 0 a channel
+// updates its bone's slots, so a bone's channels run in order, on one thread); bones are distinct 256-byte
+// records and each channel writes only its bone and its own cursor slot, so the groups are independent.
+// The game thread runs its groups on ctx, the worker on its own copy of it made here. Results in memory are
+// the sequential run's. What is not: the scratch the calling convention does not keep across the call -- the
+// VFPU registers, hi:lo and the FPU condition -- which hold the game thread's last channel, not the last
+// channel's; and the loop's carried scratch s registers, put back at the exit as before.
+struct SplitData {
+    const Guest *g;
+    const Loop *base;
+    AotFastView *memory;
+    AllegrexContext *game;     // the game thread's context
+    AllegrexContext worker;    // the worker's copy
+    std::uint32_t bones, bone_base;
+    std::uint32_t first[256];  // each group's first channel
+    std::uint16_t next[1024];  // the next channel of the same group (0xFFFF: none)
+};
+inline constexpr std::uint32_t kSplitMinChannels = 8u;
+
+inline void run_split_group(const void *data, std::uint32_t group, bool worker) {
+    const SplitData &d = *static_cast<const SplitData *>(data);
+    AllegrexContext &c = worker ? const_cast<AllegrexContext &>(d.worker) : *d.game;
+    Loop l = *d.base;
+    for (std::uint32_t ch = d.first[group]; ch != 0xFFFFu; ch = d.next[ch]) {
+        l.i = ch;
+        l.record = d.base->record + 16u * ch;
+        l.cursor = d.base->cursor + 2u * ch;
+        const std::uint32_t end = l.record + 16u;
+        const std::uint32_t index = d.g->u16(end, -2);
+        const std::uint32_t bone = d.bone_base + (index << 8u);
+        const Head head = channel_head(*d.g, l, end, bone, index, d.bones);
+        if (head.what == Do::evaluate) evaluate_channel(*d.g, l, end, bone, head.weight, c, *d.memory);
+    }
+}
+
+// True when the loop was run this way (every channel done); false to run it as before (nothing changed).
+inline bool split_channels(const Guest &g, const Loop &l, AllegrexContext &ctx, AotFastView &memory) {
+    if (!g_anim_split_on.load(std::memory_order_relaxed)) return false;
+    const std::uint32_t bones = g.u16(l.object, 32);
+    if (l.count < kSplitMinChannels || l.count > 1024u || bones > 4096u) {
+        split::tally(5);
+        return false;
+    }
+    static SplitData d;   // (the game thread's only; the worker reads it while the job is open)
+    static std::uint16_t group_of[4096];
+    static std::uint16_t last_of[256];
+    static std::uint16_t touched[1024];
+    std::uint32_t groups = 0, ntouched = 0;
+    bool ok = true;
+    for (std::uint32_t ch = 0; ch < l.count; ++ch) {
+        const std::uint32_t end = l.record + 16u * (ch + 1u);
+        const std::uint32_t index = g.u16(end, -2);
+        d.next[ch] = 0xFFFFu;
+        if (index >= bones) continue;   // (skipped: nothing read or written)
+        if ((g.u16(end, -14) & 1u) == 0u) { ok = false; split::tally(3); break; }   // (could call 0x089B9150)
+        // Interpolation types 0, 1, 2 and 4 only: a type-3 channel (and the types above 4, which the game's data
+        // does not use) reads what an earlier channel left (test 279: their results change with the order),
+        // so a call with one runs in order as before.
+        if (const std::uint32_t type = g.u16(end, -8) & 0xFu; type == 3u || type > 4u) {
+            ok = false;
+            split::tally(4);
+            break;
+        }
+        std::uint32_t grp = group_of[index];
+        if (grp == 0u) {   // (0: not seen in this call; stored as group + 1)
+            if (groups == 256u) { ok = false; break; }
+            grp = ++groups;
+            group_of[index] = static_cast<std::uint16_t>(grp);
+            touched[ntouched++] = static_cast<std::uint16_t>(index);
+            d.first[grp - 1u] = ch;
+        } else {
+            d.next[last_of[grp - 1u]] = static_cast<std::uint16_t>(ch);
+        }
+        last_of[grp - 1u] = static_cast<std::uint16_t>(ch);
+    }
+    for (std::uint32_t k = 0; k < ntouched; ++k) group_of[touched[k]] = 0u;
+    if (!ok) return false;
+    if (groups < 2u) {
+        split::tally(5);
+        return false;
+    }
+    d.g = &g;
+    d.base = &l;
+    d.memory = &memory;
+    d.game = &ctx;
+    d.worker = ctx;
+    d.bones = bones;
+    d.bone_base = g.u32(l.object, 12);
+    split::Job job;
+    job.run = run_split_group;
+    job.data = &d;
+    job.groups = groups;
+    split::run(job);
+    return true;
+}
+
 } // namespace d012::anim
 
 namespace d012 {
@@ -679,6 +1261,7 @@ inline bool native_089B1994(psprecomp::CorpusRuntime &rt, psprecomp::AllegrexCon
     if (static_cast<std::int32_t>(l.count - 1u) < 0) return leave(l.count - 1u, 0x089D0000u);
     l.one = g.f32(0x089D0000u, 8620);
     l.i = 0u;
+    if (split_channels(g, l, ctx, memory)) return leave(l.count, l.count);   // (the loop's exit at L_1AF8)
     for (;;) {
         // L_1AA8
         const std::uint32_t end = l.record + 16u;
@@ -699,43 +1282,9 @@ inline bool native_089B1994(psprecomp::CorpusRuntime &rt, psprecomp::AllegrexCon
                 __builtin_prefetch(next + 32);
             }
         }
-        // What this channel does: nothing (skip), evaluate (L_1BD0) or call 0x089B9150 (L_1F14).
-        enum class Do { skip, evaluate, call } what = Do::skip;
-        float weight = 0.0f;   // f22
-        bool check = false;    // through L_1BA8 (the zero-weight check)
-        if (index < bones) {
-            const std::uint32_t active = g.u32(bone, 196);
-            if (l.mode == 0u) {
-                weight = l.weight_default;   // (the delay slot at 0x089B1AE0)
-                if (active == 0u) check = true;
-                else if ((l.flags & 0x1000u) != 0u) {   // L_1EFC: weight 1.0, no zero-weight check
-                    weight = l.one;
-                    what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
-                }
-            } else {
-                // L_1B14
-                weight = l.weight_default;
-                if (active != 0u && (l.flags & 0x1000u) != 0u) weight = 0.0f;
-                // L_1B30: the slot by the target kind
-                const std::uint32_t kind = g.u8(end, -3);
-                std::uint32_t bit, slot, clear, high;
-                if (kind == 72u) { bit = 1u; slot = 1u; clear = 0xFFFFFFFEu; high = 0x00010000u; }
-                else if (static_cast<std::int32_t>(kind) < 76) { bit = 2u; slot = 2u; clear = 0xFFFFFFFDu; high = 0x00020000u; }
-                else if (kind == 76u) { bit = 4u; slot = 3u; clear = 0xFFFFFFFBu; high = 0x00040000u; }   // L_233C
-                else if (kind == 77u) { bit = 8u; slot = 3u; clear = 0xFFFFFFF7u; high = 0x00080000u; }   // L_2384
-                else { bit = 16u; slot = 3u; clear = 0xFFFFFFEFu; high = 0x00100000u; }
-                // L_1B5C
-                std::uint32_t slots = g.u32(bone, 200);
-                if ((bit & slots) != 0u && (high & slots) == 0u) weight = l.one - g.f32(bone + slot * 4u, 204);
-                slots &= clear;
-                slots = (slots | static_cast<std::uint32_t>(static_cast<std::int32_t>(high & slots) >> 16)) & ~high;
-                g.w32(bone + slot * 4u, 204, 0u);
-                g.w32(bone, 200, slots);
-                check = true;
-            }
-            if (check && weight != 0.0f)   // L_1BA8 (c.eq.s: +-0 equal, NaN not)
-                what = (g.u16(end, -14) & 1u) != 0u ? Do::evaluate : Do::call;
-        }
+        const Head head = channel_head(g, l, end, bone, index, bones);
+        const Do what = head.what;
+        const float weight = head.weight;
         const bool calls = what == Do::call, skip = what == Do::skip;
         if (calls) {
             // L_1F14: 0x089B9150(record, cursor, object; f12 = time, f13 = weight), back at 0x089B1F28,

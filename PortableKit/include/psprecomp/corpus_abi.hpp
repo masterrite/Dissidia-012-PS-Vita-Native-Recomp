@@ -39,13 +39,17 @@ using StarvationCount = std::uint32_t;
 #endif
 
 
+// 10: CorpusHostApi's capture_state and switch_on (test 297: an overlay function's state captured for the
+// rewrites' harness, and a hand-written overlay function's switch, both through the runtime).
+// 9: CorpusHostApi's measure_begin/measure_end (an overlay module imports nothing, so its measured
+// functions reach the host's counters through the runtime).
 // 4: the 32-bit starvation count (CorpusRuntime and the process block
 // changed). The 64-bit build of it is its own ABI, so a runtime and a corpus
 // built with different widths refuse each other instead of misreading.
 #if defined(PSPRECOMP_STARVATION_COUNTER_64)
-inline constexpr std::uint32_t kCorpusAbiVersion = 0x10008u;
+inline constexpr std::uint32_t kCorpusAbiVersion = 0x1000Au;
 #else
-inline constexpr std::uint32_t kCorpusAbiVersion = 8u;
+inline constexpr std::uint32_t kCorpusAbiVersion = 10u;
 #endif
 
 #if defined(_MSC_VER)
@@ -414,6 +418,13 @@ struct CorpusHostApi {
     // A real-entry corpus (PSPRECOMP_REAL_ENTRIES) entered at a PC that has no
     // label: run guest code another way up to the next registered entry.
     void (*unlabelled_entry)(CorpusRuntime &, AllegrexContext &);
+    // A measured function's start and end (vita/apply_pmu_bracket.py's brackets in overlay modules).
+    void (*measure_begin)(std::uint32_t slot, std::uint32_t address);
+    void (*measure_end)(std::uint32_t slot);
+    // A function's state at its entry, for the rewrites' harness (the host decides which calls it writes).
+    void (*capture_state)(CorpusRuntime &, const AllegrexContext &, std::uint32_t address);
+    // A host switch by number (the port's settings), for hand-written code in an overlay module.
+    bool (*switch_on)(std::uint32_t id);
 };
 
 // The part of psprecomp::Runtime that recompiled code sees. Runtime derives
@@ -421,6 +432,13 @@ struct CorpusHostApi {
 // Plain data only, so its layout is the same under every compiler.
 class CorpusRuntime {
 public:
+    // The host's counters around a measured function (overlay modules: they import nothing).
+    void measure_begin(std::uint32_t slot, std::uint32_t address) const noexcept { api_->measure_begin(slot, address); }
+    void measure_end(std::uint32_t slot) const noexcept { api_->measure_end(slot); }
+    void capture_state(const AllegrexContext &ctx, std::uint32_t address) noexcept {
+        api_->capture_state(*this, ctx, address);
+    }
+    [[nodiscard]] bool switch_on(std::uint32_t id) const noexcept { return api_->switch_on(id); }
     [[nodiscard]] std::uint32_t current_function() const noexcept { return current_function_; }
     // How many functions of the guest call chain the profiler keeps (see
     // profile_stack_).

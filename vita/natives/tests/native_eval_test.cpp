@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
     static State a, b;
     const std::uint32_t kinds[] = {72, 75, 76, 77, 78, 100, 70, 73, 74, 75, 76};
     const float weights[] = {1.0f, 1.5f, 0.5f, 0.25f, __builtin_inff(), __builtin_nanf(""), 0.0f, -1.0f, 0.999f};
-    int compared = 0, declined = 0, differ = 0, by_type[16]{}, slerp_full = 0;
+    int compared = 0, declined = 0, differ = 0, by_type[16]{}, slerp_full = 0, paths[6]{};
     for (int k = 0; k < cases; ++k) {
         State &s = a;
         std::memset(s.at(kWindow), 0, kSize);
@@ -54,7 +54,21 @@ int main(int argc, char **argv) {
         for (std::uint32_t i = 0; i < 256; ++i) *s.at(bone + i) = std::uint8_t(r());
         const bool half = r() % 8 != 0;
         const std::uint32_t count = r() % 9u, comps = 3u + r() % 2u;
-        const std::uint32_t stride = half ? (comps * 4u + 4u) / 2u : comps * 4u + 4u;
+        // (test 277: types 2 and 3 as often as the others; their keys three and five words a component)
+        const std::uint32_t type_pick = r() % 8u;
+        const std::uint32_t type = type_pick < 2u ? 4u : type_pick == 2u ? 1u : type_pick == 3u ? 0u : type_pick == 4u ? 2u
+                                 : type_pick == 5u ? 3u : r() % 2u ? 0u : r() % 16u;
+        const std::uint32_t words = comps * (type == 2u ? 3u : type == 3u ? 5u : 1u);
+        const std::uint32_t stride = half ? (words * 4u + 4u) / 2u : words * 4u + 4u;
+        for (std::uint32_t i = 0; i < (count + 2u) * stride; i += 2u) {   // the tangents and the rest: small values
+            if (half) {
+                const std::uint16_t h = to_half(float(int(r() % 2001) - 1000) / 1000.0f);
+                std::memcpy(s.at(keys + i), &h, 2);
+            } else if (i % 4u == 0u) {
+                const float f = float(int(r() % 2001) - 1000) / 1000.0f;
+                std::memcpy(s.at(keys + i), &f, 4);
+            }
+        }
         const bool rotations = r() % 2;   // unit quaternions, near and far apart
         float time = float(r() % 100) / 1000.0f;
         for (std::uint32_t q = 0; q < count + 1; ++q) {
@@ -78,7 +92,6 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        const std::uint32_t type = r() % 3 == 0 ? 4u : r() % 3 == 0 ? 1u : r() % 2 ? 0u : r() % 16u;
         const std::uint16_t format = std::uint16_t((half ? 0x80u : 0u) | (comps - 1u) << 8 | type);
         std::uint8_t rec[16];
         for (auto &x : rec) x = std::uint8_t(r());
@@ -138,9 +151,29 @@ int main(int argc, char **argv) {
         if (fault == 3 && count >= 2) b.loop.s4 ^= 4u;
         ++compared;
         ++by_type[type];
+        {   // (test 277's paths)
+            const bool w = weight < 1.0f;
+            const std::uint32_t kd = rec[13];
+            if (!half) ++paths[0];
+            if (type == 2u) ++paths[half ? 1 : 2];
+            if (type == 3u) ++paths[3];
+            if (kd == 73u || kd == 74u) ++paths[4];
+            if (w && (kd == 73u || kd == 74u || kd == 75u)) ++paths[5];
+        }
         if (type == 4u && ((a.ctx.vfpu_ctrl[3] & 3u) == 1u)) ++slerp_full;
-        const bool same = std::memcmp(a.at(kWindow), b.at(kWindow), kSize) == 0 &&
-                          std::memcmp(a.ctx.vfpu.data(), b.ctx.vfpu.data(), sizeof(float) * a.ctx.vfpu.size()) == 0 &&
+        // (Two NaNs count as the same: which operand's NaN comes out depends on the compiler's operand order,
+        // in the generated code as in this.)
+        const auto words_same = [](const std::uint8_t *x, const std::uint8_t *y, std::size_t bytes) {
+            for (std::size_t i = 0; i + 4u <= bytes; i += 4u) {
+                std::uint32_t u, w;
+                std::memcpy(&u, x + i, 4), std::memcpy(&w, y + i, 4);
+                if (u != w && !(std::isnan(std::bit_cast<float>(u)) && std::isnan(std::bit_cast<float>(w)))) return false;
+            }
+            return true;
+        };
+        const bool same = words_same(a.at(kWindow), b.at(kWindow), kSize) &&
+                          words_same(reinterpret_cast<const std::uint8_t *>(a.ctx.vfpu.data()),
+                                     reinterpret_cast<const std::uint8_t *>(b.ctx.vfpu.data()), sizeof(float) * a.ctx.vfpu.size()) &&
                           std::memcmp(a.ctx.vfpu_ctrl.data(), b.ctx.vfpu_ctrl.data(), sizeof(std::uint32_t) * a.ctx.vfpu_ctrl.size()) == 0 &&
                           a.ctx.hi == b.ctx.hi && a.ctx.lo == b.ctx.lo && a.loop.s0 == b.loop.s0 && a.loop.s2 == b.loop.s2 &&
                           a.loop.s4 == b.loop.s4 && a.loop.s6 == b.loop.s6 && a.loop.s7 == b.loop.s7;
@@ -165,5 +198,7 @@ int main(int argc, char **argv) {
     std::printf("cases %d: compared %d, declined %d, differ %d; types 0:%d 1:%d 4:%d other:%d; full slerps %d\n", cases,
                 compared, declined, differ, by_type[0], by_type[1], by_type[4],
                 compared - by_type[0] - by_type[1] - by_type[4], slerp_full);
+    std::printf("paths: float keys %d, cubic half %d, cubic float %d, type 3 %d, Euler %d, weighted quaternion %d\n",
+                paths[0], paths[1], paths[2], paths[3], paths[4], paths[5]);
     return differ != 0;
 }

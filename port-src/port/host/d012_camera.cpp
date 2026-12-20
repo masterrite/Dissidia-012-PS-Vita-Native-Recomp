@@ -36,6 +36,8 @@
 
 #if defined(__vita__)
 #include "platform/vita_settings.hpp"
+#include "gpu/gxm_renderer.hpp"
+#include "overlays.hpp"
 #endif
 
 #include "camera/camera_input.hpp"
@@ -854,8 +856,22 @@ void install(portablekit::HleRegistrar &hle) {
 // "Hand-written functions" in Engine settings, for the reviewer's comparison
 // off and on in one session.
 namespace d012 {
-std::atomic<bool> g_natives_on{true};   // (on by default from test 270: 0x089B1994 by hand measured -13% to -20% a call)
+std::atomic<bool> g_natives_on{true};
+std::atomic<bool> g_model_anim_on{true};   // (test 279) the model module's animation path by hand
+std::atomic<bool> g_model_draw_on{false};   // (test 279; off from 280: 0x089B2974 1.17 / 1.13 / 1.28 ms on, off, on)
+std::atomic<bool> g_anim_split_on{false};   // (test 280; off from 282: the frame slower in 281)
+std::atomic<bool> g_model_bypass_on{true};   // (test 283) "Bypass: model matrices" (natives/d012_matrix_bypass.hpp)
+std::atomic<bool> g_swing_on{true};   // (test 286) "Hand-written: swing bones" (natives/d012_native_swing.hpp)
 } // namespace d012
+// (test 297) The switches hand-written code in an overlay module reads through the runtime
+// (CorpusRuntime::switch_on): an overlay is a module of its own that imports nothing. 0: "Hand-written
+// functions".
+extern "C" bool d012_switch_on(unsigned int id) {
+    switch (id) {
+    case 0u: return d012::g_natives_on.load(std::memory_order_relaxed);
+    default: return false;
+    }
+}
 namespace {
 struct NativesSwitch {
     NativesSwitch() {
@@ -864,7 +880,32 @@ struct NativesSwitch {
         settings::add({"engine.natives", "Hand-written functions",
                        "On: game functions rewritten by hand run. Off: the generated code, to compare.",
                        [] { return d012::g_natives_on.load(); }, [](bool on) { d012::g_natives_on = on; }});
+        // (Test 283) Off the page, their ways kept: "Hand-written: animation" (on since 279), "Second core:
+        // animation" (off: slower in tests 280-281, on the map and in Replay 17), "Hand-written: model drawer"
+        // (off: test 279's rule failed).
+        settings::add({"engine.matrix_bypass", "Bypass: model matrices",
+                       "On: the model drawer hands bone and world matrices to the list reader as floats. Off: as GE "
+                       "commands, as the game writes them. Back on at every start.",
+                       [] { return d012::g_model_bypass_on.load(); }, [](bool on) { d012::g_model_bypass_on = on; },
+                       false});
+        settings::add({"engine.swing", "Hand-written: swing bones",
+                       "On: 0x0880EA20 (swing bones: capes, hair, cloth) runs rewritten by hand. Off: the generated "
+                       "code. Back on at every start.",
+                       [] { return d012::g_swing_on.load(); }, [](bool on) { d012::g_swing_on = on; }, false});
 #endif
     }
 } natives_switch;
+
+// (Test 277) The renderer holds the HUD's 2D draws (to drop the depth writes a later clear wipes) only while the
+// battle overlay is installed: fights and the world map. In the menus holding gains nothing and character
+// select after a battle spent 56 ms a frame of the drawing thread on it (test 276).
+struct HoldInBattle {
+    HoldInBattle() {
+#if defined(__vita__)
+        portablekit::set_overlay_installed_hook([](const std::string &name, std::uint32_t) {
+            portablekit::gpu::gxm::set_hold_allowed(name == "battle");
+        });
+#endif
+    }
+} hold_in_battle;
 } // namespace

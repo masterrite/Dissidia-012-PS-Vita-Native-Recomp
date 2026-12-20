@@ -101,7 +101,17 @@ struct Options {
     std::size_t limit = 0;  // functions, 0 = all
     std::string ram_file;
     std::uint32_t ram_file_address = kRamBase;
+    // --state FILE: a state the port captured at a function's entry (vita/natives/d012_capture.hpp):
+    // its registers start every trial (ra the harness's), its RAM is the RAM; --only is its function.
+    std::string state_file;
+    // --time N (with --state): after the comparison, each side runs the function N times from the state
+    // (RAM restored each time, no page tracking) and reports its time a run: rewrite against generated.
+    unsigned time_runs = 0;
 } g_opt;
+
+// (--state) The captured registers, in the file's order: gpr[32], hi, lo, pc, fpr[32], fcr31, vfpu[128],
+// vfpu_ctrl[16].
+std::optional<AllegrexContext> g_state;
 
 // ---- deterministic randomness --------------------------------------------
 std::uint64_t mix64(std::uint64_t x) {
@@ -432,7 +442,10 @@ void api_unlabelled(CorpusRuntime &rt, AllegrexContext &ctx) {
 const CorpusHostApi g_api{
     psprecomp::kCorpusAbiVersion, api_chained_call, api_chained_unit, api_starvation, api_unsupported, api_overflow,
     api_stopped, api_import, api_capture, api_matches, api_extra, api_lwl, api_lwr, api_swl, api_swr,
-    api_register_function, api_register_unit, api_unlabelled};
+    api_register_function, api_register_unit, api_unlabelled,
+    [](std::uint32_t, std::uint32_t) {}, [](std::uint32_t) {},
+    [](CorpusRuntime &, const AllegrexContext &, std::uint32_t) {},
+    [](std::uint32_t) { return true; }};
 
 // ---- loading ----------------------------------------------------------------
 bool load(Side &s, const std::string &path) {
@@ -597,6 +610,13 @@ Outcome run(Side &s, void *function, const AllegrexContext &in, AllegrexContext 
 // The machine state one trial starts from; RAM near the pointer registers is
 // made up for this trial too (written into both sides, undone afterwards).
 AllegrexContext make_state(std::uint32_t entry, std::uint64_t trial_seed) {
+    if (g_state) {  // (--state: the captured registers; RAM is already the captured RAM)
+        AllegrexContext c = *g_state;
+        c.pc = entry;
+        c.gpr[31] = kReturnSentinel;
+        g_trial_pages.clear();
+        return c;
+    }
     Rng r{trial_seed};
     AllegrexContext c{};
     for (int i = 1; i < 32; ++i) c.gpr[i] = plausible_word(r);
@@ -786,6 +806,7 @@ void usage() {
         "  --fail-call A      side B's first call to A through the runtime fails: the hand-over to\n"
         "                     the generated code, compared to the end\n"
         "  --ram FILE[@ADDR]  start RAM from a dump (raw bytes loaded at ADDR, default 0x08000000)\n"
+        "  --state FILE       a state the port captured at a function's entry (registers and RAM; one trial)\n"
         "  --no-chain         answer every call in the harness (default: a call into a function both\n"
         "                     libraries hold runs for real, as in the port; inlined leaves run only so)\n"
         "  --chain-depth N    nested real calls before one is cut short (64)\n"
@@ -831,6 +852,8 @@ int main(int argc, char **argv) {
         else if (a == "--quiet") g_opt.quiet = true;
         else if (a == "--no-chain") g_opt.chain = false;
         else if (a == "--chain-depth") g_opt.chain_depth = number(value());
+        else if (a == "--state") g_opt.state_file = value();
+        else if (a == "--time") g_opt.time_runs = number(value());
         else if (a == "--ram") {
             std::string v = value();
             if (const auto at = v.find('@'); at != std::string::npos) {
@@ -860,6 +883,41 @@ int main(int argc, char **argv) {
             const std::size_t n = std::min<std::size_t>(dump.size(), kRamSize - at);
             std::memcpy(g_base.data() + at, dump.data(), n);
             std::printf("RAM: %zu bytes of %s at %s\n", n, g_opt.ram_file.c_str(), hex(g_opt.ram_file_address).c_str());
+        }
+        if (!g_opt.state_file.empty()) {
+            std::ifstream in(g_opt.state_file, std::ios::binary);
+            std::vector<char> file((std::istreambuf_iterator<char>(in)), {});
+            const auto word = [&](std::size_t at) {
+                std::uint32_t v = 0;
+                if (at + 4u <= file.size()) std::memcpy(&v, file.data() + at, 4u);
+                return v;
+            };
+            if (file.size() < 20u || std::memcmp(file.data(), "D012STAT", 8u) != 0 || word(8) != 1u || word(16) != 212u) {
+                std::printf("%s: not a captured state (version 1, 212 registers)\n", g_opt.state_file.c_str());
+                return 2;
+            }
+            const std::uint32_t function = word(12);
+            std::size_t at = 20u;
+            AllegrexContext c{};
+            for (auto &r : c.gpr) { r = word(at); at += 4u; }
+            c.hi = word(at); c.lo = word(at + 4u); c.pc = word(at + 8u); at += 12u;
+            for (auto &f : c.fpr) { f = std::bit_cast<float>(word(at)); at += 4u; }
+            c.fcr31 = word(at); at += 4u;
+            for (auto &v : c.vfpu) { v = std::bit_cast<float>(word(at)); at += 4u; }
+            for (auto &v : c.vfpu_ctrl) { v = word(at); at += 4u; }
+            const std::uint32_t ram_at = word(at), ram_length = word(at + 4u);
+            at += 8u;
+            if (ram_at != kRamBase || at + ram_length > file.size()) {
+                std::printf("%s: RAM at %s, %u bytes: not as expected\n", g_opt.state_file.c_str(), hex(ram_at).c_str(), ram_length);
+                return 2;
+            }
+            std::memcpy(g_base.data(), file.data() + at, std::min<std::size_t>(ram_length, kRamSize));
+            g_state = c;
+            if (!g_opt.only) g_opt.only = function;
+            g_opt.trials = 1;
+            std::printf("state: %s, %s entered with a0 %s a1 %s a2 %s sp %s; %u bytes of RAM\n", g_opt.state_file.c_str(),
+                        hex(function).c_str(), hex(c.gpr[4]).c_str(), hex(c.gpr[5]).c_str(), hex(c.gpr[6]).c_str(),
+                        hex(c.gpr[29]).c_str(), ram_length);
         }
         for (Side &s : g_side) std::memcpy(s.ram, g_base.data(), kRamSize);
     }
@@ -937,6 +995,29 @@ int main(int argc, char **argv) {
         if (g_opt.stop_after != 0 && differing >= g_opt.stop_after) {
             std::printf("stopping after %zu differing functions (--stop-after)\n", differing);
             break;
+        }
+    }
+    if (g_opt.time_runs != 0 && g_state && !addresses.empty()) {
+        const std::uint32_t address = addresses.front();
+        for (int k = 0; k < 2; ++k) {
+            Side &s = g_side[k];
+            void *function = s.entries.at(address).first;
+            mprotect(s.ram, kRamSize, PROT_READ | PROT_WRITE);
+            double best = 1e30, total = 0.0;
+            for (unsigned run = 0; run < g_opt.time_runs; ++run) {
+                std::memcpy(s.ram, g_base.data(), kRamSize);
+                AllegrexContext c = make_state(address, 0u);
+                s.reset(s.runtime);
+                timespec t0{}, t1{};
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                s.call(s.runtime, function, &c);
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                const double us = (t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3;
+                best = std::min(best, us);
+                total += us;
+            }
+            std::printf("time %s: %.1f us a run (best %.1f, %u runs)\n", s.path.c_str(), total / g_opt.time_runs, best,
+                        g_opt.time_runs);
         }
     }
     for (Side &side : g_side) if (auto counted = reinterpret_cast<unsigned long long (*)()>(dlsym(side.library, "difftest_counted"))) std::printf("%s: %llu block executions counted\n", side.path.c_str(), counted());

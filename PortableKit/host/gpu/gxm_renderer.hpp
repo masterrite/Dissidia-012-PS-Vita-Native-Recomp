@@ -63,6 +63,14 @@ void set_reader_busy(bool busy) noexcept;
 // 4x multisampling for the Settings page, and what it is set to.
 [[nodiscard]] bool msaa();
 void set_msaa(bool on);
+// Later screen layers moved a fraction of a PSP depth step forward (PSP depth ties); on by default.
+[[nodiscard]] bool depth_ties();
+void set_depth_ties(bool on);
+// Of those, only draws that do not write depth (on by default).
+[[nodiscard]] bool depth_ties_overlays();
+void set_depth_ties_overlays(bool on);
+// Whether the screen's 2D draws may be held to drop HUD depth writes (on by default; D012: in the battle overlay).
+void set_hold_allowed(bool on);
 
 // Whether the GE pipe's list reader and drawing thread each keep a copy of the other's index, reading it
 // again only when the ring looks full or empty: in effect, and the Settings page's choice.

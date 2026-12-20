@@ -29,12 +29,17 @@ tools="$here/build-tools"
 
 if [ "${REGENERATE:-}" = 0 ]; then exit 0; fi
 
+# (Test 290) Everything this script prints also goes to vita/work/regenerate.log, kept after the build.
+mkdir -p "$work"
+exec > >(tee "$work/regenerate.log") 2>&1
+
 inputs() {
     find "$here/PortableKit/tools/codegen_main.cpp" "$here/PortableKit/src" "$here/PortableKit/include/psprecomp" \
          "$here/PortableKit/tools/inline_leaves.py" "$here/PortableKit/tools/apply_hooks.py" \
          "$here/vita/perf" "$here/vita/natives" "$here/vita/apply_hot_natives.py" "$here/vita/regenerate.sh" \
          "$here/vita/apply_hot_layout.py" "$here/vita/hot_functions.txt" \
          "$here/vita/apply_pmu_bracket.py" "$here/vita/pmu_functions.txt" \
+         "$here/vita/apply_capture.py" "$here/vita/capture_functions.txt" \
          "$here/port-src/tools/port/overlay_meta.py" "$here/port-src/port/config/dispatch-calls.txt" \
          -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.py' -o -name '*.sh' -o -name '*.txt' \) \
          ! -name 'count_blocks.py' | LC_ALL=C sort
@@ -102,14 +107,18 @@ for o in "${overlay_files[@]}"; do
         # (Whole functions in locals for the main executable only: the overlays
         # keep block mode, as checked; D012_OVERLAY_FUNCTION_LOCALS overrides.)
         export PSPRECOMP_FUNCTION_LOCALS="${D012_OVERLAY_FUNCTION_LOCALS-}"
-        # (Host addressing, test 106, was checked on the main executable: the
-        # overlays keep masking base + offset per access until they are too;
-        # D012_OVERLAY_HOST_ADDRESSING=1 turns it on for them.)
-        export PSPRECOMP_AOT_HOST_ADDRESSING="${D012_OVERLAY_HOST_ADDRESSING-0}"
+        # (Host addressing, test 106, was checked on the main executable, where
+        # it saved about 1.5 ms; on for the overlays too from test 282.
+        # D012_OVERLAY_HOST_ADDRESSING=0 turns it off for them.)
+        export PSPRECOMP_AOT_HOST_ADDRESSING="${D012_OVERLAY_HOST_ADDRESSING-1}"
         python3 "$here/port-src/tools/port/overlay_meta.py" --out "$fresh/overlays" --recompile \
             --recompiler "$tools/psp_recomp" "$D012_GAME_DIR/$o"
     )
     python3 "$here/PortableKit/tools/inline_leaves.py" "$fresh/overlays/$prefix" > /dev/null
+    # (Test 297) States of listed overlay functions captured for the rewrites' harness.
+    python3 "$here/vita/apply_capture.py" "$fresh/overlays/$prefix"
+    # (Test 289) [pmu-fn] slots on overlay functions too (the world map's objects' methods are there).
+    python3 "$here/vita/apply_pmu_bracket.py" "$fresh/overlays/$prefix" --overlay
 done
 # An overlay not regenerated keeps its corpus.
 if [ -d "$work/overlays" ]; then

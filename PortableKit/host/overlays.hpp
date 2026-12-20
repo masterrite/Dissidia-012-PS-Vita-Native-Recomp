@@ -42,4 +42,9 @@ void forget_unmatched_overlays();
 using CodeMissHook = bool (*)(psprecomp::Runtime &, psprecomp::AllegrexContext &, std::uint32_t pc);
 void set_code_miss_hook(CodeMissHook hook);
 
+// Told each time an overlay corpus is installed (its name, as in "[overlay] installed <name>", and its slot), on
+// the thread that installed it. The port uses it to say which overlay the renderer holds HUD draws in.
+using OverlayInstalledHook = void (*)(const std::string &name, std::uint32_t slot);
+void set_overlay_installed_hook(OverlayInstalledHook hook);
+
 } // namespace portablekit

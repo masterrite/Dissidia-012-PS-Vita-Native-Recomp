@@ -32,13 +32,31 @@ HOOKS = HERE / "perf" / "hooks.txt"
 # The guest function's address and the function that stands in for it.
 NATIVES = {0x0889DC30: "d012::native_0889DC30", 0x08867FEC: "d012::native_08867FEC",
            # (counters only, test 191: they return false, the generated code runs)
-           0x089B1994: "d012::native_089B1994", 0x089B2DE8: "d012::count_089B2DE8"}
+           0x089B1994: "d012::native_089B1994", 0x089B2DE8: "d012::count_089B2DE8",
+           0x0889BEB0: "d012::native_0889BEB0", 0x0889C708: "d012::native_0889C708",
+           0x0889CF04: "d012::native_0889CF04",
+           # (test 279: the model module, batch 1)
+           0x089B263C: "d012::native_089B263C", 0x089B296C: "d012::native_089B296C",
+           0x089BD534: "d012::native_089BD534", 0x089BD344: "d012::native_089BD344",
+           0x089B9150: "d012::native_089B9150", 0x089B86C4: "d012::native_089B86C4",
+           0x089B83AC: "d012::native_089B83AC", 0x089B81B4: "d012::native_089B81B4",
+           0x089B2974: "d012::native_089B2974", 0x089B2CCC: "d012::native_089B2CCC",
+           # (test 285: captured states for the harness; returns false)
+           0x0880EA20: "d012::native_0880EA20",
+           # (test 286: swing bones by hand, natives/d012_native_swing.hpp)
+           0x0880CAB4: "d012::native_0880CAB4", 0x0880D370: "d012::native_0880D370",
+           0x0880C838: "d012::native_0880C838"}
 # Natives that call other game functions get the runtime first: name(rt, ctx,
 # aot_mem_shared) (the reviewer's step 3: 0x089B1994 calls 0x089B9150).
-NATIVES_WITH_RUNTIME = {"d012::native_089B1994"}
+NATIVES_WITH_RUNTIME = {"d012::native_089B1994", "d012::native_089B263C", "d012::native_089B296C",
+                        "d012::native_089BD534", "d012::native_089BD344",
+                        "d012::native_089B9150", "d012::native_089B86C4",
+                        "d012::native_089B83AC", "d012::native_089B81B4",
+                        "d012::native_089B2974", "d012::native_089B2CCC"}
 
 UNIT = re.compile(
-    r"(void (\w+)_entry\(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, "
+    # (test 285: also a body apply_pmu_bracket.py renamed recomp_unit_N_measured, behind the [pmu-fn] wrapper)
+    r"((?:static )?void (\w+?)_(?:entry|measured)\(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, "
     r"AotFastView &aot_mem_shared\) \{\n)(.*?\n\}\n)", re.S)
 BASE = re.compile(r"local_pc - 0x([0-9A-F]{8})u;")
 
@@ -124,6 +142,65 @@ def add_natives(text, counter):
     text = UNIT.sub(hook, text)
     if changed and '#include "d012_hot_natives.hpp"' not in text:
         text = text.replace('#include "recomp_units.hpp"\n', '#include "recomp_units.hpp"\n#include "d012_hot_natives.hpp"\n', 1)
+    return text
+
+
+# Bypass: model matrices (plan.md's main project, test 283; natives/d012_matrix_bypass.hpp says what it
+# does). The generated 0x089B2DE8's two matrix blocks -- the bone loop's twelve BONE words (L_089B3E80) and
+# the WORLDN word and twelve WORLD words (L_089B3D04) -- go inside a call that writes the floats themselves
+# and returns true, or writes nothing and returns false (the switch off, an address not aligned), when the
+# generated statements run as before. A hand-written function can take over only at a function's start, and
+# these blocks are deep inside a 1,312-instruction function: so the splice, on the generated text, which must
+# be exactly what the generator writes for these instructions (the build stops otherwise).
+BYPASS_NOTE = "    // Bypass: model matrices (d012_matrix_bypass.hpp): the floats themselves, or the commands below.\n"
+
+
+def lwr_block(source, target, first):
+    """The generator's text for twelve lwr-made data words from `source`'s 4x4 to `target` + first."""
+    lines = ["    g1%d = (g2 + 0u);\n" % j for j in range(3)]
+    for row in range(4):
+        lines += ["    g1%d = (aot_mem.aot_load_word_right(%s + static_cast<std::uint32_t>(%d), g1%d));\n"
+                  % (j, source, 16 * row + 4 * j + 1, j) for j in range(3)]
+        lines += ["    psprecomp::aot_at_store32(psprecomp::aot_host(aot_ram, %s), %d, g1%d);\n"
+                  % (target, first + 12 * row + 4 * j, j) for j in range(3)]
+    return "".join(lines)
+
+
+BYPASS_BLOCKS = [
+    # (label, the generated statements, the condition the call goes in)
+    ("L_089B3E80:\n", lwr_block("g4", "g3", 0),
+     "d012::bypass::bones(aot_mem, g18, g3, g4, g19, g10, g11, g12)"),
+    ("L_089B3D04:\n", "    psprecomp::aot_at_store32(psprecomp::aot_host(aot_ram, g4), 0, g3);\n" + lwr_block("g5", "g4", 4),
+     "d012::bypass::world(aot_mem, g4, g5, g3, g10, g11, g12)"),
+]
+
+
+def add_matrix_bypass(text):
+    if "register_function(0x089B2DE8u," not in text:
+        return text
+    for label, statements, condition in BYPASS_BLOCKS:
+        at = text.find(label)
+        end_of_block = text.find("\nL_", at + len(label)) if at >= 0 else -1
+        if at < 0 or end_of_block < 0:
+            raise apply_hooks.HookError("0x089B2DE8's unit has no %s (the bypass)" % label.strip())
+        block = text[at:end_of_block]
+        if BYPASS_NOTE in block:
+            # (spliced before: the call brought up to date, should it have changed)
+            line_at = block.index(BYPASS_NOTE) + len(BYPASS_NOTE)
+            line_end = block.index("\n", line_at) + 1
+            wanted = "    if (!(%s)) {\n" % condition
+            if block[line_at:line_end] != wanted:
+                if not block[line_at:line_end].startswith("    if (!("):
+                    raise apply_hooks.HookError("0x089B2DE8's spliced block %s is not as written" % label.strip())
+                text = text[:at] + block[:line_at] + wanted + block[line_end:] + text[end_of_block:]
+            continue
+        where = block.find(statements)
+        if where < 0:
+            raise apply_hooks.HookError("0x089B2DE8's block %s is not what the bypass expects (the generator's "
+                                        "text changed?): see natives/d012_matrix_bypass.hpp" % label.strip())
+        spliced = (block[:where] + BYPASS_NOTE + "    if (!(%s)) {\n" % condition + statements + "    }\n" +
+                   block[where + len(statements):])
+        text = text[:at] + spliced + text[end_of_block:]
     return text
 
 
@@ -223,6 +300,7 @@ def plan(directory):
         text = path.read_text()
         new = add_natives(remove_test66(text), counter)
         new, _ = add_local_context(new)
+        new = add_matrix_bypass(new)
         new, used = apply_hooks.apply(new, hooks, path.name)
         placed.update(used)
         if new != text:
@@ -235,6 +313,8 @@ def plan(directory):
     present = sum(1 for name in NATIVES.values() if any(name + "(" in t for t in texts))
     if present < len(NATIVES):
         raise apply_hooks.HookError("a hand-written function's unit was not found")
+    if sum(t.count(BYPASS_NOTE) for t in texts) != len(BYPASS_BLOCKS):
+        raise apply_hooks.HookError("the bypass's blocks are not each in place once (0x089B2DE8)")
     return hooks, changes, counter[0]
 
 

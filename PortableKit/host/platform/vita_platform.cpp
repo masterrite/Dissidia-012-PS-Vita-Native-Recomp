@@ -11,7 +11,8 @@
 // tapped, the status screen: frames, the game's frame rate, how long the
 // recompiled code takes per frame, interpreter fallbacks, the renderer's
 // counts and the newest log lines. Taps on the right edge: top records the CPU
-// profile (30 s), middle logs three frames' draws, bottom takes a memory snapshot.
+// profile (30 s), middle logs three frames' draws, bottom records the GPU profile;
+// the lower left corner takes a memory snapshot.
 
 #if defined(__vita__)
 
@@ -177,7 +178,7 @@ protected:
         if (ch == '\n') {
             log_line(pending_);
             pending_.clear();
-        } else if (pending_.size() < 400u) {
+        } else if (pending_.size() < 4096u) {   // (400 until test 282: it cut [hot] lines off mid-list)
             pending_.push_back(static_cast<char>(ch));
         }
         return ch;
@@ -1147,28 +1148,31 @@ void status_screen_thread() {
             last_count_us = now;
         }
         // Front touch, in panel units (1920 x 1088, twice the screen's pixels).
-        // A tap on the left half swaps the status screen and the game's picture;
-        // a tap in the upper right corner (the screen's top right 160 x 136
-        // pixels) records the CPU profile (5 s settling, then 30 s of the game's call
-        // chains; [cpu-profile] lines); one on the right edge between
-        // the corners logs the next three frames' draws and writes their pictures;
-        // one in the lower right corner takes a memory snapshot (it writes 24
-        // MB, which holds up the game's own reads of the card: test 238's tap
-        // in battle froze the game 1.3 s). The game never sees the touch panel.
+        // A tap in the lower left corner (the screen's bottom left 160 x 136 pixels)
+        // takes a memory snapshot (it writes 24 MB, which holds up the game's own
+        // reads of the card: test 238's tap in battle froze the game 1.3 s); one
+        // elsewhere on the left half swaps the status screen and the game's picture;
+        // a tap in the upper right corner (the screen's top right 160 x 136 pixels)
+        // records the CPU profile (5 s settling, then 30 s of the game's call chains;
+        // [cpu-profile] lines); one on the right edge between the corners logs the
+        // next three frames' draws and writes their pictures; one in the lower right
+        // corner records the GPU profile. The game never sees the touch panel.
         SceTouchData touch{};
         const bool touched = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0 && touch.reportNum > 0;
         if (touched && !was_touched) {
             const int x = touch.report[0].x, y = touch.report[0].y;
             const bool corner = x >= 1600 && y < 272, lower_corner = x >= 1600 && y >= 816;
             const bool edge = x >= 1600 && !corner && !lower_corner;
+            const bool snapshot_corner = x < 320 && y >= 816;
             std::cout << "[touch] " << x << ", " << y << " (screen " << x / 2 << ", " << y / 2 << ")"
-                      << (corner ? ": CPU profile" : edge ? ": draw log and pictures" : lower_corner ? ": snapshot"
-                          : x < 960 ? ": status screen / game" : "")
+                      << (corner ? ": CPU profile" : edge ? ": draw log and pictures" : lower_corner ? ": GPU profile"
+                          : snapshot_corner ? ": snapshot" : x < 960 ? ": status screen / game" : "")
                       << std::endl;
-            if (x < 960 && portablekit::gpu::gxm::available()) g_show_game = !g_show_game;
+            if (snapshot_corner) portablekit::stall_watchdog::request_snapshot();
+            else if (x < 960 && portablekit::gpu::gxm::available()) g_show_game = !g_show_game;
             else if (corner) portablekit::bench::request_cpu_profile_here();
             else if (edge && portablekit::gpu::gxm::available()) portablekit::gpu::gxm::request_draw_log(3u);
-            else if (lower_corner) portablekit::stall_watchdog::request_snapshot();
+            else if (lower_corner && portablekit::gpu::gxm::available()) portablekit::gpu::gxm::request_gpu_profile();
         }
         // A resume: the clocks set again.
         SceAppMgrSystemEvent event{};
@@ -1638,17 +1642,24 @@ int main(int, char **) {
         namespace settings = portablekit::vita::settings;
         settings::add({"render.msaa", "4x anti-aliasing", "Smoother edges.",
                        [] { return gxm::msaa(); }, [](bool on) { gxm::set_msaa(on); }});
-        settings::add({"engine.unlit_material", "2D shapes in the game's colour",
-                       "Off: 2D shapes without their own colour are white while lighting is on (before test 244).",
-                       [] { return portablekit::gpu::unlit_material(); },
-                       [](bool on) { portablekit::gpu::set_unlit_material(on); }, false});
         // (The renderer's other switches are settled: their ways always on:
         // tests 96-120 (opaque drawing too, test 120); model vertices kept in
         // GPU memory (132-134), model list draws merged (135), EX Revenge in
         // one pass (144-149), 16-bit textures as they are (150-152), taken off
         // in graphics test 156. Off: the batch census, 4x in split frames,
         // the compiler's shadow check (its replays exact in every report,
-        // tests 129-135; its host test keeps it).)
+        // tests 129-135; its host test keeps it). Taken off the page in test
+        // 275, their ways kept: "2D shapes in the game's colour" (on since
+        // 244), "Jump tables called directly" (on since 202), the "Mark map /
+        // gateway / battle" log marks (test 66's comparison).)
+        settings::add({"engine.depth_ties", "Depth ties",
+                       "On: later layers win depth ties, as on the PSP. Off: no draw moved, to compare the ground "
+                       "at the foot of the scenery. Back on at every start.",
+                       [] { return gxm::depth_ties(); }, [](bool on) { gxm::set_depth_ties(on); }, false});
+        settings::add({"engine.depth_ties_overlays", "Overlays only",
+                       "On: only draws that do not write depth are moved. Off: every draw, as before test 278.",
+                       [] { return gxm::depth_ties_overlays(); }, [](bool on) { gxm::set_depth_ties_overlays(on); },
+                       false, "engine.depth_ties"});
         settings::add({"system.clocks", "Full speed clocks",
                        "On: CPU 444 MHz, GPU 222 MHz. Off: as the system or PSVshell sets them.",
                        [] { return g_set_clocks.load(); },
@@ -1656,10 +1667,6 @@ int main(int, char **) {
                            g_set_clocks.store(on);
                            apply_clocks();
                        }});
-        settings::add({"engine.tail_chain", "Jump tables called directly",
-                       "On: faster jumps between game functions. Off: through the dispatcher, to compare.",
-                       [] { return psprecomp::Runtime::tail_chain(); },
-                       [](bool on) { psprecomp::Runtime::set_tail_chain(on); }});
         settings::add({"system.cross_confirms", "Cross confirms",
                        "Off: circle confirms, as on a Japanese PSP. Applies at the next start.",
                        [] { return g_cross_confirms_next.load(); }, [](bool on) { g_cross_confirms_next.store(on); }});
@@ -1752,19 +1759,6 @@ int main(int, char **) {
     // The overlay modules every session needs, loaded in the background from
     // now on (after env.txt, which can turn it off).
     portablekit::preload_overlay_modules();
-    {
-        namespace bench = portablekit::bench;
-        namespace settings = portablekit::vita::settings;
-        for (const std::string scene : {"map", "gateway", "battle"}) {
-            portablekit::vita::settings::add({"bench." + scene, "Mark " + scene,
-                "Starts a timed log window when Settings closes.",
-                [] { return false; },
-                [scene](bool on) {
-                    if (!on) return;
-                    std::cout << "[bench] mark " << scene << std::endl;
-                }, false});
-        }
-    }
     // The port's start-up code (d012_portable.cpp) runs before main() and,
     // not seeing D012_INTERPRETER yet, had already turned the interpreter off.
     unsetenv("PSPRECOMP_NO_INTERPRETER");

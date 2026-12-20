@@ -17,6 +17,7 @@
 
 #include "gpu/draw_prep.hpp"
 #include "gpu/gxm_geometry.hpp"
+#include "gpu/held_depth.hpp"
 #include "gpu/texture_decode.hpp"
 #include "kernel/iso_image.hpp"
 #include "kernel/stall_watchdog.hpp"
@@ -39,6 +40,7 @@
 #include <mutex>
 #include <cmath>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1007,18 +1009,73 @@ bool load_compiler() {
     return false;
 }
 
+// The program files (the cache in the shader folder and the ones that came with the build), read once when
+// the renderer starts, by path (test 274). A program first used during play then costs no file reads on the
+// drawing thread: in test 273 the first Replay 17 stopped for 1.5 s while the drawing thread was taking
+// programs (26.8% of its time against about 5%) as the replay streamed from the same memory card.
+std::unordered_map<std::string, std::vector<std::uint8_t>> g_program_files;
+bool g_programs_preloaded = false;
+
+void preload_programs() {
+    const std::uint64_t start = now_us();
+    std::size_t bytes = 0u, count = 0u;
+    for (const char *folder : {kShaderDir, "app0:shaders"}) {
+        const SceUID dir = sceIoDopen(folder);
+        if (dir < 0) continue;
+        SceIoDirent entry{};
+        while (sceIoDread(dir, &entry) > 0) {
+            const std::string file = entry.d_name;
+            if (file.size() < 4u || file.compare(file.size() - 4u, 4u, ".gxp") != 0) continue;
+            const std::string path = std::string(folder) + "/" + file;
+            std::vector<std::uint8_t> data;
+            if (!read_file(path, data)) continue;
+            bytes += data.size();
+            ++count;
+            g_program_files.emplace(path, std::move(data));
+        }
+        sceIoDclose(dir);
+    }
+    g_programs_preloaded = true;
+    char line[160];
+    // (%u: the Vita's printf has no %zu, and a size_t it skips shifts the arguments after it)
+    std::snprintf(line, sizeof line, "%u program files read at the start (%u KiB) in %.1f ms",
+                  static_cast<unsigned>(count), static_cast<unsigned>(bytes >> 10u),
+                  static_cast<double>(now_us() - start) / 1e3);
+    log(line);
+}
+
+// A program file: the one read at the start, else (before the start's reading, or one written since) the disk.
+bool program_file(const std::string &path, std::vector<std::uint8_t> &out) {
+    if (const auto found = g_program_files.find(path); found != g_program_files.end()) {
+        out = found->second;
+        return true;
+    }
+    if (g_programs_preloaded) return false;
+    return read_file(path, out);
+}
+
+// A program first used during play that took the drawing thread over 20 ms to make ready, by name.
+void log_slow_program(const char *name, std::uint64_t start) {
+    const std::uint64_t took = now_us() - start;
+    if (!g_programs_preloaded || took < 20'000u) return;
+    char line[120];
+    std::snprintf(line, sizeof line, "%s took %.0f ms to make ready during play", name, static_cast<double>(took) / 1e3);
+    log(line);
+}
+
 // The compiled program for `source`: from the shader folder, else compiled and saved there.
 bool build_program(const std::string &name, const std::string &source, bool fragment,
                    std::vector<std::uint8_t> &out) {
     const std::string path = std::string(kShaderDir) + "/" + name + "_v" + std::to_string(kShaderVersion) + ".gxp";
-    if (read_file(path, out) && sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram *>(out.data())) == 0)
+    if (program_file(path, out) && sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram *>(out.data())) == 0)
         return true;
     // One that came with the program.
     const std::string shipped = "app0:shaders/" + name + "_v" + std::to_string(kShaderVersion) + ".gxp";
-    if (read_file(shipped, out) && sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram *>(out.data())) == 0)
+    if (program_file(shipped, out) && sceGxmProgramCheck(reinterpret_cast<const SceGxmProgram *>(out.data())) == 0)
         return true;
     out.clear();
     if (!load_compiler()) return false;
+    const std::uint64_t compile_start = now_us();
 
     SceShaccCgCompileOptions options;
     sceShaccCgInitializeCompileOptions(&options);
@@ -1052,6 +1109,13 @@ bool build_program(const std::string &name, const std::string &source, bool frag
     sceShaccCgDestroyCompileOutput(output);
     if (out.empty()) return false;
     write_file(path, out);
+    g_program_files[path] = out;
+    if (g_programs_preloaded) {   // (during play: the drawing thread waited for it)
+        char line[160];
+        std::snprintf(line, sizeof line, "%s compiled during play in %.0f ms (saved in %s)", name.c_str(),
+                      static_cast<double>(now_us() - compile_start) / 1e3, kShaderDir);
+        log(line);
+    }
     return true;
 }
 
@@ -1077,7 +1141,7 @@ void convert_shipped_programs() {
         std::snprintf(name, sizeof name, "frag_%03X", static_cast<unsigned>(key));
         const std::string file = std::string(name) + "_v" + std::to_string(kShaderVersion) + ".gxp";
         std::vector<std::uint8_t> program;
-        if (read_file(std::string(kShaderDir) + "/" + file, program) || read_file("app0:shaders/" + file, program)) continue;
+        if (program_file(std::string(kShaderDir) + "/" + file, program) || program_file("app0:shaders/" + file, program)) continue;
         if (made == 0u && failed == 0u) {
             vita::set_status("Compiling shaders (first start only)");
             log("compiling the half-precision version of the " + std::to_string(keys.size()) +
@@ -1222,6 +1286,7 @@ std::string variant_defines(std::uint32_t key) {
 Variant *variant_lookup(std::uint32_t key) {
     State &s = state();
     if (const auto found = s.variants.find(key); found != s.variants.end()) return found->second.get();
+    const std::uint64_t made_start = now_us();
     auto made = std::make_unique<Variant>();
     const std::string defines = variant_defines(key);
     char name[32];
@@ -1254,6 +1319,7 @@ Variant *variant_lookup(std::uint32_t key) {
     }
     Variant *result = made.get();
     s.variants.emplace(key, std::move(made));
+    log_slow_program(name, made_start);
     return result;
 }
 
@@ -1340,9 +1406,12 @@ SceGxmFragmentProgram *fragment_program_for(const PreparedDraw &draw, Variant &v
         return found->second;
     }
     SceGxmFragmentProgram *program = nullptr;
+    const std::uint64_t made_start = now_us();
     const int error = sceGxmShaderPatcherCreateFragmentProgram(
         s.patcher, variant.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, g_msaa, &blend,
         reinterpret_cast<const SceGxmProgram *>(s.vertex_binary.data()), &program);
+    log_slow_program(("fragment program " + hex(key) + " with blend " + hex(static_cast<std::uint32_t>(full))).c_str(),
+                     made_start);
     if (error < 0) {
         log("fragment program " + hex(key) + " with blend " + hex(static_cast<std::uint32_t>(full)) + " refused: 0x" +
             hex(static_cast<std::uint32_t>(error)));
@@ -2071,6 +2140,7 @@ GpuVariant *gpu_variant_for(const GpuKey &key) {
         last = found->second.get();
         return last;
     }
+    const std::uint64_t made_start = now_us();
     auto made = std::make_unique<GpuVariant>();
     char name[40];
     std::snprintf(name, sizeof name, "vertg_%010llX", static_cast<unsigned long long>(packed));
@@ -2109,6 +2179,7 @@ GpuVariant *gpu_variant_for(const GpuKey &key) {
     }
     GpuVariant *result = made.get();
     g_gpu_variants.emplace(packed, std::move(made));
+    log_slow_program(name, made_start);
     return result;
 }
 
@@ -2171,8 +2242,10 @@ SceGxmVertexProgram *gpu_program_for(GpuVariant &variant, std::uint32_t vertex_t
         SceGxmVertexStream stream{};
         stream.stride = static_cast<std::uint16_t>(stride);
         stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+        const std::uint64_t made_start = now_us();
         const int error =
             sceGxmShaderPatcherCreateVertexProgram(s.patcher, variant.id, attributes, count, &stream, 1u, &program);
+        log_slow_program(("vertex program for vertex type " + hex(vertex_type)).c_str(), made_start);
         if (error < 0) {
             log("vertex program for vertex type " + hex(vertex_type) + " refused: 0x" + hex(static_cast<std::uint32_t>(error)));
             program = nullptr;
@@ -2262,6 +2335,15 @@ std::atomic<bool> g_strip_wanted{true};
 constexpr float kNudgeStep = 2.0f / (64.0f * 65535.0f);  // a 64th of a PSP step, in clip depth
 constexpr unsigned kNudgeMost = 16u;
 unsigned g_nudge_writes = 0u;  // depth-writing screen draws counted this frame, at most kNudgeMost
+// (Test 276) "Depth ties" (Developer page, on at every start): off, no screen draw is moved, to see whether the
+// ground at the foot of the scenery still breaks (test 276's log: the dark rock bases come and go in frames whose
+// draws and moves are the same, the rocks moved 13/64 of a step and the ground under them 5-12/64).
+std::atomic<bool> g_depth_ties{true};
+// (Test 278) "Overlays only" (on): only draws that do not write depth are moved; depth-writing draws keep their
+// own depth (still counted). The labyrinth's rocks (depth-writing, a later scene) then stay behind the ground
+// over their bases, while a layer drawn over another without writing depth (the ground's top layers, decals)
+// still wins its ties. Off: every draw with a depth test moved, as in tests 249-277.
+std::atomic<bool> g_depth_ties_overlays{true};
 float g_depth_nudge = 0.0f;    // this draw's move, in clip depth
 
 void gpu_uniforms(const DrawCall &call, const GpuKey &k, GpuUniforms &u) {
@@ -4301,6 +4383,7 @@ bool initialize(std::string &error) {
         log("resident vertex slabs: " + std::to_string(kResidentSlabs) + " of " +
             std::to_string(kResidentSlabBytes >> 10u) + " KiB");
     }
+    preload_programs();
     if (g_half_wanted.load()) convert_shipped_programs();
     s.ready = true;
     log("ready: 960x544");
@@ -4413,6 +4496,15 @@ struct HoldRect {
 };
 std::vector<HoldRect> g_hold_rects;  // this run's candidates, while not holding
 bool g_hold_on = true, g_hold_next = false;
+// (Test 276) A frame holds only after a frame with a 3D draw. Menus draw only 2D: there holding gains nothing
+// (the GPU took 10 ms of character select's frame) and copying 1,175 draws a frame cost the drawing thread
+// 40 ms (test 276's first log, character select after a battle: busy 56 ms a frame). Before, a battle's HUD
+// left holding on and character select kept it on (its draws do lose their depth writes to a later clear),
+// while a character select reached from the title never started it.
+bool g_frame_3d = false;
+// (Test 277) And only while the port allows it: D012 allows it while the battle overlay is installed (fights and
+// the world map), not in the menus (set_hold_allowed, from d012_camera.cpp's overlay hook). On by default.
+std::atomic<bool> g_hold_allowed{true};
 std::uint32_t g_time_held_frames = 0u, g_time_unheld_draws = 0u;
 
 // A draw's vertex rectangle within its scissor.
@@ -4494,47 +4586,51 @@ void hold(const DrawCall &call, const psprecomp::GuestMemory &memory) {
     g_repeat.valid = false;
 }
 
+// A held draw's key for the depth-write decision (held_depth.hpp).
+held::Key held_key(const HeldDraw &h) {
+    const DrawCall &c = h.call;
+    const ViewportState &v = c.viewport;
+    held::Key k{};
+    k.x0 = h.x0, k.y0 = h.y0, k.x1 = h.x1, k.y1 = h.y1;
+    // Its rectangle within its scissor: a clear's and a candidate's fill by the same rule, so a rectangle
+    // inside the clear's has every pixel cleared.
+    k.sx0 = std::max(h.x0, static_cast<float>(v.scissor_x1));
+    k.sx1 = std::min(h.x1, static_cast<float>(v.scissor_x2) + 1.0f);
+    k.sy0 = std::max(h.y0, static_cast<float>(v.scissor_y1));
+    k.sy1 = std::min(h.y1, static_cast<float>(v.scissor_y2) + 1.0f);
+    k.z = h.z;
+    k.z_min = h.z_min;
+    k.candidate = h.candidate;
+    const std::uint32_t f = c.depth.function;
+    k.kind = c.clear_mode                                ? ((c.clear_flags & 4u) != 0u ? held::kClear : held::kIgnore)
+             : !c.depth.test_enabled || f == 0u || f == 1u ? held::kIgnore
+             : f == 7u                                    ? held::kGreaterEqual
+             : f == 6u                                    ? held::kGreater
+                                                          : held::kOther;
+    return k;
+}
+
 void flush_held() {
     g_hold_rects.clear();
     if (g_held.empty()) return;
-    constexpr float kMargin = 1.0f;
     // Only a later depth clear can take a draw's depth write: a draw after the last one keeps it, and the
-    // search for one never goes past it (the same decisions as looking at every later draw, without the square).
+    // search for one never goes past it. (Test 276: the decisions from held::decide, the same as test 258's
+    // search of every later draw, without its square: character select's 1,175 held draws took the drawing
+    // thread 100 ms a frame.)
     const std::size_t end = g_held_any_clear ? g_held_last_clear + 1u : 0u;
+    static std::vector<held::Key> keys;
+    static std::vector<std::uint8_t> dead_draws;
+    static held::Scratch scratch;
+    keys.clear();
+    if (end != 0u) {
+        keys.reserve(g_held.size());
+        for (const HeldDraw &h : g_held) keys.push_back(held_key(h));
+    }
+    held::decide(keys, end, dead_draws, scratch);
     for (std::size_t i = 0; i < g_held.size(); ++i) {
         HeldDraw &a = g_held[i];
         if (!a.candidate) continue;
-        bool dead = false;
-        for (std::size_t j = i + 1; j < end; ++j) {
-            const HeldDraw &b = g_held[j];
-            const DrawCall &c = b.call;
-            if (c.clear_mode) {
-                // The clear's rectangle within its scissor, and a's within a's.
-                const ViewportState &cv = c.viewport, &av = a.call.viewport;
-                const float cx0 = std::max(b.x0, static_cast<float>(cv.scissor_x1));
-                const float cx1 = std::min(b.x1, static_cast<float>(cv.scissor_x2) + 1.0f);
-                const float cy0 = std::max(b.y0, static_cast<float>(cv.scissor_y1));
-                const float cy1 = std::min(b.y1, static_cast<float>(cv.scissor_y2) + 1.0f);
-                const float ax0 = std::max(a.x0, static_cast<float>(av.scissor_x1));
-                const float ax1 = std::min(a.x1, static_cast<float>(av.scissor_x2) + 1.0f);
-                const float ay0 = std::max(a.y0, static_cast<float>(av.scissor_y1));
-                const float ay1 = std::min(a.y1, static_cast<float>(av.scissor_y2) + 1.0f);
-                // Both fill by the same rule: a rectangle inside the clear's has every pixel cleared.
-                if ((c.clear_flags & 4u) != 0u && cx0 <= ax0 && cx1 >= ax1 && cy0 <= ay0 && cy1 >= ay1) {
-                    dead = true;
-                    break;
-                }
-                continue;
-            }
-            if (!c.depth.test_enabled) continue;
-            if (!(a.x0 - kMargin < b.x1 && b.x0 - kMargin < a.x1 && a.y0 - kMargin < b.y1 && b.y0 - kMargin < a.y1)) continue;
-            const std::uint32_t f = c.depth.function;
-            if (f == 0u || f == 1u) continue;
-            const float bz = b.z_min;
-            if (f == 7u && bz >= a.z) continue;
-            if (f == 6u && bz > a.z) continue;
-            break;  // its depth test could come out otherwise: a keeps its depth write
-        }
+        const bool dead = i < dead_draws.size() && dead_draws[i] != 0u;
         if (dead) {
             a.call.depth.write_enabled = false;
             ++g_time_held_dropped;
@@ -4566,6 +4662,7 @@ void submit(const DrawCall &call, const psprecomp::GuestMemory &memory) {
             submit_draw(call, memory);
         }
     } else {
+        if (!call.through) g_frame_3d = true;
         flush_held();
         submit_draw(call, memory);
     }
@@ -4633,6 +4730,7 @@ void submit_repeat(const DrawCall &call, const psprecomp::GuestMemory &memory) {
             submit_draw(call, memory);
         }
     } else {
+        if (!call.through) g_frame_3d = true;
         flush_held();
         if (!repeat_draw(call)) submit_draw(call, memory);
     }
@@ -4669,12 +4767,28 @@ void emit_draw(State &s, const DrawCall &call, const Emit &e, std::uint64_t t3, 
     const std::uint64_t tu = draw_clock();
     stage(Stage::Uniforms);
     g_depth_nudge = 0.0f;
-    if (want == -1 && draw.depth_test) {
+    if (want == -1 && draw.depth_test && g_depth_ties.load(std::memory_order_relaxed)) {
         const float toward = draw.depth_function == 6u || draw.depth_function == 7u   ? 1.0f
                              : draw.depth_function == 4u || draw.depth_function == 5u ? -1.0f
                                                                                        : 0.0f;
         g_depth_nudge = toward * kNudgeStep * static_cast<float>(g_nudge_writes);
+        if (draw.depth_write && g_depth_ties_overlays.load(std::memory_order_relaxed)) g_depth_nudge = 0.0f;
         const bool first_scene = s.display_scenes == 0u || (s.display_scenes == 1u && s.in_scene && s.scene == -1);
+        // (test 276) The draw log: each screen draw's move, for the ground at the foot of the scenery (test
+        // 275's labyrinth log, frame 14: the nearest strip of ground missing while the draws matched the
+        // frames on either side). After the draw's own lines; a draw that repeats the last one's state has none.
+        if (g_effect_log_frames != 0u && (g_draw_log_all || !call.through)) {
+            char line[200];
+            std::snprintf(line, sizeof line,
+                          "effect draw depth: moved %u/64 of a PSP step %s (func %u, write %u, scene %s), %u vertices%s",
+                          static_cast<unsigned>(std::fabs(g_depth_nudge) / kNudgeStep + 0.5f),
+                          toward > 0.0f ? "forward" : toward < 0.0f ? "back" : "(none)",
+                          static_cast<unsigned>(draw.depth_function), draw.depth_write ? 1u : 0u,
+                          first_scene ? "first" : "later", raw ? static_cast<unsigned>(call.raw_count)
+                                                               : static_cast<unsigned>(call.vertices.size()),
+                          raw ? " (GPU)" : "");
+            log(line);
+        }
         if (first_scene && draw.depth_write && toward != 0.0f && g_nudge_writes < kNudgeMost) ++g_nudge_writes;
     }
     if (raw) gpu_uniforms(call, gpu, uniforms);  // (it keeps the last draw's when the state is the same)
@@ -5739,8 +5853,9 @@ std::string decode_cost_report(double frames) {
 
 void flip(std::uint32_t displayed_address, std::uint64_t pad_us) {
     flush_held();
-    g_hold_on = g_hold_next;
+    g_hold_on = g_hold_next && g_frame_3d && g_hold_allowed.load(std::memory_order_relaxed);
     g_hold_next = false;
+    g_frame_3d = false;
     if (g_hold_on) ++g_time_held_frames;
     State &s = state();
     if (!s.ready) return;
@@ -6630,6 +6745,27 @@ std::string take_stage_report() {
                 out += one;
             }
         }
+        // The words it read since the last report, a frame.
+        {
+            static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const double seconds = std::chrono::duration<double>(now - last).count();
+            last = now;
+            const std::uint64_t words = reader_words_take();
+            const MatrixReads matrix = reader_matrix_take();
+            const double frame_ms = perf::last_frame_ms();
+            if (seconds > 0.0 && frame_ms > 0.0 && words != 0u) {
+                const double per_frame = frame_ms / 1000.0 / seconds;
+                char line[160];
+                // (test 283) the matrix data: BONE / WORLD words read as commands, and the blocks the
+                // "Bypass: model matrices" switch gives as floats (13 words each)
+                std::snprintf(line, sizeof line, "; %.0f words a frame; matrices: %.0f words as commands, %.0f blocks "
+                              "as floats", static_cast<double>(words) * per_frame,
+                              static_cast<double>(matrix.command_words) * per_frame,
+                              static_cast<double>(matrix.blocks) * per_frame);
+                out += line;
+            }
+        }
     }
     // The three cores side by side, in ms of each frame: the game's own code, the list reader, the drawing
     // thread.
@@ -6661,6 +6797,11 @@ std::string latency_line() {
 bool gpu_vertices() { return state().ready && g_gpu_wanted.load() && !g_gpu_failed.load(); }
 
 bool msaa() { return g_msaa_wanted.load(); }
+bool depth_ties() { return g_depth_ties.load(); }
+void set_hold_allowed(bool on) { g_hold_allowed.store(on); }
+void set_depth_ties(bool on) { g_depth_ties.store(on); }
+bool depth_ties_overlays() { return g_depth_ties_overlays.load(); }
+void set_depth_ties_overlays(bool on) { g_depth_ties_overlays.store(on); }
 void set_msaa(bool on) { g_msaa_wanted.store(on); }
 
 bool pipe_index_cache() { return g_pipe_cache_now.load(std::memory_order_relaxed); }

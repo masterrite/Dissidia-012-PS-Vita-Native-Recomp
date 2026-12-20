@@ -11,6 +11,7 @@
 #include "psprecomp/runtime.hpp"
 
 #include <array>
+#include <bit>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -512,6 +513,26 @@ void profile_report(const CpuProfile &p, std::int64_t now, std::uint64_t frames_
         list += line;
     }
     std::cout << list << std::endl;
+    // Time on its own by module (the D012 rewrites compare these: a native runs inside the function it
+    // replaces, so its time stays in that function's module).
+    {
+        struct Module {
+            const char *name;
+            std::uint32_t begin, end;
+            std::uint64_t count;
+        } modules[]{{"stage collision 08897000-0889FFFF", 0x08897000u, 0x088A0000u, 0u},
+                    {"model 089B0000-089BFFFF", 0x089B0000u, 0x089C0000u, 0u},
+                    {"graphics library 0899E270-089A5FFF", 0x0899E270u, 0x089A6000u, 0u}};
+        for (const auto &[function, count] : p.self)
+            for (Module &module : modules)
+                if (function >= module.begin && function < module.end) module.count += count;
+        list = "[cpu-profile] on its own by module, ms a frame:";
+        for (const Module &module : modules) {
+            std::snprintf(line, sizeof line, " %s %.2f;", module.name, ms(module.count));
+            list += line;
+        }
+        std::cout << list << std::endl;
+    }
     // The commonest call paths (caller's caller > caller > function).
     std::vector<std::pair<std::uint64_t, std::array<std::uint32_t, 3>>> paths;
     for (const auto &[path, count] : p.paths) paths.emplace_back(count, path);
@@ -637,10 +658,11 @@ void watch_hot() {
         std::sort(order.rbegin(), order.rend());
         std::ostringstream out;
         out << "[hot] " << (current - frames) * 1000 / static_cast<std::uint64_t>(now - printed) << " fps:";
-        // The top 32 in tenths of a percent, then what the rest add up to.
+        // The top 96 in tenths of a percent, then what the rest add up to (test 282: 32, and the log cut
+        // the line at 400 characters, which hid over half the profile).
         int listed = 0;
         std::size_t shown = 0;
-        for (; shown < order.size() && shown < 32u; ++shown) {
+        for (; shown < order.size() && shown < 96u; ++shown) {
             const int tenths = order[shown].first * 1000 / samples;
             out << " " << order[shown].second << " " << tenths / 10 << "." << tenths % 10 << "%;";
             listed += order[shown].first;
@@ -714,6 +736,36 @@ void start_thread() {
     (void)started;
 }
 
+
+// (test 285) A captured state for the rewrites' harness (vita/natives/d012_capture.hpp): the registers the
+// hand-written side gives, then the guest RAM, to ux0:data/D012/state_<address>_<n>.bin. Written on the game
+// thread, at the call, so the RAM is exactly what the function starts from. The file: "D012STAT", version 1,
+// the function's address, the register count, the registers, the RAM's guest address, its length, the RAM.
+void capture_state(const psprecomp::Runtime *runtime, const std::uint32_t *registers, unsigned count,
+                   unsigned address) {
+    static int written = 0;
+    const int n = ++written;
+    char path[96];
+    std::snprintf(path, sizeof path, "ux0:data/D012/state_%08X_%d.bin", address, n);
+    const auto &ram = runtime->memory().bytes();
+    std::FILE *file = std::fopen(path, "wb");
+    if (file == nullptr) {
+        std::cout << "[capture] " << path << " could not be written: " << std::strerror(errno) << "\n";
+        return;
+    }
+    const auto word = [file](std::uint32_t v) { std::fwrite(&v, 4, 1, file); };
+    std::fwrite("D012STAT", 1, 8, file);
+    word(1u);
+    word(address);
+    word(count);
+    std::fwrite(registers, 4, count, file);
+    word(psprecomp::GuestMemory::kPhysicalBase);
+    word(static_cast<std::uint32_t>(ram.size()));
+    const bool ok = std::fwrite(ram.data(), 1, ram.size(), file) == ram.size();
+    std::fclose(file);
+    std::cout << "[capture] " << (ok ? "written: " : "FAILED: ") << path << " (" << ram.size() / 1024u / 1024u
+              << " MiB of RAM)" << std::endl;
+}
 } // namespace
 
 void note_frame() {
@@ -907,3 +959,44 @@ void request_snapshot() {
     }).detach();
 }
 }  // namespace portablekit::stall_watchdog
+
+// (test 285) d012_capture.hpp's entry point: the runtime the watchdog holds.
+extern "C" void d012_capture_state(const std::uint32_t *registers, unsigned count, unsigned address) {
+    using namespace portablekit::stall_watchdog;
+    if (const psprecomp::Runtime *runtime = state().runtime.load()) capture_state(runtime, registers, count, address);
+}
+
+// (test 297) The same capture for overlay modules, which import nothing: the runtime passes the context on
+// (CorpusHostApi::capture_state; vita/apply_capture.py places the call at a listed function's entry). Which
+// calls are written is decided here: each address's calls are counted per scene (the count starts again after
+// two seconds without a call: a loading screen or a menu between the world map and a battle), and calls 1000
+// and 3000 of each scene are captured (roughly 7 and 20 s into the map, 17 and 50 s into a battle), at most
+// six files a run: the world map and a battle in one test.
+extern "C" void d012_capture_context(const psprecomp::AllegrexContext *ctx, unsigned address) {
+    struct Count {
+        unsigned calls = 0;
+        std::chrono::steady_clock::time_point last{};
+    };
+    static std::map<unsigned, Count> counts;
+    static unsigned written = 0;
+    const auto now = std::chrono::steady_clock::now();
+    Count &c = counts[address];
+    if (c.calls != 0u && now - c.last > std::chrono::seconds(2)) c.calls = 0;
+    c.last = now;
+    const unsigned n = ++c.calls;
+    if ((n != 1000u && n != 3000u) || written >= 6u) return;
+    ++written;
+    // The registers in d012_capture.hpp's order: gpr[32], hi, lo, pc, fpr[32], fcr31, vfpu[128], vfpu_ctrl[16].
+    std::uint32_t w[32u + 3u + 32u + 1u + 128u + 16u];
+    unsigned k = 0;
+    for (const std::uint32_t r : ctx->gpr) w[k++] = r;
+    w[k++] = ctx->hi;
+    w[k++] = ctx->lo;
+    w[k++] = address;
+    for (const float f : ctx->fpr) w[k++] = std::bit_cast<std::uint32_t>(f);
+    w[k++] = ctx->fcr31;
+    for (const float f : ctx->vfpu) w[k++] = std::bit_cast<std::uint32_t>(f);
+    for (const std::uint32_t r : ctx->vfpu_ctrl) w[k++] = r;
+    std::cout << "[capture] 0x" << std::hex << address << std::dec << ", call " << n << " of this scene\n";
+    d012_capture_state(w, k, address);
+}

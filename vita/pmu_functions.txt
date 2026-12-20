@@ -5,8 +5,29 @@
 # call; the guest time on busy scenes went from 38.7 ms (test 214) to 40.2-41.5 ms (215 on) when these
 # brackets came in, about 490 pairs a frame on the map). So only functions called a few times a frame:
 # 0x08867FEC (321 calls a frame), 0x0889BEB0 (71), 0x089B2DE8 (43) and the non-function 0x08841604 out.
-0x0883C2E8
-0x089B1994
-0x0880EA20
-0x088D16F4
-0x08992C28
+# (Test 287) 0x0883C2E8 split by subtree (the standing rule in vita/natives/PLAN_CORES.md): its largest
+# callees, direct and through the object's method table at +1348 (tables 0x089C6A20, 0x089C7030, 0x089C7248,
+# 0x089C76A8, 0x089C7C78, 0x089C8AD8; 0x0880EA20 above is reached through 0x088281E0).
+# (Test 288) Five that never ran on the map (0x08827AC0, 0x08851078, 0x08815330, 0x0880496C, 0x08828248)
+# swapped for direct callees not yet measured.
+# (Test 289) Test 288 measured 0x0886E5D0, 0x08831DBC, 0x0882F664, 0x08833404, 0x088A98B4, 0x0882F784,
+# 0x08831360 and 0x0883D074 at 0.7% of the frame or less each: their slots go to the world map's objects'
+# methods in the menu overlay (six of the map's ten objects; table offsets +24, +48, +56, +64, +232; the +352
+# one, 0x08B35118, is not a function in the overlay's corpus).
+0x08B37604 battle
+# (Test 291) Slots whose question is answered taken out (each costs about 2,000-2,500 cycles a call): kept
+# 0x0883C2E8 (the object pass, total), 0x0880EA20 (swing, finished this round), 0x0886AB1C and 0x089B1994,
+# 0x08B37604 (the next target).
+# (Test 296) 0x0880EA20 finished (test 295's check: 11,170 calls, 0 different) and 0x0883C2E8's total
+# measured: both out. Left: 0x089B1994, 0x0886AB1C and 0x08B37604, the next targets.
+# (Test 296) 0x08B37604 is the battle overlay's (the world map runs with the battle overlay installed: test
+# 295's log, "installed battle" before the world map; in the menu overlay that address is a return point
+# inside another function). Its static subtree is 1,226 functions, about 68,700 instructions, 188 indirect
+# calls: far too large to rewrite whole, so (the standing rule) its largest callees get slots first, by
+# static subtree: 0x08A64400 (725 functions, 38,883 instructions), 0x08B3526C (584, 28,163), 0x08ACC874 (114,
+# 5,952), 0x08831360 (main program, 101, 3,742), 0x08B39024 (48, 2,507), 0x08B36D2C (64, 2,180), 0x08B39630
+# (25, 1,184), 0x08A6307C (25, 1,048).
+0x08A64400 battle
+# (Test 297) Test 296's split: 0x08A64400 holds 60% of 0x08B37604 (10.6% of the map's frame, 5.2% of the
+# battle's); the others under 2.5% (0x08B3526C) or 1%. Kept: 0x08B37604 and 0x08A64400, the baseline for the
+# rewrite. 0x089B1994 and 0x0886AB1C out (rewritten earlier, tests 222-279; measured).

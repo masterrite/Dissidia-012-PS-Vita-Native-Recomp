@@ -4,6 +4,797 @@ What each graphics test changed. The build logs only its number
 (`build: graphics test N`, from `PortableKit/host/platform/vita_build.hpp`); this file
 holds the rest. Newest first.
 
+## Test 297 (0x08A64400 captured for its rewrite; collision callbacks counted)
+
+Made on test 296.
+
+- **Test 296's result** (log 2f25631f), share of the frame with callees, map / battle: 0x08B37604 17.3% /
+  9.6%; of that 0x08A64400 10.6% / 5.2% (18.5% stalled on data, 111k instructions a call) and 0x08B3526C
+  2.5% / 1.4%; the other six callees under 1%. 0x08A64400 is the next rewrite (PLAN_CORES.md, item 1). The
+  six small slots are taken out; 0x08B37604 and 0x08A64400 keep theirs.
+- **Overlay state capture.** An overlay imports nothing, so CorpusHostApi gains capture_state and switch_on
+  (corpus ABI 10; every overlay is regenerated). vita/apply_capture.py wraps each function listed in
+  vita/capture_functions.txt (now 0x08A64400, battle overlay) so its entry passes the context to the host;
+  stall_watchdog.cpp writes calls 1000 and 3000 of each scene (the count restarts after two seconds without
+  a call), at most six files, as ux0:data/D012/state_08A64400_N.bin. Each one is a short freeze.
+- **switch_on(id)**: the module's way to read a setting; id 0 is "Hand-written" (d012_camera.cpp). Used by
+  the rewrite that follows.
+- **difftest** builds the main corpus and the battle overlay's as one library, so the captured states can
+  be replayed here.
+- **[collision] line**: calls a frame of the three hand-written collision queries (0x0889BEB0, 0x0889C708,
+  0x0889CF04) and how many pass a callback, for plan.md's collision item. Removed once read.
+- apply_capture.py and apply_pmu_bracket.py find the entry-id case anywhere in the unit (a function already
+  wrapped by the other script was missed).
+
+## Test 296 (swing bones finished and its check taken out; 0x08B37604 split by its callees)
+
+Made on test 295.
+
+- **Test 295's result** (log f055172a): the check compared 11,170 calls over a world map and a replay battle,
+  0 different (69 not compared: the generated code cut off by the call depth limit). The rewrite of
+  0x0880EA20 stays; it is finished.
+- **Taken out**, all of it measuring or checking for swing bones and of no further use: the check
+  (native_0880EA20_check, its runtime hook, the "Check: swing bones" setting), the [swing] and [swing-check]
+  log lines and their counters, the [objects] line and d012_object_tally.hpp (test 288; it printed nothing
+  since its hook went in 291), the VFPU file's trace and per-helper ("lean", test 291's stiff capes) modes,
+  and the performance-counter slots for 0x0880EA20 and 0x0883C2E8. The capture helper (d012_capture.hpp)
+  stays for the next rewrite's check. Every captured state (58) replays identically on the PC after the
+  change, with the rewrite running (20 us a call against 34 us for the generated code, host -O1).
+- Settings files keep working: the removed setting is taken out of vita_settings.ini at the next start.
+- **0x08B37604 is the battle overlay's, not the menu overlay's.** The world map runs with the battle overlay
+  installed (test 295's log: "installed battle", then the world map); in the menu overlay that address is a
+  return point inside another function, so the earlier reading of it (132 functions, about 4,250
+  instructions) was of the wrong code. In the battle overlay it is a per-character update (5-6 calls a frame
+  on the map, 2 in a battle), with a static subtree of 1,226 functions and about 68,700 instructions: too
+  large to rewrite whole. Its eight largest callees get [pmu-fn] slots to find the subtree that holds the
+  time: 0x08A64400, 0x08B3526C, 0x08ACC874, 0x08B39024, 0x08B36D2C, 0x08B39630, 0x08A6307C (battle
+  overlay) and 0x08831360 (main program).
+- vita/apply_pmu_bracket.py: a line of vita/pmu_functions.txt can name an overlay ("0x08B37604 battle"); the
+  slot is then placed in that overlay only (overlays share their load address). Checked on the battle overlay
+  recompiled here: all 8 battle slots placed; none in the menu overlay.
+- The plan's order (PLAN_CORES.md, the user): the game code rewrites first, then the display-list bypass.
+
+## Test 295 (swing bones: the check no longer compares cut-off runs)
+
+Made on test 294.
+
+- **Test 294's result** (log and swing_check files, 2 captures): the rewrite gave the same result both times
+  on the Vita. The generated code did not reach its return inside the check either time (v0 0x200, v1
+  0x09AF0000; nodes from 7 on and from 10 on left as they were): the runtime's chain of calls stops at depth
+  48, so when 0x0880EA20 is entered deep in a chain the generated code is cut off partway and the game goes
+  on with it afterwards. The check compared that half-done result with the rewrite's finished one. Its
+  second run differed too, from a slot of the frame below sp that the game's code reads before writing it,
+  which the cut-off first run had left changed. The captures replay identically here (the full run).
+- The check now counts such calls apart ("not compared" in the [swing-check] line) and compares only the
+  calls the generated code finished. The second runs and swing_check_N.bin are gone.
+- The [swing] line no longer lists "first frame" and "node not initialized" (covered since 291).
+
+## Test 294 (swing bones: the Vita's own check results written out; build scripts)
+
+Made on test 293.
+
+- **Test 293's result** (log 64af0837): 14,120 calls checked, 162 different (1.1%), first at node 7's x
+  (byte 2576). The cape looks the same as the game's with everything on; the user's comparison of the real
+  291, the Vita store version and PPSSPP shows the game's cape never wraps around the body. What is left is
+  the 1.1% that differs bit for bit, which replays can't have.
+- **The captures already hold every register** (VFPU and its control registers included: 212 words), and
+  they still give identical results here. So on a difference the check now also runs both ways a second
+  time from the same start, and writes ux0:data/D012/swing_check_N.bin beside state_0880EA20_N.bin: the
+  regions the call writes, what they held before, the rewrite's and the generated code's results from both
+  runs, and the return values. That says which side differs on the Vita from what it gives here, and whether
+  either side gives something else on a second run from the same start (something changing what the call
+  reads while it runs).
+- **Build scripts** (no change to the game): build.bat and update-d012-build-lines.bat copy the source into
+  Ubuntu by content and give changed files the current time. They kept the package's file dates before, so
+  an older package built after a newer one kept the newer one's compiled code (290 and 291 rebuilt after 293
+  both said 293). The update script also deletes its build folder when the test number changes, says which
+  package and test it builds, and deletes the old VPK beside it first.
+
+## Test 293 (swing bones: the VFPU registers at the return as the game's code leaves them)
+
+Made on test 292.
+
+- **Test 292's result** (log c032e734): 8,190 calls checked against the generated code, 27 different
+  (0.3%), each first at node 6's x (byte 2208 of what the call writes). The two states captured give
+  identical results here, on the PC and in an ARM emulator in the Vita's float modes (flush to zero,
+  default NaN), the generated code with and without the sub-natives, and with the stack below the frame
+  filled with junk. So those 27 come from something a captured state doesn't hold: most likely another
+  thread writing what 0x0880EA20 reads between the check's two runs. A difference that rare can't make the
+  cape stiff every frame.
+- **The registers at the return**: since 291 the rewrite left the VFPU registers as they were at the
+  entry, where the generated code leaves its last values; if later game code reads them, that matches a
+  cape wrong all the time and a check (which compares memory) that sees almost nothing. This build keeps one
+  VFPU file for the whole call again, copied in and back (d012_vfpu_local.hpp; D012_VF_LEAN gives 291's).
+  Host instructions a call: 1,118k (capture 1), against 772k lean and 2,911k generated. Identical on the 52
+  states and the two from 292.
+- The user's report on 292: with "Check: swing bones" on the cape still looked wrong, although the
+  generated code's result was the one kept. In 292 the check ran the generated 0x0880EA20 with the hand-
+  written 0x0880CAB4, 0x0880D370 and 0x0880C838 still hooked inside it, and those (291's way) left the VFPU
+  registers untouched too. In 291, swing bones off turned all of them off and the cape was right. Both fit
+  the registers as the cause.
+- The check now runs the generated code alone: the three hand-written pieces stay out while it runs
+  (g_swing_checking).
+- "Check: swing bones" is on at every start, as in 292.
+- A REGENERATION.
+- **The test:** a battle. Turn the character around a few times with the check on (15 s), then turn the
+  check off and turn around again (15 s): does the cape wrap the body as with swing bones off? Send the
+  log.
+
+## Test 292 (check build: is the swing rewrite what the game computes in play?)
+
+Made on test 291.
+
+- **Test 291's result** (log 8ec3ba4c): coverage complete (every call whole by hand on the map and in
+  battle, the paused frames aside), fps higher, but capes look wrong with "Hand-written: swing bones" on:
+  turning, the cape doesn't wrap the body, it moves like cardboard; off, it's right. Test 286 (contact and
+  settling handed back to the generated code, the full VFPU register file kept) looked right. All 52 states
+  are identical in difftest, so play reaches something they don't: either a path computed differently
+  (most likely the contact paths, new in 291, which is what wraps the cape round the body), or the VFPU
+  registers at the return, which 291 no longer sets as the generated code does.
+- **"Check: swing bones"** (Settings, Developer; on by default in this build, back on at every start):
+  every call covered runs the rewrite, keeps what it wrote, puts the memory back, runs the generated code,
+  and compares (the nodes, C+48's vectors, C+60/61, the gust slots and rand, each node's bone matrix, v0,
+  v1). The generated code's result is the one kept, so the cape should look right. The [swing-check] line
+  gives the calls checked, how many differed, and the byte of the first difference; the first two calls
+  that differ are captured (ux0:data/D012/state_0880EA20_N.bin, the whole RAM: a few seconds each) for
+  difftest --state here.
+  - Differences counted, cape right: a path computed differently; the captured states find it.
+  - No differences, cape right: the VFPU registers at the return (the generated code sets them in this
+    build).
+- From now on every rewrite comes with such a check, on in the build that brings it (the standing rule in
+  vita/natives/PLAN_CORES.md).
+- Slower than 291 while the check is on (both run). A REGENERATION.
+- **The test:** in a battle, turn the character around a few times with swing bones on, for 30 s. Send
+  the log and the state_0880EA20_*.bin files from ux0:data/D012/ (they hold game RAM: they stay with us).
+
+## Test 291 (0x0880EA20 finished for what play reaches; measuring cut back)
+
+Made on test 290.
+
+- **Test 290's result** (log 584e3479; world map 76-238 s): the overlay slots measure. 0x08B37604 (the menu
+  overlay's object class, method +24, six objects) is 16.1% of the frame with its callees (16.2% stalled,
+  177k instructions a call): the largest piece left. 0x0883C2E8 is now accounted for to about 3.5% of the
+  frame. Map fps (27.2 average, lowest 24.7) above every build before the swing rewrite (280-283: 25.4-26.7
+  average, lowest 23.6-24.7), with 13 slots of measuring in the build.
+- **0x0880EA20 by hand, now also** (vita/natives/d012_native_swing.hpp):
+  - 0x0880D370's contact paths: a capsule reaching a node no longer hands the call back. With the parent
+    outside the capsule, the tangent point (0x0880CEB4 with 0x0880CE88, 0x0880BEC0, 0x08868C14,
+    0x089A47CC); with it inside, the projection (unless the node has no partner or bends less than the
+    limit).
+  - Nodes not yet initialized (the settling pass: placed at rest, or turned by at most +360 a frame toward
+    it and aimed), and the first frame.
+  - Still on the generated code (never seen in the [swing] counts): the paused frame, a local rotation to
+    rebuild, stiffness (0x0880C430 takes its frame step from a register left over from the caller), the
+    drift helpers.
+  - Checked: 52 states identical in --abi mode (the two captures; angle limits; wind; capsules scaled
+    1.5-40x; nodes placed inside capsules, with lengths shortened; nodes aimed at the centre; first frame;
+    settling in each state, turning and not), and 0x0880CEB4 alone on 400 random machine states (both of
+    its branches). Planted faults caught in each new path.
+- **No VFPU register file kept** (d012_vfpu_local.hpp, D012_VF_SCOPE): a tracing build (D012_VF_TRACE)
+  recorded, on all 52 states and 400 random calls of 0x0880CEB4, every lane a helper reads before writing
+  it. None of the 128 lanes is ever read that way (only the condition register, in VCMP's merge), so
+  nothing passes from one of the game's helpers to the next through the VFPU. Each helper now gets its own
+  scratch file that the compiler keeps in registers; the 512-byte copy in and out and the stores of every
+  intermediate are gone. The vectors the generated code stages in its stack frame (the parent's position,
+  the parent-relative matrix, the root's inverse, the aimed matrix) stay in locals. D012_VF_EXACT keeps the
+  old single file, for checking. The VFPU registers at 0x0880EA20's return are no longer the generated
+  code's (nothing reads them: the [vf-trace] result above, and difftest's --abi).
+  - Host instructions, one call, -O3: capture 1 (8 nodes) 2,911k generated, 1,038k in test 286, 772k now
+    (-73% from the generated code); capture 2 (14 nodes) 4,666k, 1,711k, 1,268k (-73%). What is left is
+    mostly the game's own arithmetic: the 4x4 products (19%), the saturation in its normalizations, the
+    dot products, square roots and arc sines.
+  - Checked again: 52 states and the 400 random calls identical.
+- **Measuring cut back**: [pmu-fn] slots only on 0x0883C2E8, 0x0880EA20, 0x0886AB1C, 0x089B1994 and
+  0x08B37604 (vita/pmu_functions.txt); the [objects] hook at 0x0883C2E8 taken out (its question is
+  answered).
+- A REGENERATION.
+- **The test:** on the world map at the usual spot, "Hand-written: swing bones" on 15 s, off 15 s, on 15 s;
+  then one battle with it on. Send the log. Kept if the game thread is lower in both on windows than in the
+  off window, nothing looks different, and in battle the [swing] line shows the calls run whole by hand.
+
+## Test 290 (overlay slots that measure)
+
+Made on test 289.
+
+- **Test 289's result** (log 12315ca0; world map 56-246 s): the overlay slots measured nothing. The
+  user's overlay corpus has the brackets (units 0083, 0084, 0086), but the menu overlay is built as a
+  module of its own (PortableKit.cmake, PORTABLEKIT_OVERLAY_MODULE_MIN_SIZE) that imports nothing, so the
+  weak d012_pmu_begin/d012_pmu_end stay null there and the brackets do nothing. The main program's slots as
+  in 287-288 (0x0883C2E8 48.7%; 0x0886AB1C 12.4%; 0x089B1994 8.9%; 0x0880EA20 8.6%; 0x0883AF80 3.1%;
+  0x08831994 2.1%).
+- **The fix**: the runtime passes the counters to the corpora. CorpusHostApi gains measure_begin and
+  measure_end (corpus ABI 9; runtime.cpp forwards them to d012_pmu_begin/d012_pmu_end), CorpusRuntime
+  gains measure_begin()/measure_end(), and apply_pmu_bracket.py's overlay brackets call those. Checked:
+  the menu overlay generated here takes 5 slots, idempotent; the bracketed unit, runtime.cpp and difftest
+  compile.
+- **regenerate.sh** saves what it prints to vita/work/regenerate.log.
+- A REGENERATION (the corpus ABI changed: everything is compiled again).
+- **The test:** the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+## Test 289 (the world map's objects' methods, in the menu overlay)
+
+Made on test 288.
+
+- **Test 288's result** (log 7f1ffb28; world map 45-140 s): the [objects] line shows ten objects a frame
+  in 0x0883C2E8. Four are of a class in the main program (methods 0x08831360, 0x0883D074, 0x08831698,
+  0x088316A0, 0x08837CAC, 0x088316A8, 0x08833404). Six are of a class in the menu overlay: +24 0x08B37604,
+  +48 0x08B2D3BC, +56 0x08B2D524, +64 0x08B37BCC, +232 0x08B2E864, +352 0x08B35118. The five new slots
+  measured 0.1-0.2% of the frame each (0x0886E5D0, 0x08831DBC, 0x0882F664, 0x08833404, 0x088A98B4). The
+  rest as in 287 (0x0883C2E8 49.9%; 0x0886AB1C 12.8%, 0x089B1994 9.4% inside it; 0x0880EA20 8.5%;
+  0x0883AF80 3.1%; 0x08831994 2.0%). So the ~21% not yet accounted for is in the overlay class's methods
+  (or 0x0883C2E8's own body).
+- **[pmu-fn] slots on overlay functions**: apply_pmu_bracket.py now also runs on each overlay's corpus
+  (regenerate.sh, --overlay). An overlay's unit holds many functions, so its entry is bracketed only for
+  the listed addresses, known by the entry id the runtime passes or by ctx.pc; a function it can't find is
+  reported and skipped. Checked on the menu overlay generated here from OVL_MENU_APP.ELF: 5 slots placed
+  (0x08B35118 is not a function in that corpus), idempotent, the unit compiles with the VitaSDK at -O3.
+  The overlay methods take the slots of eight measured at 0.7% or less (vita/pmu_functions.txt; 13 of 16).
+- A REGENERATION.
+- **The test:** the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+## Test 288 (where the rest of 0x0883C2E8's time goes)
+
+Made on test 287.
+
+- **Test 287's result** (log a7c51187; world map 46-143 s): 0x0883C2E8 49.0% of the frame with its callees
+  (14.7% stalled on data). Measured inside it: 0x0886AB1C 12.7% (18.6% stalled; 0x089B1994's 9.3% is inside
+  it, 22.3% stalled), 0x0880EA20 8.4%, 0x0883AF80 3.1%, 0x08831994 2.0%, 0x08831360 0.7%, 0x0883D074 0.5%,
+  0x0882F784 0.2%. About 21% of the frame unaccounted for. 0x08827AC0, 0x08851078, 0x08815330, 0x0880496C
+  and 0x08828248 never ran on the map. Battle: 0x0880EA20 0.59 of about 2 calls a frame whole by hand; 0.82
+  handed back (capsule contact), 0.61 not covered (a node not initialized).
+- **The [objects] line** (vita/natives/d012_object_tally.hpp, a hook at 0x0883C2E8's entry that only counts):
+  the 24 functions 0x0883C2E8's objects have most often at the eight method-table offsets it calls through
+  (+24, +40, +48, +56, +64, +176, +232, +352), a frame. Their tables are not all in the main program, so
+  they can't be read from it.
+- **[pmu-fn] slots**: the five that never ran on the map swapped for 0x0886E5D0, 0x08831DBC, 0x0882F664,
+  0x088A98B4, 0x08833404 (direct callees and the main tables' +176 function).
+- A REGENERATION (vita/natives and pmu_functions.txt changed).
+- **The test:** the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+## Test 287 (0x0883C2E8 split by subtree; why swing calls aren't covered)
+
+Made on test 286.
+
+- **Test 286's result** (log b9ad55a4; world map, same spot, on 70-156 s, off 180-201 s, on 218-305 s): kept.
+  - 0x0880EA20 a call: 255k / 414k / 254k cycles, 107k / 231k / 107k instructions; 8.6% / 13.2% / 8.8% of
+    the frame. Core 0: 14.91 / 15.49 / 14.45 M cycles a frame; game thread 35.10 / 36.88 / 33.78 ms; fps
+    27.9 / 27.0 / 28.8. The rule (1 ms lower in both on windows) met: 1.8 and 3.1 ms. Picture right.
+  - Coverage: on the map 4.95 of 5 calls a frame whole by hand, 0.05 handed back. In battle 0.39 whole,
+    0.74 not covered, 0.56 handed back a frame (0x0880EA20 is 2.5-3.5% of the frame there).
+- **0x0883C2E8 split by subtree** (the standing rule): eleven more [pmu-fn] slots (16 of 16), on its largest
+  callees, direct and through the object's method table at +1348 (six tables in the main program; each
+  object's calls at table offsets 24, 40, 48, 56, 64, 176, 232, 352): 0x0883D074, 0x08827AC0, 0x0883AF80,
+  0x08851078, 0x08831360, 0x08831994, 0x08815330, 0x0880496C, 0x08828248, 0x0886AB1C, 0x0882F784
+  (vita/pmu_functions.txt). 0x0880EA20 is one of its callees (through 0x088281E0). Each slot costs about
+  2,000-2,500 cycles a call, so this build's frame times run a little higher than 286's.
+- **The [swing] line** gives the reasons: not covered (paused, first frame, a node not initialized, a local
+  rotation to rebuild, stiffness, drift helper, other) and handed back (capsule contact, fmodf). Checked
+  again on the 16 states: identical.
+- A REGENERATION (vita/natives and pmu_functions.txt changed; ccache keeps it short).
+- **The test:** the world map at the usual spot (four enemies) for 30 s, then one battle (any). Send the log.
+
+## Test 286 (0x0880EA20, swing bones, by hand)
+
+Made on test 285.
+
+- **0x0880EA20 by hand** (vita/natives/d012_native_swing.hpp; "Hand-written: swing bones", Settings,
+  Developer, on, back on at every start). The whole subtree in plain C++ with no runtime calls inside:
+  the frame loop, the bone lookups, 0x0880C31C, 0x0880C5A4, 0x0880D370 (with 0x0880BF5C), 0x0880C838 (with
+  0x0886808C, 0x0880C150 and fmodf), 0x0880CAB4, 0x08867FEC and the vector helpers, the VFPU work on a local
+  copy of its registers (the library's exact operations).
+- Covered: a running frame (step above 0) after the first, every node initialized, no local rotation to
+  rebuild, no stiffness, no drift helper. Wind included: the gust slots (C+56) and their draws from the
+  game's rand (0x09AF8B00) when the wind strength (C+12) is above 0. Anything else runs the generated
+  code. Where a capsule reaches a node, or fmodf would see a value that is not finite, the call puts back
+  everything it wrote and the generated code runs the call.
+- Checked with difftest --state --abi on test 285's two captures and six variants of them (every node's
+  angle limits narrowed, across the +-pi seam, at random: the clamping and fmodf run) and eight more with wind
+  (strength above 0; slots whose time has run out, running, of length 0; two rand seeds): identical (calls,
+  ABI registers, every RAM byte above the stack). Planted faults are caught: one velocity 1 ulp off, rand's
+  increment off by one.
+- Host instructions for one call (callgrind, the subtree's units at -O3): capture 1 (8 nodes) 2,911k
+  generated, 1,038k by hand (-64%); capture 2 (14 nodes) 4,666k, 1,711k (-63%). The subtree was about 13% of
+  the game thread on the world map (test 284's [pmu-fn]).
+- **The [swing] line** (every PMU window): the switch, and 0x0880EA20's calls a frame run whole by hand, not
+  covered, and handed back.
+- The capture hook is off (D012_CAPTURE_SWING turns it back on).
+- A REGENERATION (vita/natives changed; ccache keeps it short).
+- **The test:** on the world map at the usual spot (four enemies), "Hand-written: swing bones" on 15 s, off
+  15 s, on 15 s. No replay. Send the log. Kept if the game thread is at least 1 ms a frame lower in both on
+  windows than in the off window, and the picture is right (capes, hair and cloth move as before). The
+  [swing] line shows how many calls were covered.
+
+## Test 285 (captured states for the 0x0880EA20 rewrite)
+
+Made on test 284.
+
+- **Test 284's result** (log 205853aa): the switch works, and the game's code reads the menu's switch.
+  - The bypass covers 16 bone blocks and 10 world blocks a frame on the world map. The other 269 bone blocks
+    a frame go to sub-lists (12 BONE words and a RET, called), which it can't reach.
+  - The list reader reads about 280 blocks a frame even with the switch off: blocks written while it was on,
+    in lists the game keeps and runs again (the game reuses its display lists across frames).
+  - On and off look the same on the map: frame 37-42 ms either way, list reader 28.6-34.0 on, 29.3-30.6 off.
+  - Dropped from the plan (the reviewer's rule: one or two milliseconds at most). It stays in, on; no more work
+    on it.
+- **Captured states** (vita/natives/d012_capture.hpp, PortableKit/host/kernel/stall_watchdog.cpp): the 3,000th
+  and 3,001st calls of 0x0880EA20 write the whole machine state at entry (registers, VFPU, guest RAM) to
+  ux0:data/D012/state_0880EA20_1.bin and _2.bin. The game stops for the few seconds the files take; this build
+  is for capturing, not for measuring.
+- **difftest --state FILE** (PortableKit/tools/difftest): runs the captured function from that state in two
+  builds (the generated code, and the one with the rewrite) and compares every call, register and RAM byte:
+  the bit-exact check plan.md asks for, on real data rather than made-up states (which don't get far into
+  0x0880EA20: its inputs are a character's chain of bone records).
+- apply_hot_natives.py: a hand-written function can now be hooked behind the [pmu-fn] wrapper
+  (apply_pmu_bracket.py renames the body recomp_unit_N_measured).
+- A REGENERATION (vita/natives changed; ccache keeps it short).
+- **The test:** the world map for about a minute (the captures come about 25 s in: a pause of a few
+  seconds). Send ux0:data/D012/state_0880EA20_1.bin and state_0880EA20_2.bin (zipped: about 2 x 64 MB,
+  mostly zeros), and the log.
+
+## Test 284 (why test 283's switch did not turn the bypass off)
+
+Made on test 283. Nothing changes in what the game or the reader do; this build adds counts.
+
+- **Test 283's result** (log dd1edbfd): the switch didn't work as an on/off. With "Bypass: model matrices"
+  off, the list reader still read about 88% as many matrix blocks as with it on. For example, in battle
+  about 215 blocks a frame off against 245-250 on; on the results screen 220 off against 236 on. Only the
+  difference (about 30 a frame in battle) went back to commands. So none of the three replays ran without
+  the bypass, and test 283's on/off/on doesn't measure it. For the record, every replay ran at 28.27 fps,
+  with the list reader at 30.1, 29.6 and 29.9 ms; the rule (1 ms lower with it on) wasn't met either way.
+- What the code says: both calls read the switch on every block (checked in the VitaSDK's code for unit
+  0107), and no other code writes the marker. So the blocks read with the switch off are either copies of
+  words written while it was on (the game reusing its own list words), or the generated code reading a
+  different switch from the menu's.
+- **The [bypass] line** (every PMU window, next to [split]) settles which:
+  - the switch's state;
+  - per frame, bone blocks written as floats, left as commands because the switch is off, left as
+    commands for an address or number, and in sub-lists (the drawer's other mode, never bypassed); world
+    blocks the same way;
+  - whether the switch the game's code reads is the menu's (both addresses printed).
+  If the game's code writes no blocks with the switch off while the reader still reads them, the game
+  copies list words it wrote before (the reviewer's check 3: it reuses its lists).
+- The splice now hands the bone loop's mode to the call (to count the sub-list bones); the call declines
+  it as before. The test adds that mode: 200,000 cases, 0 differ; 15 of 15 planted faults caught.
+- A REGENERATION (vita/natives changed; ccache keeps it short).
+- **The test:** on the world map, the switch on for 15 s, then off for 15 s (Settings, Developer). No replay.
+  Send the log.
+
+## Test 283 (the model-matrix bypass; the settings page cleaned up)
+
+Made on test 282.
+
+- **"Bypass: model matrices"** (plan.md's main project; Developer page, on, back on at every start). The game's
+  model drawer (0x089B2DE8) writes each bone matrix as a BOFS word and 12 BONE words, and each world matrix as a
+  WORLDN word and 12 WORLD words, each data word the command and the float's top 24 bits (lwr from the float's
+  address + 1). With the switch on, the same 13 words hold a port marker (a NOP with tag 0xA6, the kind and the
+  number command's value) and the 12 floats, already truncated to 24 bits; the list reader takes them into
+  its matrix in one step instead of 13 trips through its loop. Same size and place, so the list pointer, the
+  room checks and every address the game keeps into the list are unchanged; the registers the game's code
+  leaves (t2-t4) are made as before.
+  - Game side (vita/natives/d012_matrix_bypass.hpp; vita/apply_hot_natives.py): the two blocks inside the
+    generated 0x089B2DE8 (the bone loop at 0x089B3E80, the world matrix at 0x089B3D04) are wrapped in a call
+    that writes the floats and returns true, or writes nothing and returns false (switch off, an address not
+    4-aligned, a number over 0x7FFF), when the generated statements run as before. A hand-written function
+    can take over only at a function's start, and these blocks are inside a 1,312-instruction function, so
+    the splice works on the generated text; it must match exactly what the generator writes for those
+    instructions, or the build stops.
+  - Not covered: bone matrices of models drawn through sub-lists (bit 17 of the submesh's +40: 12 BONE words
+    and a RET, reached by CALL). Their blocks have no number word to hold a marker, so they stay commands.
+  - List reader (PortableKit/host/gpu/ge_state.cpp, GeState::kMatrixTag): the marker and the 12 floats do
+    exactly what the 13 commands do: the number command through handle_command, then each word as the BONE
+    or WORLD case does it, with the data word the game would have written. That includes the registers, the
+    write index, the state versions (by change and on every write), and ending a pending merged draw before a
+    bone block (as BOFS did; a world block does not, as WORLDN did not). If the stall address falls inside a
+    block, the reader stops at the marker and reads the block again later. The compiler shadow records the
+    commands the floats stand for.
+  - The [reader] line adds the matrix data a frame: words read as BONE/WORLD commands, and blocks read as
+    floats. These show how much the bypass covers.
+- **Checked** (vita/natives/tests/matrix_bypass_test.cpp, matrix_bypass_test.sh):
+  - Game side: 200,000 random cases (matrices of any bits: NaN, infinities, denormals, -0; aligned and
+    unaligned addresses; numbers that fit and that do not; switch on and off) against the generated
+    statements. Results: t2-t4 identical; the marker and the truncated floats exactly where the commands
+    were; nothing else written; declined exactly when it must.
+  - Reader side: 12 seeds of random lists (1,500 items each; called sub-lists with merged strips, skinned
+    draws with 1-8 weights, bone and world matrices, three-quarters of them as blocks; the drawer's
+    sub-list bones; port markers). Each run in 16 configurations: versions by change or on every write,
+    every draw's state filled or not, merging on or off, read in one go or in pieces with the stall
+    anywhere. 192 runs, 162,292 draws: every draw identical (its state byte for byte, bone matrices,
+    versions, vertices, indices), with the same merging.
+  - Planted faults: 14 of 14 caught (8 in the reader, 6 on the game side).
+  - PortableKit's ge_version, compiler_shadow and merge_draws tests pass.
+  - VitaSDK -O3: unit 0107 with the splice, ge_state.cpp, gxm_renderer.cpp and d012_camera.cpp compile
+    with no new warnings.
+- **What it can gain** (said before building it, from earlier logs): test 273 read all matrix words in one
+  loop and took 3.6-4.7% (about 1-1.4 ms a frame) off the list reader on the map. The game thread's share
+  is at most the encoding work in 0x089B2DE8 (1.7-1.9 ms a frame for the whole function, everything it
+  calls included), and the bypass doesn't remove that work: it stores truncated floats instead of command
+  words, at about the same cost. The frame is held by the game thread (34-39 ms), not the reader (29-31 ms).
+- **What the game could see**: the words inside those blocks in its own list memory. Nothing found reads
+  them back, but that isn't proven. The replay check below covers it: a replay that reads list memory
+  back and gets floats instead of commands would come out different.
+- **Settings page cleaned up**: taken off the Developer page, their settings kept: "Hand-written:
+  animation" (on since 279), "Second core: animation" (off: slower in tests 280 and 281), "Hand-written:
+  model drawer" (off: test 279's rule failed). Their lines go from vita_settings.ini at the next start.
+- A REGENERATION (vita/natives and apply_hot_natives.py changed; ccache keeps it short).
+- **The test** (rule fixed before): Replay 17 three times, from the start to the results screen, with
+  "Bypass: model matrices" on, off, on (set it in the menu before each replay starts). For each replay, the
+  mean of the [cores] windows from the first full battle window to the window before the end spike, as in
+  this test's comparison of 280-282. Keep it if the list reader's ms a frame is at least 1 ms lower with it
+  on than off in both pairs and the game thread's ms is not higher by more than 0.3 ms. Every replay must
+  end the same way, and the picture must be right (characters posed and placed as with it off).
+
+## Test 282 (plan.md: the quick fixes)
+
+Made on test 281. Follows plan.md's "Quick fixes", in its order.
+
+1. **"Second core: animation" off**: the frame was slower with it in test 281. Its default is off and it is
+   no longer saved in vita_settings.ini (a saved "on" from 281 would have kept it on): it starts off every
+   time.
+2. **guest-store-alias.patch: tried, not taken.** Applied as given, it changes what the generated code
+   computes. The difftest (PortableKit/tools/difftest), the eight hottest units including the model module
+   (0107-0110, 0024, 0046, 0053, 0091), built at -O3 before and after the patch, 717 functions, 16 trials
+   each, --no-chain: 0x089B2974 differs (RAM written differently), deterministically (each build against
+   itself: 0 differ). Narrowed down:
+   - with -fno-strict-aliasing the patched build matches the original (so it is the aliasing the patch
+     gives the compiler, as intended, reaching something it should not);
+   - the patch's write_lef alone: 0 differ; its write_le16/write_le32 alone: differs;
+   - not the float loads (read_lef as a 32-bit integer load plus bit_cast: still differs) and not the
+     unaligned typedef (the plain union instead: still differs);
+   - not only accesses the PSP cannot make: with every random word the difftest makes 4-byte aligned (a
+     copy of the difftest), 0x089B2974 still differs (trial 5 of 2,000).
+   The exact store and load that change order are not found yet. Since replays depend on bit-exact results
+   (plan.md's rule for rewrites), the patch is not in this build; it is kept in vita/experiments/.
+3. **D012_OVERLAY_HOST_ADDRESSING on** (vita/regenerate.sh: default 1; 0 turns it off): the overlays now
+   use host addressing as the main executable has since test 106 (about 1.5 ms saved there). Not checked
+   with the difftest here: the overlays' generated code (vita/work) is not in this workspace.
+4. **[hot] line longer**: the log kept at most 400 characters of a line, which cut each [hot] line partway
+   through its 32 entries (and its "and N more, X% together" end); now 4,096 characters, and the top 96.
+
+## Test 281 (the animation's worker: chunks, awake through the update)
+
+Made on test 280.
+
+- **What 280 showed** (its log, Replay 17): with "Second core: animation" on, 0x089B1994 took 89,000-95,000
+  cycles a call on the game's core ([pmu-fn]), off 80,000-80,500: about 12% slower, the rule failed. The
+  [split] line: 10.4 of 16.5 calls a frame shared (the rest had a channel that calls out; no call held back by
+  type 3), about 54 groups a call, the worker taking 19% of them. Costs on the game's core: two atomic
+  operations a group on lines both cores write (about 108 a call), a pre-pass over the channels and the
+  context's copy (instructions a call 44,000 to 47,000), and a worker mostly asleep: the update's calls come
+  further apart than its 400 us of spinning, so each call woke it again.
+- **Changes** (d012_split.hpp): groups taken in chunks (an eighth of a call's groups at a time, 2 for fewer
+  than 16): about 16 atomic operations a call instead of 108; no count of finished groups (the wait for the
+  worker to leave already covers it: test 280's planted fault showed it); the worker's count added once a job;
+  the fields each thread writes on their own cache lines; the worker spins 4 ms after a job instead of 400 us,
+  so it stays awake through the update (it is below audio and file I/O on core 3, which preempt it).
+- **Checked**: mode 13 again, seeds 1-4, both evaluation paths, 7,000 cases, 4,800 shared, about 30,000
+  groups by the worker: 0 differ; ThreadSanitizer 600 cases, about 3,100 worker groups, no report. On the
+  PC a 56-channel call by hand takes 2-3 us, too short for a second core to pay (4.8-7.6 us split): only the
+  Vita's 200 us calls can show whether it does.
+- **The test** (the rule fixed before): Replay 17, "Second core: animation" on, off, on, each for at least two
+  [pmu-fn] lines in the same stretch: keep it if 0x089B1994's cycles a call with it on are below the "off"
+  window's both times. The [split] line's worker share says how much of the work moved.
+
+## Test 280 (the animation's channels on two cores)
+
+Made on test 279.
+
+- **"Second core: animation"** (new, Engine settings, under "Hand-written functions", on): a call of
+  0x089B1994 shares its channels with a worker thread on core 3 and returns when both are done
+  (d012_split.hpp; vita/natives/PLAN_CORES.md says why inside the call: the game reads the pose right after
+  0x0886AB1C, so the work cannot run on past the call). The channels are grouped by bone (in blend modes
+  other than 0 a channel updates its bone's slots, so a bone's channels stay in order on one thread); each
+  group is taken by whichever thread reaches it first, so with the worker asleep or busy the game thread does
+  them all. A call is shared only when it has at least 8 channels and 2 bones, none of its channels can call
+  0x089B9150 (a call there can stop short and hand the loop to the generated code), and all are of
+  interpolation types 0, 1, 2 or 4: type 3 and the types above 4 read what the channel before them left
+  (found here: their results change with the order), so a call with one runs in order as before.
+  The worker: core 3 (the user core 2 where refused), priority 0x70 (below audio and file I/O on that core),
+  spins 400 us after a job for the next (they come in bursts in the update), then sleeps; the game thread's
+  FPSCR with each job. Results in memory are the sequential run's; the scratch the calling convention does
+  not keep (VFPU registers, hi:lo, the FPU condition) holds the game thread's last channel.
+- **[split] line** (every 5 s, next to [anim]): calls shared a frame, their groups, groups the worker took,
+  and calls run in order by reason (a channel could call out; a channel's type; too small).
+- **Checked** (tests/model_test.cpp mode 13: the whole of 0x089B1994, generated against native with the worker
+  on its own thread, spinning so it takes groups): seeds 1-3, both evaluation paths (the hand-written and the
+  generated statements), 6,000 cases, 4,800 shared, about 29,000 groups taken by the worker: 0 differ (memory,
+  v0, v1, the s and f20-f31 registers, the calls). ThreadSanitizer: 450 cases, 2,300 worker groups, no
+  report. Planted faults: 5 of 6 caught (the other, not waiting for the last group, gives the same result:
+  the wait for the worker to leave covers it).
+- **"Hand-written: model drawer" off by default**: test 279's rule failed (Replay 17, 0x089B2974 1.17 /
+  1.13 / 1.28 ms with it on, off, on). The code stays (its reads and writes are known, for the plan).
+- **The test**: Replay 17, CPU profiles with "Second core: animation" on, off, on, the same stretch each
+  time: keep it if 0x089B1994's own time and the frame are lower in both "on" windows. The [split] line says
+  how many calls were shared; animations must look as with it off.
+
+## Test 279 (the model module by hand, batch 1: the animation path)
+
+Made on test 278.
+
+- **d012_native_model.hpp** (new), "Hand-written: animation" (Engine settings, under "Hand-written
+  functions", on): 0x089B296C (0x089B263C with flags 0xFFF), 0x089B263C (an object's attachments and
+  motions: the chosen motion alone, or the blend: the fade, the weights toward the chosen one, each motion by
+  its share of the running sum, the rest to record[count]), 0x089BD534 (an attachment's clip time and the
+  frame in its channels' run tables), 0x089BD344 (a channel's value into the attachment, by the jump table
+  at 0x089D26A8), 0x089B9150 (0x089B1994's other channels: 0x089B86C4, then 0x089B83AC or 0x089B81B4) and
+  0x089B86C4 (such a channel's keys into a block of four-component groups: the key search from the cursor,
+  the time wrapped by the format's modes (0x089B7DF0), then by type the key's values, lerp, Bezier, slerp, or
+  per component the cubic in time (0x089B7F8C) and its Bernstein weights).
+  Also 0x089B83AC (a value into a bone by kind: the lerp, slerp and Euler angles by the table at 0x089D21AC, and
+  kinds 66, 67, 71) and 0x089B81B4 (a value into a material color, kinds 130-136 and 152).
+  Calls between them go straight to the hand-written functions (the hooks); v0, hi:lo, the VFPU registers, the
+  stack frame and the callee-saved registers as the generated code leaves them.
+- **Checked** (tests/model_test.cpp, model_test.sh): each against its generated function, the callees a stub of
+  the test's own that logs every call (target, a0-a3, f12, f13, sp, ra) and changes the fields read again
+  after a call. 0x089B263C, 0x089BD534, 0x089BD344, 0x089B9150: 20,000 random cases a seed, seeds 1-3, 0 differ.
+  0x089B86C4: 110,000 cases (seeds 1-4; half and float keys, types 0-5, the wrap modes, 0-8 keys, 0-12
+  components, NaN and infinite values, any cursor), 0 differ, memory, v0, hi:lo, the 128 VFPU lanes and the
+  prefixes compared; 0x089B7F8C and 0x089B7DF0 alone 300,000 cases each, 0 differ. Planted faults: 0x089B263C
+  7 of 8 caught (the eighth gives the same result), 0x089BD534 7 of 9 (the other two give the same result: a
+  16-bit store), 0x089BD344 6 of 6, 0x089B9150 3 of 3, 0x089B86C4 and its helpers 16 of 19 (two of
+  them by the native never returning: the test hangs; the other three give the same result). VitaSDK -O3 compile of the units holding
+  them, hooks applied, and of d012_camera.cpp. 0x089B83AC: 80,000 cases, 0 differ, 10 of 10 faults caught;
+  0x089B81B4: 80,000 cases, 0 differ, 11 of 11 faults caught.
+- **What the map's profile says** (test 278): 0x089B296C 2.39 ms a frame with what it calls, 0x089B1994 2.36
+  of it on its own; the functions above take the other 0.03 ms. So this test changes no frame time measurably:
+  it is the animation path written by hand around 0x089B1994 (which tests 274-277 wrote), and the check is
+  that animations stay right.
+- **"Hand-written: model drawer"** (new, Engine settings, under "Hand-written functions", on): 0x089B2974 (the
+  skeleton's bone matrices: the root quaternion's rotation, then per bone the parent's matrix, scale,
+  translation, the rotation rows from the quaternion and vmmul; 0.43-0.51 ms a frame on its own in Replay 17)
+  and 0x089B2CCC (whether a bone is another's ancestor, up the parent chain; 0.31-0.57 ms).
+  0x089B2974 runs the library's own VFPU operations (so the same rounding) on a local copy of the VFPU
+  registers: the generated code works on ctx.vfpu, which the compiler must assume every guest store can
+  change, so it loads lanes again after each store. In the Vita build the native is 1,124 instructions with
+  331 loads and 315 stores, the generated function 1,733 with 487 and 512. On the PC test machine the two take
+  the same time (0.43 us a 12-bone call), where the extra loads cost little; the Vita's core is in order, so
+  measure. 0x089B2CCC reads the bones' base once (the generated code reads it, and its saved ra, each step);
+  its time is the chain of dependent loads, which stays.
+  Checked: 0x089B2974 110,000 random skeletons (0-12 bones, parents and roots, the given-matrix, scale and
+  identity flags, NaN and infinite values), 0 differ, memory, v0 and the 128 VFPU lanes compared; 0x089B2CCC
+  90,000 cases, 0 differ. Planted faults: 0x089B2974 13 of 14 caught (the other, not copying the prefixes
+  back, gives the same result: they end at their defaults), 0x089B2CCC 4 of 4 (one by never returning).
+- **Batch 2 (the model drawer, 0x089B46F8 > 0x089B4480 > 0x089B2DE8) is not in this test.** 0x089B2DE8 is
+  about 1,100 instructions of GE command building with the VFPU matrix helpers 0x089BA200-0x089BA430 inlined;
+  the only gain a rewrite can give is the same local-VFPU change as 0x089B2974's. This test measures whether
+  that change gains anything on the Vita: if 0x089B2974 gets faster with the switch on, 0x089B2DE8's matrix
+  work gets the same treatment next; if not, neither will.
+- **The test**: Replay 17 profiles on, off, on ("Hand-written: model drawer"): 0x089B2974 and 0x089B2CCC's
+  own time a frame, and the frame. Keep the switch if both are lower with it on in both "on" windows.
+
+## Test 278 (depth ties for overlays only)
+
+Made on test 277.
+
+- **The user** (test 277): in the labyrinth, "Depth ties" off fixed the ground at the foot of the scenery. In
+  Replay 20 the EX Burst background moves with it on and off; the ground flickers with it off and for one frame
+  with it on. The replay deviation did not come back (map, battle, Replay 17). Test 277's CPU profiles of
+  Replay 17 compare different parts of one replay (off 1080-1185 s, on 1257-1327 s): 35.7 / 38.7 / 36.3
+  against 36.1 / 39.2 ms a frame; not a pair. The moves cost the GPU nothing.
+- So the moves are needed for layers in one plane (Replay 20's ground) and wrong for depth-writing scenery
+  drawn later (the labyrinth's rocks, moved 13/64 of a step against 5-12/64 for the ground over their bases).
+- **gxm_renderer.cpp, "Overlays only"** (Developer page under "Depth ties", on, back on at every start): only
+  draws that do not write depth are moved (by the depth-writing draws counted before them, as before); a
+  depth-writing draw keeps its own depth and is still counted. Off: every draw moved, as in tests 249-277.
+  The draw log's "moved N/64" is now the draw's own move.
+- **The rule (fixed before the test)**: the labyrinth's ground at the foot of the scenery whole and Replay 20's
+  ground as with test 277's "Depth ties" on, the EX Burst background moving. Kept (on by default) if so;
+  otherwise the draw logs of both say which layers need what.
+
+## Test 277 (no held draws in menus; 0x089B1994's last channels by hand; a "Depth ties" switch)
+
+Made on test 276.
+
+- **Test 276's log** (map, a labyrinth fight, a custom battle, Replay 17): character select reached from the
+  title held nothing (0% of frames; up to 956 2D draws a frame drawn at once, the drawing thread 3-16 ms a
+  frame). Reached after a battle it held every frame: the battle's HUD had left holding on, and character
+  select kept it on, its draws losing their depth writes to a later clear (1,175 a frame); the drawing thread
+  56 ms a frame (test 275: 140-176 ms; test 276's decisions took the search out, the copies of the held draws
+  stayed). Over the rule's 33 ms.
+- **Holding tied to the battle overlay**: overlays.cpp tells a hook each time it installs an overlay
+  (`set_overlay_installed_hook`); d012_camera.cpp's hook allows holding (gxm::set_hold_allowed) only while the
+  installed overlay is "battle" (fights and the world map), not "menu". And a frame holds only after a frame
+  with a 3D draw (`g_frame_3d`). In fights nothing changes.
+- **0x089B1994 by hand for every channel** (d012_native_089B1994.hpp, `evaluate_rare`, called from
+  `evaluate_native` for what part 2c left to the generated statements; on the map 16-35 channels a frame):
+  - float keys: the key search on float times (stride 4n + 4), in caller-saved registers, the s registers kept;
+  - type 2, cubic keys (half and float): per component a value, an in and an out tangent; a Bezier through
+    key, key + out, next + in, next (control points scaled by the T prefix's 3, the weights through quad 1's
+    swizzles 0x14/0xEE, vtfm4 of M_36);
+  - type 3 (five words a component): the search with its stride, C000 kept;
+  - kinds 73/74, Euler angles: the half angles' cosines and sines, their products, q6 + q7 with the lanes of
+    q7 the order negates; then as kind 75;
+  - kind 75 weighted: the slerp from the bone's quaternion to the value by the weight (the key slerp's code).
+  The common channels keep test 274's code (single key 227, slerp 765, lerp 430 instructions a call on the PC,
+  as before). Only a VFPU prefix pending at the start still declines to the statements; the [anim] line's
+  "declined" counts those (expected 0).
+- **Checked** (tests/native_eval_test.cpp, now with types 2 and 3 laid out as their strides, and two NaNs counted
+  the same): seeds 1-4, 30,000 cases each, 0 differ from the generated statements in memory, the 128 VFPU
+  registers, the VFPU control, hi, lo and the s registers; per seed about 3,800 float-key, 3,500 half cubic,
+  500 float cubic, 4,100 type 3, 5,500 Euler and 6,000 weighted-quaternion cases. Five planted faults caught
+  (2,510-3,928 differ each). VitaSDK -O3 compile of the unit holding it.
+
+- **"Depth ties"** (Developer page, on, back on at every start; gxm::set_depth_ties): off, no screen draw is
+  moved. Test 276's draw log at 434.7 s: the dark bases of the rocks show through the ground in one frame and
+  not in the next, with the same draws and the same moves in both (the ground's layers 5-12/64 of a PSP step,
+  the rocks of the later scene 13/64). The switch shows whether the moves are the cause.
+- **The rule (fixed before the test)**: character select after a battle at 30 fps with the drawing thread under
+  33 ms a frame; a fresh start straight into Replay 17 plays as before; on the map the [anim] line says
+  declined 0. Kept if so. "Depth ties": the user's look at the labyrinth ground with it off and on.
+
+## Test 276 (character select's held draws decided without the square; test 275's animation change out)
+
+Made on test 275.
+
+- **Character select at 10 fps** (test 275's log after a labyrinth fight, 569-620 s): the game 0 ms a frame,
+  the GPU 10 ms, the drawing thread busy 140-176 ms a frame with 9-10 ms of it in draws. That screen holds
+  1,172-1,175 2D draws a frame (`HUD (2D draws held ...)`), every one losing its depth write to a depth clear
+  at the end, so test 258's search (flush_held) went through every later held draw for each one: about 690,000
+  steps a frame over a 1 MiB array. The drawing thread's time grew with the square of the held draws: 341 held,
+  30 ms; 629, 96 ms; 986, 140 ms; 1,172, 175 ms.
+- **held_depth.hpp** (new): the decision as a function of each held draw's key (its rectangles, depths and
+  kind). `decide()` asks, per run of draws between two depth clears, whether any draw could stop the search
+  (the least depth of those testing greater-or-equal and greater, and whether any tests otherwise); only
+  when one could does it search draw by draw (`dead_exact()`, test 258's loop). flush_held builds the keys and
+  takes its decisions from it. Same decisions: tests/held_depth_test.cpp, 3 seeds of 20,000 random runs
+  (5.2 million decisions, a third of them losing the depth write), 0 differ from test 258's loop (copied into
+  the test) or from `dead_exact()`; four planted faults caught (87, 8,181, 1,467 and 1,313 differ).
+  Character select's shape on the PC: 4.8-5.5 us a frame against 1.54-1.59 ms for test 258's loop.
+- **The draw log** (gxm_renderer.cpp, emit_draw): each 3D screen draw (every screen draw in a tap's log) gets a
+  line "effect draw depth: moved N/64 of a PSP step ..." with its depth function, depth write, scene and
+  vertex count. Test 275's labyrinth draw log, frame 14: the nearest strip of ground is missing from the first
+  screen scene on (draw_log_14_pass_1 to _4), with dark 8-pixel blocks along triangle edges; frames 13 and 15
+  are whole. The three frames draw the same textures in the same order (frame 14 has two more depth-writing
+  ground draws in the first scene: 14 against 12 and 17), so the difference is in how the renderer drew
+  them; the move each got is the first thing the next log shows.
+- **Test 275's animation change taken out** (it failed its rule). The world map, the setting on, off, on:
+  0x089B1994's own 4.79, 3.88, 3.88 ms a frame; the rule wanted it 5% lower with it on in both pairs. Gone: the
+  inline half conversion, the key prefetch, the "Animation: fast halves and key prefetch" setting, bit 4 of
+  `d012_fast_mask`, tests/half_test.cpp. d012_native_089B1994.hpp, native_eval_test.cpp, pmu.cpp and
+  d012_camera.cpp are test 274's again; tests/anim_bench.cpp stays.
+- **Replay 17**: started fresh and played straight away, it plays as before (test 275's log1, the animation
+  change on). It changed once after the map and a labyrinth fight (log2); not again with either setting off,
+  nor after. The GRAPHICS heap (7.5 MiB) runs out in every Replay 17, and how far depends on what came before:
+  in log2 a 368,504-byte block found 357 KiB at most and came from the extra memory. Not tied to any change.
+  The replay check is a fresh start straight into Replay 17.
+- **The rule (fixed before the test)**: character select after a labyrinth fight, the `rendering on its own
+  core` line: busy under 33 ms a frame with over 1,000 held draws, and the same picture. Kept if so.
+
+## Test 275 (0x089B1994: fast half conversion and the next channel's keys prefetched)
+
+Made on test 274 (no stop in its first Replay 17; no program logged as slow).
+
+- **Why**: on the world map 0x089B1994 is the largest single function, 4.1-4.2 ms a frame of its own time,
+  ~1,100 channels a frame, all evaluated by hand since test 270. The PMU puts it at IPC 0.62 with 29% of its
+  cycles stalled on the data cache; on the PC, each half went through a call (`vfpu_expand_half_bits`).
+- **d012_native_089B1994.hpp**, behind bit 4 of `d012_fast_mask` (Engine settings "Animation: fast halves and
+  key prefetch", on by default):
+  - a half with a normal exponent converts inline by shift and add (the zero, subnormal, infinity and NaN
+    cases still go through `vfpu_expand_half_bits`);
+  - while channel N is evaluated, the first 64 bytes of channel N+1's keys are prefetched, as the bone
+    already was.
+- **Checked on the PC**: all 65,536 halves (with high bits set) give the same bits as `vfpu_expand_half_bits`
+  (tests/half_test.cpp); tests/native_eval_test.cpp, seeds 1-3, 30,000 cases each, half of them on the new
+  path: 0 differ against the statements; faults 1-3 caught. Instructions a call (tests/anim_bench.cpp,
+  callgrind): single key 234 -> 222, slerp 802 -> 768, lerp 458 -> 431 (3-6% fewer). The prefetch only shows
+  on the Vita.
+- **pmu.cpp**: `d012_fast_mask` is 16 | 8 | 4; the [anim] line names the new state.
+- **The Settings menu cleaned up** (rows no longer used; their ways kept as they were by default):
+  - Developer page: "2D shapes in the game's colour" (on since test 244) and "Jump tables called directly"
+    (on since test 202) taken out, with the "Mark map", "Mark gateway" and "Mark battle" log marks (test 66's
+    comparison; vita/perf/compare_test66.py, which read them, deleted).
+  - Developer page measurements: "Test world map drawing" and "Test renderer changes" taken out (last used
+    around tests 92-120). "Record CPU profile" and "Record GPU profile" stay.
+  - A saved value of a removed row is dropped from vita_settings.ini at the next start, as before.
+- **The rule (fixed before the test)**: on the world map, the setting on/off/on in 30-second CPU profile
+  windows. Kept if 0x089B1994's own ms a frame is at least 5% lower with it on in both pairs; otherwise taken
+  out.
+
+## Test 274 (shader programs read at the start; slow ones logged)
+
+Made on test 273 (its matrix runs taken out: see below).
+
+- **Why**: test 273's first Replay 17 stopped for 1.48 s (1853.4 s: "every thread waiting", the game in host
+  code waiting on the renderer, audio running dry) while the drawing thread spent 26.8% of that stretch on
+  "its programs" (about 5% normally). The later replays did not stop. There is no ux0:data/D012/shaders folder,
+  so nothing was compiled: every program came with the build, read from app0:shaders the first time each was
+  used in the session, on the drawing thread, while the replay streamed from the same memory card. (The
+  likeliest cause, not proven: the renderer did not time it.)
+- **gxm_renderer.cpp**: every program file (the cache folder, then app0:shaders: 98 files, 396 KiB) read once
+  when the renderer starts ("N program files read at the start" in the log); during play a program costs no
+  file read. A program first used during play that takes over 20 ms to make ready (its file, a compile, or the
+  shader patcher's fragment or vertex program) is logged with its name and time; a compile during play is
+  logged too.
+- **Test 273's matrix runs taken out** (they failed its rule). On the world map, runs on/off/on in 30-second
+  profile windows: the list reader 28.62 / 29.70 / 28.30 ms a frame, 3.6% and 4.7% lower with them on (the
+  rule wanted 10%), 24.44 / 24.60 / 24.52 fps. The map reads ~64,000 words a frame, 42% of them matrix words,
+  and is held by the game thread (39 ms of game code in a 40.8 ms frame). Gone: the run loop in ge_state.cpp,
+  the "List reader matrix runs" setting, `GeState::state_words()` and tests/reader_bench.cpp. Kept: the
+  [reader] line's words a frame.
+- The map's game code in that log, on its own by module (ms a frame): model 7.7-7.9 (0x089B1994 4.1-4.2 with
+  ~1,100 channels a frame already by hand, 0x089B2DE8 1.7-1.9, 0x089B2974 1.1-1.2), graphics library 4.1,
+  collision 2.7; 0x08867FEC about 2.0.
+- A short build: no file in the fingerprint changed since 273's package.
+
+## Test 273 (the list reader reads matrix runs in one loop)
+
+Made on test 272 (kept: the collision module measured -45% to -52% of its own time, 2.0-3.5 ms a frame off;
+no visible change in two replays).
+
+- **Why**: test 272's log, Replay 17: the list reader at 25-36 ms of its core a frame (over 33 at the peaks:
+  the game waits on sceGeListSync there), 53-58% of it reading command words, 700-860 draws a frame. The game's
+  model drawer (0x089B2DE8) writes each bone as BOFS and 12 BONE words and the world matrix as WORLDN and 12
+  WORLD words, so most of a model's words are matrix data, which the reader took one word at a time through
+  its whole loop (the page check, the merge check, the shadow check, the dispatch).
+- **ge_state.cpp**: a run of BOFS / BONE / WORLDN / WORLD words is read in one loop while it stays in the page
+  and short of the stall; each word does exactly what its one-word case does (a bone word still ends a
+  pending merged draw first). Off while a called list is being recorded for the compiler shadow or a list is
+  traced. Switch: Engine settings "List reader matrix runs" (on). `GeState::state_words()` for the tests.
+- **gxm_renderer.cpp**: the [reader] line adds the words read a frame and the share read in matrix runs.
+- **tests/reader_bench.cpp** (new, CMake target portablekit_reader_bench): a battle-like frame (800 draws in
+  called lists, two thirds skinned with 4-11 bones, merged draws before a world matrix) read with runs on and
+  off: the draws (their matrices, versions, counts), the registers, the matrices, the write positions and
+  the versions compared, with stalls anywhere (inside runs too), merging on and off, versions by change and
+  by write. 160 lists, 0 differ. Planted faults all caught: no flush before a bone word in a run (80 of 160),
+  the bone index masked to 6 bits (160), the stall ignored in a run (127), the world matrix's version not
+  moved by WORLDN (80), the world matrix's last value dropped (160). On the PC the frame's reading went from
+  0.57-0.68 ms to 0.36-0.39 ms (about 1.6x); the Vita's figure is this test's.
+- **d012_camera.cpp**: the "List reader matrix runs" setting.
+- Regenerates: vita/natives/tests/collision_test.cpp and .sh changed after 272's first package (the harness's
+  default VFPU prefixes, NaNs compared as NaNs, the speed bench), and that folder is in the fingerprint; the
+  natives themselves are 272's. ccache keeps it short. VitaSDK -O3 compile of the three changed files: no
+  warnings at the build's settings.
+- **Measuring** (rule fixed before the run): Replay 17 from the same point three times: "List reader matrix
+  runs" on, off, on, watching the [cores] line's list reader ms a frame (every 5 s) over the same stretch
+  (the 30 s a CPU profile covers, upper right tap, to mark it). Kept if the list reader's ms a frame is at
+  least 10% lower with runs on than off in both pairs. The [reader] line's words a frame and matrix share say
+  how much of the list is matrix data: the next step (the drawer writing a marker and a packet instead of the
+  words, or fast cases for other commands) goes where that points.
+
+## Test 272 (the stage collision module written by hand)
+
+Made on test 271. The collision module's three queries rewritten (natives/REWRITE_COLLISION.md). In test 270's
+profiles they took about 2.9 ms a frame with what they call (0x0889BEB0 2.3, 0x0889C708 0.6).
+
+- **natives/d012_native_collision.hpp** (new), three natives behind "Hand-written functions" (on):
+  - 0x0889BEB0, the ray test against the stage's collision grid (the battle camera's collision step, the
+    ground probe and others), with the box test 0x088735E4, the face test 0x0889DC30 (test 203's arithmetic
+    as a plain function), the hit record 0x088972C4, 0x0889740C, 0x0889D934 and the vector helpers in it.
+  - 0x0889C708, the sphere test (called through 0x088978C4 / 0x08897924), with the sphere-against-face test
+    0x0889DDBC and the cell test in it.
+  - 0x0889CF04, the movement against the stage (steps no longer than the radius, up to five contacts a step,
+    the two-plane case, the final ray back to the start), calling the other two as plain functions.
+  The generated code made a runtime call per cell, per face and per vector operation, moved everything
+  through the VFPU and kept every vector in its stack frame; the natives keep them in locals. A query with a
+  callback keeps the generated code.
+- **apply_hot_natives.py**: 0x0889BEB0, 0x0889C708 and 0x0889CF04 added to NATIVES.
+- **stall_watchdog.cpp**: the CPU profile adds a line of time on its own by module (stage collision
+  08897000-0889FFFF, model 089B0000-089BFFFF, graphics library 0899E270-089A5FFF), for this test's rule.
+- **natives/tests/collision_test.cpp, collision_test.sh** (new): the generated functions against the natives
+  on random stages, rays, spheres and movements, bit for bit (v0, pc, sp, s0-s8, f20-f31, C400/C410/C420,
+  memory). x86 -O1 and -O3, ARM cortex-a9 -O3: 0 differ (numbers in REWRITE_COLLISION.md). Fourteen planted
+  faults, all caught.
+- Regenerates (vita/natives is in the fingerprint); ccache keeps it short. VitaSDK -O3 compile of the two
+  changed units: no warnings.
+- **Measuring** (rule fixed before the run): Replay 17 from the same point three times: "Hand-written
+  functions" on, off, on, a CPU profile (upper right tap) each time. Kept if the collision module's time on its
+  own (the [cpu-profile] module line for 0x08897000-0x0889FFFF) with them on is at least 30% below the off run
+  in both pairs, and the camera and the fighters' footing look the same (no camera through walls, no one
+  sinking, floating or passing through walls). Otherwise they go. (Off turns off the other natives too; the
+  module's own figure is what is compared.)
+
+## Test 271 (the lower right tap records the GPU profile; the snapshot on the lower left)
+
+Made on test 270.
+
+- **Test 270's log**: four CPU profiles (Replay 17 x3, Replay 20). Replay 17: the game thread 35.7 ms of a 38.3 ms
+  frame, the drawing thread idle 40%, the display queue 1.2% of its time: limited by the game's code. Replay 20:
+  the game thread 27.9 ms of 35.8, the game waiting 5.3 ms a frame on the renderer, the display queue 9.2%: held
+  after the CPU (GPU or display); no GPU timing in this log (gpu n/a).
+- **vita_platform.cpp**: lower right corner (x >= 1600, y >= 816 panel units): request_gpu_profile() (was the
+  snapshot); lower left corner (x < 320, y >= 816): the memory snapshot; the rest of the left half still swaps
+  the status screen and the game. Upper right: the CPU profile; right edge: the draw log.
+- VitaSDK -O3 compile of vita_platform.cpp: no warnings. No regeneration.
+
 ## Test 270 (the upper right tap records the CPU profile; the hand-written evaluation always on)
 
 Made on test 269.

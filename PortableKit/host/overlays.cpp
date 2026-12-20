@@ -343,6 +343,8 @@ void prepare_window(Runtime &runtime, std::uint32_t slot_start, std::uint64_t in
     }
 }
 
+OverlayInstalledHook g_overlay_installed_hook = nullptr;  // (set_overlay_installed_hook)
+
 bool install_overlay_for(Runtime &runtime, std::uint32_t pc) {
     const auto [slot_start, slot_end] = code_range_of(pc);
     if (slot_start == 0u) return false;
@@ -374,6 +376,7 @@ bool install_overlay_for(Runtime &runtime, std::uint32_t pc) {
                   << " ms\n";
         prepared_overlays().insert(corpus.hash);
         if (overlay_parking() && overlay_prepare()) prepare_window(runtime, slot_start, corpus.hash);
+        if (g_overlay_installed_hook != nullptr) g_overlay_installed_hook(corpus.name, slot_start);
         return true;
     }
 
@@ -486,6 +489,7 @@ bool overlay_code_overlaps(const psprecomp::GuestMemory &memory, std::uint32_t a
     return false;
 }
 void set_code_miss_hook(CodeMissHook hook) { g_code_miss_hook = hook; }
+void set_overlay_installed_hook(OverlayInstalledHook hook) { g_overlay_installed_hook = hook; }
 
 void install_overlay_support(Runtime &runtime) {
     (void)runtime;

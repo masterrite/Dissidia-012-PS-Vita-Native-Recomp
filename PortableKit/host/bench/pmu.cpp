@@ -19,7 +19,15 @@ extern "C" int d012_fast_on;
 // hand) and how often the animation paths are reached and taken (d012_native_089B1994.hpp's count()).
 extern "C" int d012_fast_mask;
 extern "C" unsigned int d012_anim_counts[8];
+extern "C" unsigned int d012_split_counts[6];   // (test 279: d012_split.hpp's)
+extern "C" unsigned int d012_bypass_counts[8];   // (test 284: d012_matrix_bypass.hpp's)
+extern "C" unsigned int d012_collision_counts[6];   // (test 297: d012_native_collision.hpp's)
+extern "C" const void *d012_bypass_switch;
 extern "C" {
+unsigned int d012_split_counts[6];
+unsigned int d012_bypass_counts[8];
+unsigned int d012_collision_counts[6];
+const void *d012_bypass_switch;
 int d012_prefetch_on = 1;
 int d012_fast_on = 1;
 int d012_fast_mask = 8 | 4;   // (test 270) fixed: 0x089B1994's evaluation by hand and the volume prefetch, always
@@ -35,6 +43,7 @@ const char *fast_label(int mask) {
 // The hand-written functions' switch (Engine settings; port-src's d012_camera.cpp).
 namespace d012 {
 extern std::atomic<bool> g_natives_on;
+extern std::atomic<bool> g_model_bypass_on;
 }
 
 // The plugin's system call (libD012Pmu_stub_weak: a weak import, called only once the plugin
@@ -140,6 +149,39 @@ void on_game_flip() {
                       n[0] / f, n[1] / f, n[2] / f, fast_label(fast));
         std::cerr << line;
         for (auto &x : d012_anim_counts) x = 0;
+    }
+    {   // (test 279) 0x089B1994's channels shared with the worker on core 3 ("Second core: animation")
+        unsigned int n[6];
+        for (int i = 0; i < 6; ++i) n[i] = __atomic_exchange_n(&d012_split_counts[i], 0u, __ATOMIC_RELAXED);
+        std::snprintf(line, sizeof line,
+                      "[split] a frame: %.1f calls shared (%.1f groups, %.1f by the worker); in order: %.1f a channel "
+                      "could call out, %.1f a channel's type, %.1f too small\n",
+                      n[0] / f, n[1] / f, n[2] / f, n[3] / f, n[4] / f, n[5] / f);
+        std::cerr << line;
+    }
+    {   // (test 284) "Bypass: model matrices": what the game's side did (d012_matrix_bypass.hpp)
+        unsigned int n[8];
+        for (int i = 0; i < 8; ++i) n[i] = __atomic_exchange_n(&d012_bypass_counts[i], 0u, __ATOMIC_RELAXED);
+        char bypass[512];
+        std::snprintf(bypass, sizeof bypass,
+                      "[bypass] switch %s; a frame: bone blocks %.1f as floats, %.1f commands (switch off), %.1f "
+                      "commands (address), %.1f in sub-lists; world blocks %.1f as floats, %.1f commands (switch "
+                      "off), %.1f commands (address); the switch the game's code reads %s the menu's (%p, %p)\n",
+                      d012::g_model_bypass_on.load() ? "on" : "off", n[0] / f, n[1] / f, n[2] / f, n[3] / f,
+                      n[4] / f, n[5] / f, n[6] / f,
+                      d012_bypass_switch == nullptr ? "(not seen yet)"
+                      : d012_bypass_switch == static_cast<const void *>(&d012::g_model_bypass_on) ? "is" : "IS NOT",
+                      d012_bypass_switch, static_cast<const void *>(&d012::g_model_bypass_on));
+        std::cerr << bypass;
+    }
+    {   // (test 297) Collision queries: how many have a callback, which the hand-written code hands back
+        unsigned int n[6];
+        for (int i = 0; i < 6; ++i) n[i] = __atomic_exchange_n(&d012_collision_counts[i], 0u, __ATOMIC_RELAXED);
+        std::snprintf(line, sizeof line,
+                      "[collision] a frame (calls, of them with a callback): ray 0x0889BEB0 %.1f, %.1f; sphere "
+                      "0x0889C708 %.1f, %.1f; moving sphere 0x0889CF04 %.1f, %.1f\n",
+                      n[0] / f, n[1] / f, n[2] / f, n[3] / f, n[4] / f, n[5] / f);
+        std::cerr << line;
     }
     for (unsigned int k = 0; k < kSlots; ++k) {
         if (g_slot_address[k] == 0u) continue;

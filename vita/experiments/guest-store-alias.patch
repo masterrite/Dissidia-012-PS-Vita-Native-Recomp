@@ -1,0 +1,63 @@
+--- a/PortableKit/include/psprecomp/corpus_abi.hpp
++++ b/PortableKit/include/psprecomp/corpus_abi.hpp
+@@ -28,6 +28,28 @@
+ 
+ namespace psprecomp {
+ 
++// The type every 16- and 32-bit guest store is written through (an experiment).
++// A guest store done with memcpy into a std::uint8_t * may change any object at
++// all as far as the compiler knows, so after each one it reloads whatever it had
++// read from the context: ctx.vfpu lanes in particular, which stay in memory
++// between VFPU operations. Written through this union instead, a store can only
++// change ints of these widths (ctx.gpr among them, which hot code keeps in
++// locals anyway), never floats. The two widths share the union, so they stay
++// ordered with each other. Byte stores stay as they were (a char store may
++// alias anything). Loads stay memcpy, so every load still sees every store.
++// Anything in a generated unit that reads guest memory through a typed float or
++// int pointer instead of these helpers must move to memcpy first.
++union GuestStoreCell {
++    std::uint32_t word;
++    std::uint16_t half;
++};
++#if defined(__GNUC__) || defined(__clang__)
++// The same with no alignment assumed, as memcpy assumed none: for write_le16
++// and write_le32, whose callers outside generated code (the difftest) may pass
++// any address.
++typedef GuestStoreCell GuestStoreCellUnaligned __attribute__((aligned(1)));
++#endif
++
+ // The starvation interval and the dispatch count compared with it on every
+ // guest call. 32-bit by default: a 64-bit pair costs a 32-bit ARM core about
+ // eight more instructions per call. PSPRECOMP_STARVATION_COUNTER_64 keeps the
+@@ -285,7 +307,8 @@
+     PSPRECOMP_CORPUS_FORCEINLINE static void write_lef(std::uint8_t *destination, float value) noexcept {
+         if constexpr (std::endian::native == std::endian::little) {
+ #if defined(__GNUC__) || defined(__clang__)
+-            std::memcpy(__builtin_assume_aligned(destination, 4), &value, sizeof(value));
++            reinterpret_cast<GuestStoreCell *>(__builtin_assume_aligned(destination, 4))->word =
++                std::bit_cast<std::uint32_t>(value);
+ #else
+             std::memcpy(destination, &value, sizeof(value));
+ #endif
+@@ -296,13 +319,21 @@
+     PSPRECOMP_CORPUS_FORCEINLINE static void write_le16(std::uint8_t *destination, std::uint16_t value) noexcept {
+         if constexpr (std::endian::native == std::endian::big)
+             value = static_cast<std::uint16_t>((value >> 8u) | (value << 8u));
++#if defined(__GNUC__) || defined(__clang__)
++        reinterpret_cast<GuestStoreCellUnaligned *>(destination)->half = value;
++#else
+         std::memcpy(destination, &value, sizeof(value));
++#endif
+     }
+     PSPRECOMP_CORPUS_FORCEINLINE static void write_le32(std::uint8_t *destination, std::uint32_t value) noexcept {
+         if constexpr (std::endian::native == std::endian::big)
+             value = ((value >> 24u) & 0x000000FFu) | ((value >> 8u) & 0x0000FF00u) |
+                     ((value << 8u) & 0x00FF0000u) | ((value << 24u) & 0xFF000000u);
++#if defined(__GNUC__) || defined(__clang__)
++        reinterpret_cast<GuestStoreCellUnaligned *>(destination)->word = value;
++#else
+         std::memcpy(destination, &value, sizeof(value));
++#endif
+     }
+ 
+ 

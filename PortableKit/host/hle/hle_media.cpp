@@ -1092,8 +1092,6 @@ bool vita_toggle_page(const std::string &title, Page page) {
             const std::vector<std::pair<std::string, std::string>> measure = {
                 {"Record CPU profile (30 s)", "Keep playing; do not open this menu for 30 s"},
                 {"Record GPU profile (40 s)", "In a heavy scene; keep playing for 40 s"},
-                {"Test world map drawing", "On the world map; drawing comes back by itself"},
-                {"Test renderer changes", "On the world map, about 2 minutes; settings come back by themselves"},
             };
             for (const auto &[name, help] : measure) {
                 vita::ListRow row;
@@ -1129,8 +1127,6 @@ bool vita_toggle_page(const std::string &title, Page page) {
         if (answer < actions) {
             if (answer == 0) portablekit::bench::request_cpu_profile_here();
             else if (answer == 1) gpu::gxm::request_gpu_profile();
-            else if (answer == 2) portablekit::bench::request_map_draw_test();
-            else if (answer == 3) portablekit::bench::request_render_memory_test();
             else stall_watchdog::count_instructions("counted here", 30u);
             return true;
         }

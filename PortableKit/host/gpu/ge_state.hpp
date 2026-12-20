@@ -258,6 +258,12 @@ public:
     // list to tell the renderer something at that point of the list.
     using MarkerSink = std::function<void(std::uint32_t marker)>;
     static constexpr std::uint32_t kMarkerTag = 0xA5u;
+    // A matrix block (D012's "Bypass: model matrices", vita/natives/d012_matrix_bypass.hpp): a NOP whose data
+    // is (kMatrixTag << 16) | (kind << 15) | number, then 12 words that are the matrix's floats themselves,
+    // already truncated to the GE's 24 bits, in place of a number command and 12 data commands: kind 0 the
+    // bone matrices (BOFS = number, then 12 BONE), kind 1 the world matrix (WORLDN = number, then 12 WORLD).
+    // Read exactly as those 13 commands would be.
+    static constexpr std::uint32_t kMatrixTag = 0xA6u;
 
     void set_draw_sink(DrawSink sink) { draw_sink_ = std::move(sink); }
     void set_signal_sink(SignalSink sink) { signal_sink_ = std::move(sink); }
@@ -293,6 +299,8 @@ private:
     }
 
     void handle_command(const GuestMemory &memory, std::uint32_t command, std::uint32_t data);
+    // A matrix block's 12 floats (kMatrixTag), its marker's data first: what its 13 commands would do.
+    void matrix_block(const GuestMemory &memory, std::uint32_t marker, const std::uint32_t (&floats)[12]);
     void trace_unhandled(std::uint32_t command, std::uint32_t data);
     void draw_primitive(const GuestMemory &memory, std::uint32_t data);
     // Copies the state every draw is made with into call_.
@@ -422,6 +430,14 @@ void set_compiler_shadow_sample(std::uint32_t one_in);
 [[nodiscard]] ShadowCensus compiler_shadow_take();
 void set_merge_draws(bool on);
 [[nodiscard]] bool merge_draws_on();
+// Words the list reader has read since the last call (for the [reader] line).
+[[nodiscard]] std::uint64_t reader_words_take();
+// Matrix data the list reader has read since the last call: words read as BONE or WORLD commands, and
+// matrix blocks (GeState::kMatrixTag) read as floats.
+struct MatrixReads {
+    std::uint64_t command_words{}, blocks{};
+};
+[[nodiscard]] MatrixReads reader_matrix_take();
 // A merged run's most bytes of vertices: the resident vertices' limit, so a merged run of static geometry is
 // still kept in GPU memory, not copied every frame.
 inline constexpr std::size_t kMergedRunMaxBytes = std::size_t{64u} << 10u;

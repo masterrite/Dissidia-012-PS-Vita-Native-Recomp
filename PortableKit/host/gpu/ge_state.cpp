@@ -1155,6 +1155,15 @@ std::atomic<bool> g_merge_on{false};
 std::atomic<std::uint64_t> g_merge_in{0u}, g_merge_out{0u};
 } // namespace
 void set_merge_draws(bool on) { g_merge_on.store(on, std::memory_order_relaxed); }
+namespace {
+std::atomic<std::uint64_t> g_reader_words{0u};
+std::atomic<std::uint64_t> g_reader_matrix_words{0u}, g_reader_matrix_blocks{0u};
+} // namespace
+std::uint64_t reader_words_take() { return g_reader_words.exchange(0u, std::memory_order_relaxed); }
+MatrixReads reader_matrix_take() {
+    return {g_reader_matrix_words.exchange(0u, std::memory_order_relaxed),
+            g_reader_matrix_blocks.exchange(0u, std::memory_order_relaxed)};
+}
 bool merge_draws_on() { return g_merge_on.load(std::memory_order_relaxed); }
 MergeCounts merge_counts_take() {
     return {g_merge_in.exchange(0u, std::memory_order_relaxed), g_merge_out.exchange(0u, std::memory_order_relaxed)};
@@ -1785,6 +1794,32 @@ void GeState::draw_patch(const GuestMemory &memory, std::uint32_t command, std::
     reader_stage(ReaderStage::Commands);
 }
 
+void GeState::matrix_block(const GuestMemory &memory, std::uint32_t marker, const std::uint32_t (&floats)[12]) {
+    // The number command as handle_command does it, then the 12 data commands as execute_list's own cases do
+    // them, each with the data word the game would have written: the command, then the float's top 24 bits.
+    const bool world = (marker & 0x8000u) != 0u;
+    handle_command(memory, world ? kWorldMatrixNumber : kBoneMatrixNumber, marker & 0x7FFFu);
+    if (world) {
+        static constexpr std::uint8_t kSlot[12] = {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
+        for (const std::uint32_t f : floats) {
+            const std::uint32_t data = f >> 8u;
+            registers_[kWorldMatrixData] = data;
+            if (world_write_index_ < 12u && store_matrix_word(world_, kSlot[world_write_index_], decode_float24(data)) &&
+                version_by_change_)
+                ++state_version_;
+            if (!version_by_change_) ++state_version_;
+            ++world_write_index_;
+        }
+    } else {
+        for (const std::uint32_t f : floats) {
+            const std::uint32_t data = f >> 8u;
+            registers_[kBoneMatrixData] = data;
+            if (bone_write_index_ < bone_matrices_.size()) bone_matrices_[bone_write_index_] = decode_float24(data);
+            ++bone_write_index_;
+        }
+    }
+}
+
 std::uint32_t GeState::execute(const GuestMemory &memory, std::uint32_t pc, std::uint32_t stall, bool &finished) {
     try {
         const std::uint32_t at = execute_list(memory, pc, stall, finished);
@@ -1836,7 +1871,19 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
 
     std::uint32_t page_pc = 1u;  // (no page: never equal to a word's page)
     const std::uint8_t *page = nullptr;
-    for (std::uint32_t steps = 0; steps < 2'000'000u; ++steps) {
+    // (the words read, for the [reader] line: counted once a call, as the loop leaves)
+    std::uint32_t steps = 0;
+    // (and the matrix data: words read as BONE / WORLD commands, matrix blocks read as floats)
+    std::uint32_t matrix_words = 0, matrix_blocks = 0;
+    struct Count {
+        std::uint32_t &steps, &matrix_words, &matrix_blocks;
+        ~Count() {
+            g_reader_words.fetch_add(steps, std::memory_order_relaxed);
+            if (matrix_words != 0u) g_reader_matrix_words.fetch_add(matrix_words, std::memory_order_relaxed);
+            if (matrix_blocks != 0u) g_reader_matrix_blocks.fetch_add(matrix_blocks, std::memory_order_relaxed);
+        }
+    } count{steps, matrix_words, matrix_blocks};
+    for (; steps < 2'000'000u; ++steps) {
         if (stall != 0u && pc == stall) return pc;
         std::uint32_t word;
         if ((pc & ~0xFFFu) != page_pc) {
@@ -1857,7 +1904,8 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
             const std::uint32_t next_command = word >> 24u;
             if (next_command == kBoneMatrixNumber || next_command == kBoneMatrixData || next_command == kEnd ||
                 next_command == kSignal || next_command == kFinish || next_command == kTransferStart ||
-                (next_command == kNop && ((word & 0x00FFFFFFu) >> 16u) == kMarkerTag))  // (a port marker)
+                (next_command == kNop && ((word & 0x00FFFFFFu) >> 16u) == kMarkerTag) ||  // (a port marker)
+                (word >> 15u) == (kMatrixTag << 1u))  // (a bone matrix block: a BOFS word, as a command)
                 flush_pending();
         }
         if (shadow_now_ && !list_frames_.empty() && list_frames_.back().shadow) {
@@ -1956,15 +2004,48 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
             continue;
         // The three commands an overworld frame sends most after bone data: done here exactly as
         // handle_command does them, without its checks for the rest.
-        case kNop:
+        case kNop: {
+            if ((data >> 16u) == kMatrixTag) {
+                // A matrix block: its 12 floats, unless the stall is inside it (then stop at the marker, as
+                // the GE would stop inside the commands; it is read again from there).
+                if (stall != 0u && stall - pc < 48u) return pc - 4u;
+                std::uint32_t floats[12];
+                if (page != nullptr && (pc & ~0xFFFu) == page_pc && (pc & 0xFFFu) <= 0x1000u - 48u) {
+                    std::memcpy(floats, page + (pc & 0xFFFu), 48u);
+                } else if (const std::uint8_t *at = memory.raw_pointer(pc, 48u)) {
+                    std::memcpy(floats, at, 48u);
+                } else {
+                    if (!memory.contains(pc, 48u)) return pc - 4u;
+                    for (unsigned k = 0; k < 12u; ++k) floats[k] = memory.load32(pc + 4u * k);
+                }
+                if (shadow_now_ && !list_frames_.empty() && list_frames_.back().shadow) {
+                    // The compiler shadow's record: the 12 commands these floats stand for.
+                    ListFrame &lf = list_frames_.back();
+                    const std::uint32_t c = (data & 0x8000u) != 0u ? kWorldMatrixData : kBoneMatrixData;
+                    for (const std::uint32_t f : floats) lf.structure.push_back(c == 0x2Bu ? (c << 24u) : (c << 24u) | (f >> 8u));
+                    lf.seen[c >> 6u] |= std::uint64_t{1} << (c & 63u);
+                    lf.seen[(c - 1u) >> 6u] |= std::uint64_t{1} << ((c - 1u) & 63u);
+                }
+                if (dump)
+                    for (unsigned k = 0; k < 12u && steps + 1u + k < list_trace.words; ++k)
+                        std::cerr << "[ge-list] " << psprecomp::hex32(pc + 4u * k) << " " << psprecomp::hex32(floats[k])
+                                  << " (float)\n";
+                pc += 48u;
+                steps += 12u;
+                ++matrix_blocks;
+                matrix_block(memory, data, floats);
+                continue;
+            }
             registers_[kNop] = data;
             if ((data >> 16u) == kMarkerTag && marker_sink_) marker_sink_(data & 0xFFFFu);
             continue;
+        }
         case kBase:
             registers_[kBase] = data;
             base_extended_ = (data & 0x000F0000u) << 8u;
             continue;
         case kWorldMatrixData: {
+            ++matrix_words;
             registers_[kWorldMatrixData] = data;
             // A 3x4 matrix's 12 values, rows of three, into the column-major 4x4; the state version moves
             // only if one changes.
@@ -1977,6 +2058,7 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
             continue;
         }
         case kBoneMatrixData:
+            ++matrix_words;
             registers_[command] = data;
             if (bone_write_index_ < bone_matrices_.size()) bone_matrices_[bone_write_index_] = decode_float24(data);
             ++bone_write_index_;

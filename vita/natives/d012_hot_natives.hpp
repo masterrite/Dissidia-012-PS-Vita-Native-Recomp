@@ -345,4 +345,15 @@ inline bool native_0889DDBC(psprecomp::AllegrexContext &, psprecomp::AotFastView
 // natives' own test program compiles without it).
 #if defined(PSPRECOMP_AOT_RAM_MASK)
 #include "d012_native_089B1994.hpp"
+#include "d012_native_collision.hpp"
+#include "d012_native_model.hpp"
 #endif
+// (any addressing: the generated 0x089B2DE8 calls it -- apply_hot_natives.py)
+#include "d012_matrix_bypass.hpp"
+#include "d012_native_swing.hpp"
+namespace d012 {
+// 0x0880EA20 (swing bones): the whole subtree by hand where covered (d012_native_swing.hpp; tests 286-295).
+inline bool native_0880EA20(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
+    return native_0880EA20_whole(ctx, memory);
+}
+} // namespace d012

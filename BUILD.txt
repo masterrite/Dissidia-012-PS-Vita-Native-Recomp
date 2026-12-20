@@ -1,4 +1,272 @@
-Dissidia 012 native PS Vita build (graphics test 270) - everything needed to build D012Native.vpk.
+Dissidia 012 native PS Vita build (graphics test 297) - everything needed to build D012Native.vpk.
+Test 297, made on test 296. 0x08A64400 (60% of 0x08B37604, test 296) gets its entry state captured for
+its rewrite; collision calls with a callback counted. Corpus ABI 10. Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: delete any old state_*.bin from ux0:data/D012/. Walk the world map at the usual spot for about
+a minute, then play Replay 17 once. You'll feel a few short freezes: those are the captures. Send log.txt
+and every state_08A64400_*.bin (up to six).
+
+(Test 296:)
+Test 296, made on test 295. Swing bones finished: the check, its setting and the measuring code for it taken
+out. 0x08B37604 (the battle overlay's: the world map runs with it) split by its largest callees, each with a
+[pmu-fn] slot. Compiled with the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: the world map at the usual spot for about a minute (walk around), then Replay 17 once. Send
+log.txt. Nothing to watch or switch.
+
+(Test 295:)
+Test 295, made on test 294. "Check: swing bones" no longer compares calls where the game's own code was cut
+off partway (both differences test 294 captured were). Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: one battle of about 2 minutes, as built (swing bones and its check on). Send log.txt. Nothing to
+watch: the log's [swing-check] line says how many calls differed.
+
+(Test 294:)
+Test 294, made on test 293. Swing bones: when "Check: swing bones" finds a call that differs, the check runs
+both ways a second time and writes the Vita's own results to ux0:data/D012/swing_check_N.bin, beside the
+captured state_0880EA20_N.bin (the captures alone give identical results on the PC). Build scripts copy by
+content (see "Building an older test after a newer one" at the end). Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: delete the old state_0880EA20_*.bin from ux0:data/D012/. Then, with swing bones and its check on
+(as built), turn the character around in a battle until the log's [swing-check] line says 2 states
+captured (in 293 that took under a minute). Send log.txt, state_0880EA20_1.bin, state_0880EA20_2.bin,
+swing_check_1.bin and swing_check_2.bin.
+
+(Test 293:)
+Test 293, made on test 292. Swing bones again leave the VFPU registers as the game's code does at the
+return (291 left them untouched; the likeliest cause of the stiff cape). Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: a battle. Turn around a few times with "Check: swing bones" on (15 s), then with it off (15 s):
+does the cape wrap the body as with swing bones off? Send the log.
+
+(Test 292:)
+Test 292, made on test 291. For the cape problem with "Hand-written: swing bones": a new setting, "Check:
+swing bones" (on in this build), runs every covered call of 0x0880EA20 both ways and compares them
+([swing-check] line); the generated code's result is kept; the first two calls that differ are captured as
+state files. Slower while it is on. Compiled with the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: in a battle, turn the character around a few times with swing bones on, for 30 s. Send the log and
+the state_0880EA20_*.bin files from ux0:data/D012/.
+
+(Test 291:)
+Test 291, made on test 290. 0x0880EA20 (swing bones) by hand now also where a capsule reaches a node and for
+nodes still settling (battles fell back to the generated code there); and without the VFPU register file
+(nothing passes between the game's helpers through it): 73% fewer instructions than the generated code
+(286: 64%). Checked identical on 52 states.
+Measuring cut back to five [pmu-fn] slots; the [objects] hook removed. Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: on the world map at the usual spot, "Hand-written: swing bones" on 15 s, off 15 s, on 15 s; then
+one battle with it on. Send the log.
+
+(Test 290:)
+Test 290, made on test 289. Measuring build: 289's overlay slots measured nothing (the menu overlay is a
+module of its own that imports nothing, so the counters' weak symbols were null there); the runtime now
+passes the counters to the overlays (corpus ABI 9). regenerate.sh saves its output to
+vita/work/regenerate.log. Compiled with the VitaSDK at -O3. A REGENERATION: everything is compiled again.
+
+THE TEST: the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+(Test 289:)
+Test 289, made on test 288. Measuring build: six of the world map's ten objects are of a class in the menu
+overlay; [pmu-fn] slots go on five of its methods (apply_pmu_bracket.py now runs on the overlays too).
+Compiled with the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+(Test 288:)
+Test 288, made on test 287. Measuring build: about 21% of the frame inside 0x0883C2E8 (the object pass) is
+still unaccounted for. An [objects] line lists the functions its objects reach through their method tables;
+five [pmu-fn] slots moved to callees not yet measured. Compiled with the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: the world map at the usual spot (four enemies) for 30 s. Send the log.
+
+(Test 287:)
+Test 287, made on test 286 (kept: the game thread 1.8 and 3.1 ms a frame lower with "Hand-written: swing
+bones" on). Measuring build: 0x0883C2E8 (the object pass, 49% of the frame with its callees) split by
+subtree, eleven more [pmu-fn] slots on its largest callees; the [swing] line gives why calls aren't covered.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives and pmu_functions.txt changed; ccache keeps
+it short).
+
+THE TEST: the world map at the usual spot (four enemies) for 30 s, then one battle (any). Send the log.
+
+(Test 286:)
+Test 286, made on test 285: 0x0880EA20 (swing bones: capes, hair, cloth) rewritten by hand, the whole subtree
+with no runtime calls inside ("Hand-written: swing bones", Settings, Developer, on, back on at every start).
+Wind gusts included. Checked against the generated code on test 285's captures and 14 variants (angle
+limits, wind): identical; planted faults are caught. About 63% fewer instructions for the subtree on the host. A [swing] line shows the calls covered.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: on the world map at the usual spot (four enemies), "Hand-written: swing bones" on 15 s, off 15 s,
+on 15 s. No replay. Send the log. Kept if the game thread is at least 1 ms a frame lower in both on windows
+than in the off window, and capes, hair and cloth move as before.
+
+(Test 285:)
+Test 285, made on test 284: captured states for the 0x0880EA20 rewrite. The 3,000th and 3,001st calls of
+0x0880EA20 (about 25 s into the world map) write the registers and guest RAM to ux0:data/D012/
+state_0880EA20_1.bin and _2.bin, for checking the rewrite against the generated code on real data.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: the world map for about a minute (a pause of a few seconds about 25 s in, while the files are
+written). Send the two state files, zipped, and the log.
+
+(Test 284:)
+Test 284, made on test 283: counts only. In test 283, turning "Bypass: model matrices" off left about 88% of
+the matrix blocks in place, so its on/off/on didn't measure the bypass. A new [bypass] line (next to
+[split]) shows what the game's code writes each frame (blocks as floats, as commands with the switch off,
+in sub-lists), and whether the switch the game's code reads is the menu's.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: on the world map, leave "Bypass: model matrices" on for 15 s, turn it off for 15 s. No replay. Send the
+log.
+
+(Test 283:)
+Test 283, made on test 282: "Bypass: model matrices" (Settings, Developer, on, back on at every start). The
+model drawer hands bone and world matrices to the list reader as floats instead of 13 GE commands each.
+Checked against the generated code and the reader's command path: 0 differ, 14 of 14 planted faults caught.
+The Developer page no longer lists "Hand-written: animation", "Second core: animation" and "Hand-written:
+model drawer" (their settings kept: on, off, off).
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: Replay 17 three times, start to results screen, "Bypass: model matrices" on, off, on (set before each
+replay). Send the log. Kept if the list reader is at least 1 ms a frame lower with it on in both pairs, the
+game thread not more than 0.3 ms higher, every replay ends the same and the picture is right. The [reader]
+line now shows matrix words as commands and blocks as floats a frame (the bypass's coverage).
+
+(Test 282:)
+Test 282, made on test 281: plan.md's quick fixes. "Second core: animation" off (and starts off every time);
+the overlays regenerated with host addressing (D012_OVERLAY_HOST_ADDRESSING=1 by default now); the [hot] line
+no longer cut off (top 96, the log's line limit 4,096 characters). guest-store-alias.patch was tried and is NOT
+in this build: it changes what 0x089B2974 computes (difftest), see vita/CHANGELOG.md.
+Compiled with the VitaSDK at -O3. A FULL REGENERATION (the overlays change: host addressing).
+
+THE TEST: battles and the world map as usual; send the log (the [hot] lines are now whole). Compare the frame
+with test 281's at the same places: the overlays' host addressing is the change that can move it.
+
+(Test 281:)
+Test 281, made on test 280: the animation's worker changed after 280's result (0x089B1994 12% slower a call
+with "Second core: animation" on): groups taken in chunks (16 atomic operations a call instead of 108), the
+worker kept awake through the update (4 ms of spinning instead of 400 us), the threads' fields on separate
+cache lines. Results unchanged (checked: 0 differ, no races).
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: Replay 17, "Second core: animation" on, off, on, each for at least two [pmu-fn] lines over the same
+stretch: keep it if 0x089B1994's "a call N cycles" with it on is below the "off" window's both times. Send the
+log.
+
+(Test 280:)
+Test 280, made on test 279: "Second core: animation" (Engine settings, under "Hand-written functions", on):
+0x089B1994 shares its channels with a worker on core 3 and returns when both are done; results the same as
+in order (checked against the generated code with the worker taking groups: 0 differ). A [split] line every
+5 s says how many calls were shared. "Hand-written: model drawer" now off by default (279's rule failed).
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: Replay 17, CPU profiles with "Second core: animation" on, off, on over the same stretch: keep it if
+0x089B1994's own time and the frame are lower in both "on" windows. Do the animations look as with it off?
+Send the log.
+
+(Test 279:)
+Test 279, made on test 278: the animation path around 0x089B1994 written by hand (0x089B296C, 0x089B263C,
+0x089BD534, 0x089BD344, 0x089B9150, 0x089B86C4, 0x089B83AC, 0x089B81B4), each checked against the generated code on random cases
+(0 differ). Engine settings: "Hand-written: animation" (under "Hand-written functions", on) turns them off.
+The map's profile puts 2.36 of these functions' 2.39 ms a frame in 0x089B1994 itself (already hand-written),
+so expect no frame-time change from those: they are for the animations. Also "Hand-written: model drawer"
+(on): 0x089B2974 (the skeleton's bone matrices) and 0x089B2CCC (bone ancestry), 0.43-0.51 and 0.31-0.57 ms a
+frame in Replay 17. Includes all of test 278.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: (1) a battle with attachments moving (capes, hair, weapons) and Replay 17 with both switches on: do
+the animations and models look as with them off? (2) Replay 17, CPU profiles with "Hand-written: model drawer"
+on, off, on: keep it if 0x089B2974 and 0x089B2CCC's own times are lower in both "on" windows. Send the log.
+
+(Test 278:)
+Test 278, made on test 277: depth ties now move only draws that do not write depth ("Overlays only", under
+"Depth ties" on the Developer page, on by default). The labyrinth's rocks keep their own depth (their bases
+stay under the ground) while layers drawn over others without writing depth still win their ties (Replay
+20's ground). Turn "Overlays only" off for test 277's way. Includes all of test 277.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no vita/natives change since 277).
+
+THE TEST: the labyrinth: the ground at the foot of the scenery. Replay 20: the ground and the EX Burst
+background. If either is wrong, tap the right edge there for a draw log, with "Overlays only" on and off.
+Send the log.
+
+(Test 277:)
+Test 277, made on test 276: the HUD's 2D draws are held only while the battle overlay is installed (fights and
+the world map), never in the menus (character select after a battle was at 56 ms of drawing a frame in test
+276; from the title it never held). 0x089B1994 (animation) is now hand-written for
+every channel: float keys, cubic keys, Euler angles and the weighted quaternion no longer run the generated
+code (checked against it on 120,000 cases, 0 differ). Developer page: "Depth ties" (on; back on at every
+start) turns the depth moves off, to see whether they break the ground at the foot of the scenery.
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: start fresh and play Replay 17 straight away: does it play as before? On the world map, the [anim]
+line should say "declined 0". After a labyrinth fight, stay on character select for 30 s: is it 30 fps? In
+the labyrinth, look at the ground at the foot of the scenery with "Depth ties" off, then on. Send the log.
+
+(Test 276:)
+Test 276, made on test 275: character select's 1,175 held 2D draws checked without the square
+(held_depth.hpp; 5.2 million random decisions, 0 differ); the draw log says how far each 3D draw was moved.
+Test 275's animation change taken out. Its log: character select after a battle 56 ms of drawing a frame
+(test 275: 140-176), still over 33.
+
+(Test 275:)
+Test 275, made on test 274: 0x089B1994 (the animation channels, the map's largest function) converts halves
+inline and prefetches the next channel's keys. Engine settings "Animation: fast halves and key prefetch"
+switches it (on by default). Same results as before on the PC (all 65,536 halves; 90,000 channel cases).
+The Settings menu is cleaned up: "2D shapes in the game's colour", "Jump tables called directly", the three
+"Mark" rows, "Test world map drawing" and "Test renderer changes" are gone (their ways stay as they were on).
+Compiled with the VitaSDK at -O3. A REGENERATION (vita/natives changed; ccache keeps it short).
+
+THE TEST: on the world map, CPU profile, 30-second windows with the setting on, off, on. Send the log.
+Kept if 0x089B1994's own ms a frame is at least 5% lower with it on in both pairs.
+
+(Test 274:)
+Test 274, made on test 273: the renderer reads all its shader programs (98 files) when it starts instead of
+the first time each is used during play, the likely cause of the 1.5 s stop in the first Replay 17. A program
+that still takes over 20 ms to get ready during play is logged by name. Test 273's matrix runs are taken out
+(on the map they cut the list reader by under 5%; the rule wanted 10%), with their setting.
+
+THE TEST (274): start the game fresh and play the first Replay 17. Send the log whether it stops or not.
+
+(Test 273:)
+Test 273, made on test 272 (kept): the list reader reads runs of bone and world matrix words in one loop
+instead of one word at a time (PortableKit/host/gpu/ge_state.cpp). Same state either way: checked on the PC
+against the one-word reading on 160 random lists, 0 differ, five planted errors all caught. Engine settings:
+"List reader matrix runs" (on). The [reader] log line now says how many words the reader reads a frame and
+what share is matrix data.
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
+
+THE TEST: Replay 17 from the same point three times: "List reader matrix runs" on, off, on, with a CPU profile
+(upper right tap) each time to mark the stretch. Send log.txt. Kept if the [cores] line's list reader ms a frame
+is at least 10% lower with it on than off in both pairs.
+
+(Test 272:)
+Test 272, made on test 271: the stage collision module written by hand: the ray test (0x0889BEB0), the
+sphere test (0x0889C708) and the movement against the stage (0x0889CF04), with everything they call in them
+(vita/natives/d012_native_collision.hpp). Behind "Hand-written functions" (on).
+Checked bit for bit against the generated code on x86 and ARM: 0 differ; fourteen planted errors all caught.
+Compiled with the VitaSDK at -O3. Regenerates (vita/natives changed); ccache keeps it short.
+
+THE TEST: Replay 17 from the same point three times: "Hand-written functions" on, off, on, with a CPU profile
+(upper right tap) each time. Send log.txt. Kept if the collision module's own time (the [cpu-profile] module
+line for 0x08897000-0x0889FFFF) is at least 30% lower with it on than off in both pairs, and the camera and the
+fighters' footing look the same.
+
+(Test 271:)
+- Upper right corner: the CPU profile (30 s).
+- Lower right corner: the GPU profile (was the memory snapshot).
+- Lower left corner: the memory snapshot. The rest of the left half still swaps the status screen and the game.
+- Right edge between the corners: the draw log.
+Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+
+THE TEST: in a heavy stretch of Replay 20 (and of Replay 17 if you like), tap the lower right corner once.
+Send log.txt.
+
+(Test 270:)
 Test 270, made on test 269:
 - A tap in the upper right corner now records the CPU profile: 5 seconds settling, then 30 seconds of the
   game's call chains, written to the log as [cpu-profile] lines when it finishes. The GPU profile has no tap now.
@@ -16,7 +284,7 @@ Test 269: the glow at half size taken out. Built on test 268.
   about 170 glow draws a frame). And with it came the vanishing arcs and the flicker.
 - The renderer is test 259's again, plus 267's and 268's HUD hold fixes. The Settings switch is gone (your
   settings file drops it by itself).
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: an EX Burst: arcs and glow all there, no flicker at the edges; character select fps. Send log.txt.
 
@@ -29,7 +297,7 @@ Test 268: character select back to the drawing cost it had before test 258. Buil
   whether it held or not); otherwise they are drawn at once, as before 258. Same picture: a held draw that keeps
   its depth write is drawn exactly as an unheld one. Battles still hold (185-237 depth writes dropped a frame).
 - The HUD log line adds "held in N% of frames, N a frame drawn at once".
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: character select fps; then a fight, to see the HUD is unchanged. Send log.txt.
 
@@ -44,7 +312,7 @@ Test 267: the 8 fps character select fixed. Built on test 266.
 - Now the look stops at the frame's last held depth clear (this screen has none, so no look at all), and each
   held draw's least depth is worked out once when held. Same decisions as before: checked on the PC on 266882
   random held draws, 0 different.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: the character select screen's fps, then Replay 20's EX Bursts (266's glow depth: arcs there and
 hidden where they should be, fps). Send log.txt.
@@ -63,7 +331,7 @@ Test 266: the glow layer's depth computed by the GPU itself. Built on test 265.
   "depth: N screen draws a frame kept, N drawn again in the layer".
 - Left out: depth-writing draws that read a buffer the game drew (they are not drawn again; glow could show
   through such a draw).
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 20's EX Bursts and finish: arcs and glow there and hidden where they should be, fps. Send log.txt.
 
@@ -76,7 +344,7 @@ Test 265: the glow layer no longer depth-tests at all. Built on test 264.
   (an arc passing behind a character is drawn over the character), only in the heavy moments the layer is on.
 - The layer still only runs when frames are under 25 fps and late to the screen; "Glow at half size when slow"
   off in Settings turns it off.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 20's EX Bursts and finish: arcs, glow, anything showing through that should not, fps. Send log.txt.
 
@@ -93,7 +361,7 @@ Test 264: the glow layer's second depth fault. Built on test 263.
   the fault described gives 1292 of 2048 right, a working test 2048.
 - The layer turns on only when frames come over 40 ms apart (under 25 fps) as well: in your log it ran through
   the EX Burst at a steady 30 fps (124-138 s, 61-79% of frames), where it is not needed.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: start, Replay 20's EX Bursts and finish (arcs, glow, flicker, fps). Send log.txt; the "glow check"
 lines near the start say which way it chose.
@@ -113,7 +381,7 @@ Test 263: the glow layer checks how it reads the screen's depth before it is use
   The three new shaders are built on the first start (a moment longer there), then read back.
 - The check's own arithmetic was tested on the PC with made-up depth in each of the six layouts: each one found,
   and a read one pixel off rejected.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: start, Replay 20 (the EX Bursts, the finish: do effects still come and go?). Send log.txt; the "glow
 check" lines near the start matter most.
@@ -128,7 +396,7 @@ Test 262: the glow layer's flicker. Built on test 261.
 - The Settings switch now works without a restart (the screen's depth is re-laid out at the next frame). In your
   last log it was turned back on mid-session, so the layer was on for 61% of frames at 383-390 s but drew nothing.
 - The log line now also gives the most layers one frame used and how many moments were ended for too many.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 20's finish (flicker, fps) and Replay 17 (384-387 s is GPU-bound glow). Send log.txt.
 
@@ -145,7 +413,7 @@ Test 261: test 260's glow layer fixed on your 260 log. Built on test 260.
   frame after screen#4 in the same probes) still goes to the layer.
 - The layer's copied depth is pushed back a quarter of a PSP depth step, so glow at the same depth as what is under
   it passes instead of failing in bands. That is my reading of the banding, not proven by the log.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 20: no hitch in the fight, the EX Burst background, the finish (banding on the right, fps). The log
 should say "glow layer ready" near the start. Send log.txt.
@@ -164,7 +432,7 @@ Test 260: in heavy moments (an EX Burst's finish) the added glow is drawn at hal
 - The screen's depth is now kept in rows (not tiles) so it can be read; that is in every frame.
 - Settings: "Glow at half size when slow" (on). Off: no layer at once; the depth goes back to tiles after a restart.
 - Its shader builds on the Vita on first use; the log says "glow layer ready" or why it is not used.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 20's EX finish: fps there, and how the glow looks. Tap the upper right before the finish for a
 GPU profile. Fights' fps as before (the depth change). The "glow at half size (heavy moments)" line gives the
@@ -176,7 +444,7 @@ Test 259: the automatic draw logs taken out. Built on test 258.
   was the renderer's own diagnostic: after three slow frames in a row it wrote the next two frames' draws to the
   log, hundreds of lines, once a session. A second one did the same on the first palette read. Both are gone.
 - A draw log now comes only from the tap on the right edge.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: Replay 17: the hitch about 33 s in should be gone.
 
@@ -191,7 +459,7 @@ Test 258: the HUD's cost cut without changing a pixel. Built on test 257.
 - Checked on your Replay 17 draw log (test 256's, 80.7 s), with the renderer's own decision code compiled on the PC:
   per frame, 84 draws left out (they draw nothing), 145 of the HUD's 185 alpha-tested depth writes dropped, 40
   kept, the health bar's among them. In 256 all of them were dropped; that broke the bars and the EX background.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: health bars (the damage trail), the EX Burst background (Replay 22 first, fresh start), fps in fights.
 The log's new "HUD (2D draws held to the end of the frame)" line gives the counts. Send log.txt.
@@ -204,7 +472,7 @@ Test 257: test 256's depth-write change taken out (this is test 253's renderer),
   background the same way (255, where the rule never ran, did not freeze it).
 - Tap the upper right corner: records the GPU profile (40 s, as the setting). The draw log (three frames and their
   pictures) moved to the right edge between the corners. Lower right: snapshot, as before.
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: health bars and the EX Burst background as in 253.
 
@@ -230,7 +498,7 @@ bit for bit against the recompiled code on the PC (about 140,000 random channels
 difference). On the PC a slerp channel takes 2.3 times fewer instructions, a single-key channel 1.5 times.
 The performance counters switch it on and off every 5 seconds, so the log measures it against the old code
 in the same session. Includes test 250 (no draw log after a white flash).
-Compiled with the VitaSDK at -O3. A SHORT BUILD (no regeneration).
+Compiled with the VitaSDK at -O3. Regenerates (the collision test in vita/natives/tests changed since 272's package; the game code itself did not); ccache keeps it short.
 
 THE TEST: the performance plugin installed, "Hand-written functions" on. Load your save, two minutes on the
 map, then Replay 17 all the way through. Does Replay 17 play out exactly as before? Send log.txt.
@@ -1642,3 +1910,12 @@ vita/work/     generated game code and overlays
 vita/perf/     recompiler settings (gen_env.sh) and the D012 hooks (hooks.txt)
 vita/livearea/ pic0, bg, startup, icon0
 vita/shaders_embedded/, vita/cheats/   packed into the VPK
+
+Building an older test after a newer one (test 294)
+build.bat and update-d012-build-lines.bat copy the source into Ubuntu by content and gives every changed file
+the current time, so whichever package is in the folder is the one that gets
+built. Up to test 293 it kept the Windows file dates: an older package built
+after a newer one kept the newer one's compiled code (its status page showed
+the newer test number). update-d012-build-lines.bat also deletes its build folder
+when the test number changes. The status page's test number says which build is
+on the Vita.
