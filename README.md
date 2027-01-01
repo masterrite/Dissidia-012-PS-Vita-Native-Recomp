@@ -61,7 +61,7 @@ In other words, PSP-recorded replays now play correctly in this port. Replays re
 
 **The following section is analyzed and mostly written by Claude**
 
-Frames displayed per second, sampled once per second, from the log of test build 296. The performance counter
+Frames displayed per second, and sampled once per second. The performance counter
 plugin was installed during the run and costs about 2 ms per frame, so the game runs slightly faster without it.
 
 | Scene | Minimum | 5th percentile | Median | Maximum |
