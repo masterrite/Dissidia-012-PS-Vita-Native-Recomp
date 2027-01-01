@@ -14,7 +14,7 @@ This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia0
 
 - PS Vita native 960x544 resolution @ 444 MHz
 
-- 30 fps in at least 90% of the frames
+- 30 fps in at least 90% of the time
 
 - PSP save, cheat, and mod support
 	+ cheats are bundled
@@ -26,7 +26,7 @@ This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia0
 - Vertical camera (from Dissidia012-pc)
 
 - 4x MSAA
-	+ dynamically drops to 2x MSAA in heavy battle scenes (new)
+	+ dynamically drops to 2x MSAA or off in heavy battle scenes (new)
 
 - Change opponent costume in free battles
 
