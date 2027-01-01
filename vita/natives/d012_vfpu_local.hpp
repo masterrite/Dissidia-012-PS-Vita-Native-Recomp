@@ -1,13 +1,14 @@
-// The VFPU in a hand-written function's locals (plan.md's rewrites, from test 286).
+// The VFPU as local variables, for hand-written functions.
 //
-// The generated code keeps the VFPU's 128 lanes in the shared context and stages every vector the game's
-// helpers pass around through guest memory (the stack). A rewrite keeps the lanes in a local File, copied in
-// at the entry and out at the return, and the vectors in local arrays; every operation is the library's own
-// (psprecomp/allegrex_context.hpp), lane for lane, in the same order, with the same rounding (the 4x4
-// product with the same NEON operations on the Vita), so the lanes the game leaves in the VFPU (and later
-// code may read) come out exactly as the generated code leaves them. Only the default prefixes are handled:
-// a function using these checks C::vfpu_prefixes_default() at its entry, and every operation here leaves
-// the prefixes at their defaults, as the library's do.
+// The generated code keeps the VFPU's 128 lanes in the shared context and passes vectors between the game's
+// helpers through the stack. A rewrite instead keeps the lanes in a local File (loaded at entry, stored at
+// return) and the vectors in local arrays. Every operation is the library's own (psprecomp/
+// allegrex_context.hpp), lane for lane and in the same order, with the same rounding (including the same
+// NEON operations for the 4x4 product on the Vita). So whatever the game leaves in the VFPU, which later code
+// may read, comes out exactly as the generated code would leave it.
+//
+// Only default prefixes are handled. A function using these checks C::vfpu_prefixes_default() on entry, and
+// every operation here leaves the prefixes at their defaults, like the library's do.
 #pragma once
 
 #include "psprecomp/allegrex_context.hpp"
@@ -17,17 +18,13 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 namespace d012::vf {
 
 using C = psprecomp::AllegrexContext;
 
-// One file for the whole call: copied in from the context at the entry and back at the return, so the VFPU
-// registers come out as the generated code leaves them (test 291's per-helper files left them as they were at
-// the entry, and the capes came out wrong; removed in test 296).
+// One file for the whole call, loaded from the context at entry and stored back at return. (A file per
+// helper doesn't work: the registers then come out as they were at entry, and capes animated wrong.)
 struct File {
     float r[128];
     std::uint32_t cc;  // vfpu_ctrl[3]
@@ -79,7 +76,7 @@ template <std::uint32_t R, std::uint32_t Side>
     }(std::make_index_sequence<Side * Side>{});
 }
 
-// write_vfpu_vector_with_destination_prefix_ct with the D prefix a constant (saturation, then the mask).
+// write_vfpu_vector_with_destination_prefix_ct with a constant D prefix (saturate, then mask).
 template <std::uint32_t R, std::uint32_t L, std::uint32_t Prefix>
 [[gnu::always_inline]] inline void put_prefixed(File &f, const float *source) {
     if constexpr (Prefix == 0u) {
@@ -100,16 +97,23 @@ template <std::uint32_t R, std::uint32_t L, std::uint32_t Prefix>
     }
 }
 
-// VDOT (default prefixes): the four products summed in order, the lanes past the length zero.
+// VDOT with default prefixes: the products summed in order, lanes past the length count as zero.
 template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t L>
 [[gnu::always_inline]] inline void vdot(File &f) {
     float a[4]{}, b[4]{};
     get<S, L>(f, a);
     get<T, L>(f, b);
-    const float plain[1]{a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]};
+    const float plain[1]{psprecomp::psp_maths::on() ? psprecomp::psp_maths::dot<L>(a, b)
+                                                    : a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]};
     put<D, 1u>(f, plain);
 }
 
+// VDOT.Q of two quads given as four lane numbers (.at[4]) into v.
+template <class Lanes>
+[[gnu::always_inline]] inline float quad_dot(const float *v, const Lanes &s, const Lanes &t) {
+    const float a[4]{v[s.at[0]], v[s.at[1]], v[s.at[2]], v[s.at[3]]}, b[4]{v[t.at[0]], v[t.at[1]], v[t.at[2]], v[t.at[3]]};
+    return psprecomp::psp_maths::vdot_plain<4u>(a, b);
+}
 // VSCL by a scalar register, with a constant D prefix.
 template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t L, std::uint32_t DPrefix = 0u>
 [[gnu::always_inline]] inline void vscl(File &f) {
@@ -123,7 +127,7 @@ template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t L, st
     put_prefixed<D, L, DPrefix>(f, p);
 }
 
-// VTFM (default prefixes), as execute_vfpu_vtfm_ct.
+// VTFM with default prefixes, same as execute_vfpu_vtfm_ct.
 template <std::uint32_t D, std::uint32_t M, std::uint32_t V, std::uint32_t ReadLength, std::uint32_t Side,
           std::uint32_t InputLength>
 [[gnu::always_inline]] inline void vtfm(File &f) {
@@ -133,58 +137,48 @@ template <std::uint32_t D, std::uint32_t M, std::uint32_t V, std::uint32_t ReadL
     for (std::uint32_t i = 0; i < 4u; ++i) target[i] = i < InputLength ? raw[i] : 0.0f;
     if (Side - 1u >= InputLength) target[Side - 1u] = 1.0f;
     for (std::uint32_t row = 0; row + 1u < Side; ++row) {
-        float sum = 0.0f;
-        for (std::uint32_t column = 0; column < Side; ++column) sum += matrix[row * 4u + column] * target[column];
-        result[row] = sum;
+        result[row] = psprecomp::psp_maths::vdot<Side>(matrix + row * 4u, target);
     }
-    for (std::uint32_t column = 0; column < 4u; ++column) result[Side - 1u] += matrix[(Side - 1u) * 4u + column] * target[column];
+    result[Side - 1u] = psprecomp::psp_maths::vdot<4u>(matrix + (Side - 1u) * 4u, target);
     put<D, Side>(f, result);
 }
 
-// VMMUL, as execute_vfpu_vmmul_ct (NEON on the Vita, as there).
+// VMMUL, same as execute_vfpu_vmmul_ct (with NEON on the Vita).
 template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Side>
 [[gnu::always_inline]] inline void vmmul(File &f) {
-    alignas(16) float s_by_c[16]{};
-    [&]<std::size_t... K>(std::index_sequence<K...>) {
-        ((s_by_c[(K % Side) * 4u + (K / Side)] =
-              f.r[C::vfpu_matrix_index(S, Side, static_cast<std::uint32_t>(K / Side), static_cast<std::uint32_t>(K % Side))]),
-         ...);
-    }(std::make_index_sequence<Side * Side>{});
-    alignas(16) float t[16]{};
-    alignas(16) float d[16]{};
-    get_matrix<T, Side>(f, t);
-#if defined(__ARM_NEON)
-    for (std::uint32_t a = 0; a < Side; ++a) {
-        float32x4_t sum = vdupq_n_f32(0.0f);
-        for (std::uint32_t c = 0; c < Side; ++c) sum = vaddq_f32(sum, vmulq_n_f32(vld1q_f32(s_by_c + c * 4u), t[a * 4u + c]));
-        vst1q_f32(d + a * 4u, sum);
-    }
+#if defined(PSPRECOMP_VFPU_NEON)
+    psprecomp::vfpu_quads::mmul<D, S, T, Side>(f.r);
 #else
+    float s[16]{}, t[16]{}, d[16]{};
+    get_matrix<S, Side>(f, s);
+    get_matrix<T, Side>(f, t);
     for (std::uint32_t a = 0; a < Side; ++a) {
         for (std::uint32_t b = 0; b < Side; ++b) {
-            float sum = 0.0f;
-            for (std::uint32_t c = 0; c < Side; ++c) sum += s_by_c[c * 4u + b] * t[a * 4u + c];
-            d[a * 4u + b] = sum;
+            d[a * 4u + b] = psprecomp::psp_maths::vdot<Side>(s + b * 4u, t + a * 4u);
         }
     }
-#endif
     put_matrix<D, Side>(f, d);
+#endif
 }
 
-// VCRSP.T (default prefixes), as execute_vfpu_cross_quat_ct<D, S, T, 3>.
+// VCRSP.T with default prefixes, same as execute_vfpu_cross_quat_ct<D, S, T, 3>.
 template <std::uint32_t D, std::uint32_t S, std::uint32_t T>
 [[gnu::always_inline]] inline void vcrsp(File &f) {
     float a[4]{}, b[4]{}, r[4]{};
     get<S, 3u>(f, a);
     get<T, 3u>(f, b);
     const auto neg = [](float v) { return std::bit_cast<float>(std::bit_cast<std::uint32_t>(v) ^ 0x80000000u); };
-    r[0] = a[1] * b[2] - a[2] * b[1];
-    r[1] = a[2] * b[0] - a[0] * b[2];
-    r[2] = a[0] * b[1] + a[1] * neg(b[0]) + a[2] * 0.0f + a[3] * b[2];
+    if (psprecomp::psp_maths::on()) {
+        psprecomp::psp_maths::cross(r, a, b);
+    } else {
+        r[0] = a[1] * b[2] - a[2] * b[1];
+        r[1] = a[2] * b[0] - a[0] * b[2];
+        r[2] = a[0] * b[1] + a[1] * neg(b[0]) + a[2] * 0.0f + a[3] * b[2];
+    }
     put<D, 3u>(f, r);
 }
 
-// VCMP (default prefixes), as execute_vfpu_vcmp_ct.
+// VCMP with default prefixes, same as execute_vfpu_vcmp_ct.
 template <std::uint32_t S, std::uint32_t T, std::uint32_t L, std::uint32_t Condition>
 [[gnu::always_inline]] inline void vcmp(File &f) {
     float a[4]{}, b[4]{};
@@ -214,7 +208,7 @@ template <std::uint32_t S, std::uint32_t T, std::uint32_t L, std::uint32_t Condi
     f.cc = (f.cc & ~affected) | (update & affected);
 }
 
-// VCMOV (default prefixes, a single condition bit), as execute_vfpu_vcmov_ct.
+// VCMOV with default prefixes and a single condition bit, same as execute_vfpu_vcmov_ct.
 template <std::uint32_t D, std::uint32_t S, std::uint32_t L, std::uint32_t Index, bool MoveIfFalse>
 [[gnu::always_inline]] inline void vcmov(File &f) {
     static_assert(Index < 6u);
@@ -226,7 +220,7 @@ template <std::uint32_t D, std::uint32_t S, std::uint32_t L, std::uint32_t Index
     put<D, L>(f, destination);
 }
 
-// VOCP on one lane with the default S and T prefixes: -s + 1 (a NaN becomes its positive self).
+// VOCP on one lane with default prefixes: -s + 1, where a NaN comes out as its positive self.
 [[gnu::always_inline]] inline float vocp(float v) {
     const float negated = std::bit_cast<float>(std::bit_cast<std::uint32_t>(v) ^ 0x80000000u);
     return std::isnan(negated) ? std::fabs(negated) : 1.0f + negated;

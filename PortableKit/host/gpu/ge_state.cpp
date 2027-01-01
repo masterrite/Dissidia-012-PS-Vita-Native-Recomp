@@ -2,6 +2,7 @@
 #include "ge_state.hpp"
 #include "gxm_geometry.hpp"
 #include "ge_census.hpp"
+#include "state/save_state.hpp"
 
 #include "perf/frame_stats.hpp"
 #include "psprecomp/common.hpp"
@@ -18,8 +19,13 @@
 #include <string>
 #include <vector>
 
+// The game's port makes a model packet's list (GeState::kPacketTag); a weak reference, null when nothing defines
+// it (packets are then skipped).
+extern "C" [[gnu::weak]] const std::uint8_t *d012_model_packet(const std::uint8_t *ram, std::uint32_t ram_size,
+                                                               const std::uint8_t *packet, std::uint32_t words,
+                                                               std::uint32_t *bytes);
+
 namespace portablekit::gpu {
-std::atomic<std::uint8_t> g_reader_stage{0u};
 
 namespace {
 
@@ -594,65 +600,8 @@ std::uint32_t decode_vertices(const GuestMemory &memory, std::uint32_t address, 
     return stride;
 }
 
-namespace {
-// Diagnostics: how often each command moved program_version.
-std::array<std::atomic<std::uint32_t>, 256> g_program_changes{};
-// Draws, and draws made with the previous draw's program_version.
-std::atomic<std::uint32_t> g_draws_seen{0u}, g_draws_same_program{0u};
-} // namespace
-
-std::string program_change_report(unsigned top) {
-    std::vector<std::pair<std::uint32_t, unsigned>> counts;
-    std::uint64_t total = 0u;
-    for (unsigned c = 0; c < 256u; ++c)
-        if (const std::uint32_t n = g_program_changes[c].exchange(0u, std::memory_order_relaxed); n != 0u) {
-            counts.emplace_back(n, c);
-            total += n;
-        }
-    std::sort(counts.begin(), counts.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
-    const std::uint32_t draws = g_draws_seen.exchange(0u, std::memory_order_relaxed);
-    const std::uint32_t same = g_draws_same_program.exchange(0u, std::memory_order_relaxed);
-    std::string out = std::to_string(same) + " of " + std::to_string(draws) + " draws with the previous draw's state; " +
-                      std::to_string(total) + " changes";
-    char one[32];
-    for (std::size_t i = 0; i < counts.size() && i < top; ++i) {
-        std::snprintf(one, sizeof one, "%s0x%02X %u", i == 0 ? " (" : ", ", counts[i].second,
-                      static_cast<unsigned>(counts[i].first));
-        out += one;
-    }
-    if (!counts.empty()) out += ")";
-    return out;
-}
-
-void GeState::handle_command(const GuestMemory &memory, std::uint32_t command, std::uint32_t data) {
-    const bool same = registers_[command] == data;
-    registers_[command] = data;
-    switch (command) {
-    case kNop: case kVertexAddress: case kIndexAddress: case kBase: case kOffsetAddress:
-    case kBoneMatrixNumber: case kBoneMatrixData:
-        break;
-    default: {
-        // The state version moves when the state does: a register written again with the value it holds
-        // changes nothing a draw is made with.
-        const bool acts = command == kTransferStart || command == kLoadClut || command == kTextureFlush;
-        const bool matrix = command >= kWorldMatrixNumber && command <= kTexGenMatrixData;
-        if (!version_by_change_ || (!matrix && (!same || acts))) ++state_version_;
-        if (matrix) break;
-        // Uniforms of the vertex program do not choose the programs or the texture.
-        if (command >= kViewportXScale && command <= kOffsetY) break;
-        if (command >= kMaterialEmissive && command <= kLightColorEnd && command != kLightMode &&
-            !(command >= kLightType0 && command < kLightPosition0))
-            break;
-        // These act when written, whatever they hold.
-        static const bool strict = portablekit::env("STRICT_PROGRAM_VERSION") != nullptr;
-        const bool acts_on_program = command == kTransferStart || (strict && (command == kLoadClut || command == kTextureFlush));
-        if ((!same && command != kTextureFlush) || acts_on_program) {
-            ++program_version_;
-            g_program_changes[command & 0xFFu].fetch_add(1u, std::memory_order_relaxed);
-        }
-        break;
-    }
-    }
+// <prefix>_TRACE_MATERIAL and _TRACE_LIGHTING (kClassTraced commands only).
+void GeState::trace_registers(std::uint32_t command, std::uint32_t data) {
     // Which of 0x53..0x5C actually carries the colour the guest sets is worth reading off the game rather
     // than recalling: <prefix>_TRACE_MATERIAL reports every distinct value each of them is given.
     if (command >= 0x53u && command <= 0x5Cu)
@@ -672,6 +621,108 @@ void GeState::handle_command(const GuestMemory &memory, std::uint32_t command, s
         if (++values[data] == 1u && values.size() <= 16u)
             std::cout << "[lighting] cmd=0x" << std::hex << command << " value=0x" << data << std::dec
                       << " float=" << decode_float24(data) << "\n";
+    }
+}
+
+namespace {
+// What a command does to the state and program versions, looked up once instead of tested range by range
+// (the reader runs this for most of a list's words).
+enum : std::uint8_t {
+    kClassPlain = 1u,    // no version moves: addresses, BASE, NOP, the bone matrix
+    kClassMatrix = 2u,   // WORLD/VIEW/PROJ/TGEN: the state version only without versions by change
+    kClassUniform = 4u,  // the vertex program's uniforms: never the program version
+    kClassActs = 8u,     // acts when written, whatever it holds (TRSTART, CLOAD, TFLUSH)
+    kClassRepeats = 32u,  // sets state from its data alone, and nothing else sets that state: writing the value it
+                          // holds again does nothing (execute_list leaves such words out)
+    kClassFlushes = 64u,  // a waiting merged draw goes first (NOP: only some, see execute_list)
+    kClassTraced = 16u,  // in a range <prefix>_TRACE_MATERIAL or _TRACE_LIGHTING may report
+};
+constexpr std::array<std::uint8_t, 256> make_command_classes() {
+    std::array<std::uint8_t, 256> c{};
+    for (std::uint32_t command = 0; command < 256u; ++command) {
+        std::uint8_t k = 0u;
+        if (command == kNop || command == kVertexAddress || command == kIndexAddress || command == kBase ||
+            command == kOffsetAddress || command == kBoneMatrixNumber || command == kBoneMatrixData)
+            k |= kClassPlain;
+        if (command >= kWorldMatrixNumber && command <= kTexGenMatrixData) k |= kClassMatrix;
+        if ((command >= kViewportXScale && command <= kOffsetY) ||
+            (command >= kMaterialEmissive && command <= kLightColorEnd && command != kLightMode &&
+             !(command >= kLightType0 && command < kLightPosition0)))
+            k |= kClassUniform;
+        if (command == kTransferStart || command == kLoadClut || command == kTextureFlush) k |= kClassActs;
+        if ((command >= 0x53u && command <= 0x5Cu) || (command >= 0x18u && command <= 0x20u) ||
+            (command >= 0x50u && command <= 0x52u) || (command >= 0x5Du && command <= 0x9Au) ||
+            (command >= 0xC8u && command <= 0xD0u))
+            k |= kClassTraced;
+        // Not the plain ones (addresses count from BASE and move with the draws), the matrices (their index
+        // moves), those that act, nor the address halves (each rewrites the other's half).
+        if ((k & (kClassPlain | kClassMatrix | kClassActs)) == 0u && command != kOrigin &&
+            command != kFrameBufferPointer && command != kFrameBufferWidth && command != kDepthBufferPointer &&
+            command != kDepthBufferWidth && command != kTextureAddress0 && command != kTextureBufferWidth0 &&
+            command != kClutAddress && command != kClutAddressUpper && command != kJump &&
+            command != kConditionalJump && command != kCall && command != kReturn && command != kEnd &&
+            command != kSignal && command != kFinish && command != kPrimitive && command != kBezier && command != kSpline)
+            k |= kClassRepeats;
+        if (command == kBoneMatrixNumber || command == kBoneMatrixData || command == kEnd || command == kSignal ||
+            command == kFinish || command == kTransferStart || command == kNop)
+            k |= kClassFlushes;
+        c[command] = k;
+    }
+    return c;
+}
+constexpr std::array<std::uint8_t, 256> kCommandClass = make_command_classes();
+} // namespace
+
+void GeState::start_transfer(std::uint32_t data) {
+    BlockTransfer transfer{};
+    const auto address = [&](std::uint32_t low, std::uint32_t width) {
+        return resolve_ge_address(((registers_[width] << 8u) & 0xFF000000u) | (registers_[low] & 0x00FFFFFFu));
+    };
+    transfer.source = address(kTransferSourceAddress, kTransferSourceWidth);
+    transfer.source_stride = registers_[kTransferSourceWidth] & 0xFFFFu;
+    transfer.destination = address(kTransferDestinationAddress, kTransferDestinationWidth);
+    transfer.destination_stride = registers_[kTransferDestinationWidth] & 0xFFFFu;
+    transfer.source_x = registers_[kTransferSourcePosition] & 0x3FFu;
+    transfer.source_y = (registers_[kTransferSourcePosition] >> 10u) & 0x3FFu;
+    transfer.destination_x = registers_[kTransferDestinationPosition] & 0x3FFu;
+    transfer.destination_y = (registers_[kTransferDestinationPosition] >> 10u) & 0x3FFu;
+    transfer.width = (registers_[kTransferSize] & 0x3FFu) + 1u;
+    transfer.height = ((registers_[kTransferSize] >> 10u) & 0x3FFu) + 1u;
+    transfer.bytes_per_pixel = (data & 1u) != 0u ? 4u : 2u;
+    static const bool trace = portablekit::env("TRACE_FB_TEXTURES") != nullptr;
+    if (trace)
+        std::cout << "[fbtex] block transfer 0x" << std::hex << transfer.source << std::dec << " ("
+                  << transfer.source_x << "," << transfer.source_y << " row " << transfer.source_stride
+                  << ") -> 0x" << std::hex << transfer.destination << std::dec << " (" << transfer.destination_x
+                  << "," << transfer.destination_y << " row " << transfer.destination_stride << ") "
+                  << transfer.width << "x" << transfer.height << " x" << transfer.bytes_per_pixel << " bytes\n";
+    census::note_transfer(transfer, registers_);
+    if (transfer_sink_) transfer_sink_(transfer);
+}
+
+void GeState::handle_command(const GuestMemory &memory, std::uint32_t command, std::uint32_t data) {
+    const bool same = registers_[command] == data;
+    registers_[command] = data;
+    held_[command & 0xFFu] = data;
+    const std::uint8_t kind = kCommandClass[command & 0xFFu];
+    if ((kind & kClassPlain) == 0u) {
+        // The state version moves when the state does: a register written again with the value it holds
+        // changes nothing a draw is made with.
+        const bool matrix = (kind & kClassMatrix) != 0u;
+        if (!version_by_change_ || (!matrix && (!same || (kind & kClassActs) != 0u))) ++state_version_;
+        // Uniforms of the vertex program do not choose the programs or the texture.
+        if (!matrix && (kind & kClassUniform) == 0u) {
+            // These act when written, whatever they hold.
+            static const bool strict = portablekit::env("STRICT_PROGRAM_VERSION") != nullptr;
+            const bool acts_on_program =
+                command == kTransferStart || (strict && (command == kLoadClut || command == kTextureFlush));
+            if ((!same && command != kTextureFlush) || acts_on_program) ++program_version_;
+        }
+    }
+    if ((kind & kClassTraced) != 0u) {
+        static const bool tracing =
+            portablekit::env("TRACE_MATERIAL") != nullptr || portablekit::env("TRACE_LIGHTING") != nullptr;
+        if (tracing) trace_registers(command, data);
     }
     switch (command) {
     // Addresses in a display list are relative: BASE supplies four high bits and OFFSET_ADDR is added on top
@@ -894,33 +945,7 @@ void GeState::handle_command(const GuestMemory &memory, std::uint32_t command, s
     case kTransferDestinationPosition:
     case kTransferSize:
         break;  // read from registers_ when the transfer starts
-    case kTransferStart: {
-        BlockTransfer transfer{};
-        const auto address = [&](std::uint32_t low, std::uint32_t width) {
-            return resolve_ge_address(((registers_[width] << 8u) & 0xFF000000u) | (registers_[low] & 0x00FFFFFFu));
-        };
-        transfer.source = address(kTransferSourceAddress, kTransferSourceWidth);
-        transfer.source_stride = registers_[kTransferSourceWidth] & 0xFFFFu;
-        transfer.destination = address(kTransferDestinationAddress, kTransferDestinationWidth);
-        transfer.destination_stride = registers_[kTransferDestinationWidth] & 0xFFFFu;
-        transfer.source_x = registers_[kTransferSourcePosition] & 0x3FFu;
-        transfer.source_y = (registers_[kTransferSourcePosition] >> 10u) & 0x3FFu;
-        transfer.destination_x = registers_[kTransferDestinationPosition] & 0x3FFu;
-        transfer.destination_y = (registers_[kTransferDestinationPosition] >> 10u) & 0x3FFu;
-        transfer.width = (registers_[kTransferSize] & 0x3FFu) + 1u;
-        transfer.height = ((registers_[kTransferSize] >> 10u) & 0x3FFu) + 1u;
-        transfer.bytes_per_pixel = (data & 1u) != 0u ? 4u : 2u;
-        static const bool trace = portablekit::env("TRACE_FB_TEXTURES") != nullptr;
-        if (trace)
-            std::cout << "[fbtex] block transfer 0x" << std::hex << transfer.source << std::dec << " ("
-                      << transfer.source_x << "," << transfer.source_y << " row " << transfer.source_stride
-                      << ") -> 0x" << std::hex << transfer.destination << std::dec << " (" << transfer.destination_x
-                      << "," << transfer.destination_y << " row " << transfer.destination_stride << ") "
-                      << transfer.width << "x" << transfer.height << " x" << transfer.bytes_per_pixel << " bytes\n";
-        census::note_transfer(transfer, registers_);
-        if (transfer_sink_) transfer_sink_(transfer);
-        break;
-    }
+    case kTransferStart: start_transfer(data); break;
 
     case kLoadClut: {
         // Blocks of 32 bytes.
@@ -1022,11 +1047,18 @@ std::map<std::uint32_t, IgnoredCommand> &ignored_commands() {
     static std::map<std::uint32_t, IgnoredCommand> commands;
     return commands;
 }
+// The 256 plain commands' counts, kept in an array (some are ignored hundreds of times a frame); the map lists
+// them for the report, and holds the signals (0x0E00 and up).
+IgnoredCommand &plain_ignored(std::uint32_t command) {
+    static IgnoredCommand plain[256];
+    return plain[command & 0xFFu];
+}
 } // namespace
 
 void GeState::trace_unhandled(std::uint32_t command, std::uint32_t data) {
     census::note_unhandled(command, data);
-    IgnoredCommand &entry = ignored_commands()[command];
+    IgnoredCommand &entry = command < 256u ? plain_ignored(command) : ignored_commands()[command];
+    if (command < 256u && entry.count == 0u) ignored_commands()[command];   // (listed for the report)
     if (entry.count == 0u) entry.first_value = data;
     ++entry.count;
     static const bool trace = portablekit::env("TRACE_FB_TEXTURES") != nullptr;
@@ -1037,9 +1069,11 @@ void GeState::trace_unhandled(std::uint32_t command, std::uint32_t data) {
 void GeState::report_ignored_commands() {
     if (ignored_commands().empty()) return;
     std::cout << "GE commands ignored: " << ignored_commands().size() << " distinct\n";
-    for (const auto &[command, entry] : ignored_commands())
+    for (const auto &[command, listed] : ignored_commands()) {
+        const IgnoredCommand &entry = command < 256u ? plain_ignored(command) : listed;
         std::cout << "  0x" << std::hex << command << std::dec << " x" << entry.count << " first=0x" << std::hex
                   << entry.first_value << std::dec << "\n";
+    }
 }
 
 void GeState::fill_draw_state(DrawCall &call) const {
@@ -1074,77 +1108,7 @@ void GeState::fill_draw_state(DrawCall &call) const {
     call.texture_env_lights = registers_[0xC1] & 0xFFFFFFu;
     call.state_version = state_version_;
     call.program_version = program_version_;
-    g_draws_seen.fetch_add(1u, std::memory_order_relaxed);
-    if (program_version_ == last_draw_program_version_)
-        g_draws_same_program.fetch_add(1u, std::memory_order_relaxed);
-    last_draw_program_version_ = program_version_;
 }
-
-// The display-list compiler's shadow run.
-namespace {
-std::atomic<bool> g_shadow_on{true};  // (on: checking that replays of called lists are exact)
-struct ShadowCounts {
-    std::atomic<std::uint64_t> calls{}, with_record{}, replayed_exactly{}, mismatched_calls{}, mismatched_draws{},
-        draws_checked{}, not_compilable{};
-    std::atomic<std::uint64_t> blocked_by[256]{};
-    std::atomic<std::uint64_t> by_field[ShadowCensus::kFields]{};
-};
-ShadowCounts g_shadow;
-struct ShadowRecord {
-    std::vector<std::uint32_t> structure;
-    std::vector<std::vector<std::pair<std::uint32_t, unsigned char>>> patches;  // draws, then the return
-    std::vector<std::array<std::uint32_t, 4>> draw_fields;  // (addresses relative: list_leave)
-    std::vector<std::uint32_t> draw_how;
-};
-std::unordered_map<std::uint32_t, ShadowRecord> g_shadow_records;  // (the list reader's alone)
-std::uint32_t g_shadow_sample = 1009u;  // one call in this many checked (a prime)
-std::uint32_t g_shadow_turn = 0u;
-// Each command's bytes of the draw state.
-std::array<std::vector<std::uint32_t>, 256> g_command_bytes;
-bool g_command_bytes_built = false;
-
-// A command a replay cannot stand for: control, memory actions, curved surfaces, the origin.
-bool shadow_blocks(std::uint32_t command) {
-    switch (command) {
-    case kBezier: case kSpline: case kBoundingBox: case kJump: case 0x09u: case kCall: case kEnd: case kSignal:
-    case kFinish: case kOrigin: case kTransferStart:
-        return true;
-    default:
-        return false;
-    }
-}
-
-std::vector<std::pair<std::uint32_t, unsigned char>> shadow_patch(const std::array<std::uint64_t, 4> &seen,
-                                                                   const std::vector<unsigned char> &state) {
-    std::vector<unsigned char> mark(state.size(), 0u);
-    std::vector<std::pair<std::uint32_t, unsigned char>> patch;
-    for (std::uint32_t c = 0; c < 256u; ++c) {
-        if (((seen[c >> 6u] >> (c & 63u)) & 1u) == 0u) continue;
-        for (const std::uint32_t at : g_command_bytes[c])
-            if (at < state.size() && mark[at] == 0u) {
-                mark[at] = 1u;
-                patch.emplace_back(at, state[at]);
-            }
-    }
-    return patch;
-}
-
-bool shadow_replays(const std::vector<unsigned char> &entry,
-                    const std::vector<std::pair<std::uint32_t, unsigned char>> &patch,
-                    const std::vector<unsigned char> &decoded) {
-    if (entry.size() != decoded.size()) return false;
-    std::vector<unsigned char> replay = entry;
-    for (const auto &[at, value] : patch) replay[at] = value;
-    if (replay == decoded) return true;
-    const std::vector<ShadowField> &fields = shadow_fields();
-    for (std::size_t k = 0; k < fields.size() && k + 1u < static_cast<std::size_t>(ShadowCensus::kFields); ++k) {
-        const ShadowField &field = fields[k];
-        if (std::memcmp(replay.data() + field.at, decoded.data() + field.at, field.size) != 0)
-            g_shadow.by_field[k].fetch_add(1u, std::memory_order_relaxed);
-    }
-    return false;
-}
-} // namespace
 
 namespace {
 #if defined(__vita__)
@@ -1152,37 +1116,20 @@ std::atomic<bool> g_merge_on{true};
 #else
 std::atomic<bool> g_merge_on{false};
 #endif
-std::atomic<std::uint64_t> g_merge_in{0u}, g_merge_out{0u};
 } // namespace
 void set_merge_draws(bool on) { g_merge_on.store(on, std::memory_order_relaxed); }
-namespace {
-std::atomic<std::uint64_t> g_reader_words{0u};
-std::atomic<std::uint64_t> g_reader_matrix_words{0u}, g_reader_matrix_blocks{0u};
-} // namespace
-std::uint64_t reader_words_take() { return g_reader_words.exchange(0u, std::memory_order_relaxed); }
-MatrixReads reader_matrix_take() {
-    return {g_reader_matrix_words.exchange(0u, std::memory_order_relaxed),
-            g_reader_matrix_blocks.exchange(0u, std::memory_order_relaxed)};
-}
-bool merge_draws_on() { return g_merge_on.load(std::memory_order_relaxed); }
-MergeCounts merge_counts_take() {
-    return {g_merge_in.exchange(0u, std::memory_order_relaxed), g_merge_out.exchange(0u, std::memory_order_relaxed)};
-}
-
 void GeState::flush_pending() {
     if (!pending_active_) return;
     pending_active_ = false;
-    g_merge_out.fetch_add(1u, std::memory_order_relaxed);
     if (draw_sink_) draw_sink_(pending_);
 }
 
 // A draw on its way to the sink: merged into the one waiting when it can be, else after it.
 void GeState::merge_sink(DrawCall &call, std::uint32_t index_type) {
-    const bool mergeable = merge_now_ && !list_frames_.empty() && call.raw_vertices != nullptr &&
+    const bool mergeable = merge_now_ && list_depth_ != 0u && call.raw_vertices != nullptr &&
                            call.vertices.empty() && call.indices.empty() && index_type == 0u && call.raw_count >= 3u &&
                            (call.primitive == PrimitiveType::Triangles || call.primitive == PrimitiveType::TriangleStrip);
-    if (mergeable) g_merge_in.fetch_add(1u, std::memory_order_relaxed);
-    if (mergeable && pending_active_ && pending_depth_ == list_frames_.size() &&
+    if (mergeable && pending_active_ && pending_depth_ == list_depth_ &&
         pending_.state_version == call.state_version && pending_.vertex_type == call.vertex_type &&
         pending_.raw_stride == call.raw_stride && pending_end_ == call.raw_vertices &&
         pending_.raw_count + call.raw_count <= 65535u &&
@@ -1209,202 +1156,25 @@ void GeState::merge_sink(DrawCall &call, std::uint32_t index_type) {
         pending_ = call;
         pending_active_ = true;
         pending_listed_ = false;
-        pending_depth_ = list_frames_.size();
+        pending_depth_ = list_depth_;
         pending_end_ = call.raw_vertices + static_cast<std::size_t>(call.raw_count) * call.raw_stride;
         return;
     }
     if (draw_sink_) draw_sink_(call);
 }
 
-void set_compiler_shadow(bool on) { g_shadow_on.store(on, std::memory_order_relaxed); }
-bool compiler_shadow_on() { return g_shadow_on.load(std::memory_order_relaxed); }
-void set_compiler_shadow_sample(std::uint32_t one_in) { g_shadow_sample = one_in == 0u ? 1u : one_in; }
-ShadowCensus compiler_shadow_take() {
-    ShadowCensus c;
-    c.calls = g_shadow.calls.exchange(0u, std::memory_order_relaxed);
-    c.with_record = g_shadow.with_record.exchange(0u, std::memory_order_relaxed);
-    c.replayed_exactly = g_shadow.replayed_exactly.exchange(0u, std::memory_order_relaxed);
-    c.mismatched_calls = g_shadow.mismatched_calls.exchange(0u, std::memory_order_relaxed);
-    c.mismatched_draws = g_shadow.mismatched_draws.exchange(0u, std::memory_order_relaxed);
-    c.draws_checked = g_shadow.draws_checked.exchange(0u, std::memory_order_relaxed);
-    c.not_compilable = g_shadow.not_compilable.exchange(0u, std::memory_order_relaxed);
-    for (int k = 0; k < 256; ++k) c.blocked_by[k] = g_shadow.blocked_by[k].exchange(0u, std::memory_order_relaxed);
-    for (int k = 0; k < ShadowCensus::kFields; ++k)
-        c.by_field[k] = g_shadow.by_field[k].exchange(0u, std::memory_order_relaxed);
-    return c;
-}
-
-std::vector<unsigned char> GeState::shadow_state_bytes() const {
-    DrawCall call{};
-    fill_draw_state(call);
-    const auto *base = reinterpret_cast<const unsigned char *>(&call);
-    const std::size_t at0 = static_cast<std::size_t>(reinterpret_cast<const unsigned char *>(&call.through) - base);
-    std::vector<unsigned char> bytes(base + at0, base + sizeof(DrawCall));
-    const auto zero = [&](const auto &field) {
-        const std::size_t at = static_cast<std::size_t>(reinterpret_cast<const unsigned char *>(&field) - base) - at0;
-        std::memset(bytes.data() + at, 0, sizeof field);
-    };
-    zero(call.vertex_address);
-    zero(call.index_address);
-    zero(call.primitive_count);
-    zero(call.raw_vertices);
-    zero(call.raw_count);
-    zero(call.raw_stride);
-    zero(call.bone_matrices);
-    zero(call.state_version);
-    zero(call.program_version);
-    zero(call.environment_version);
-    zero(call.material_version);
-    return bytes;
-}
-
-// Each command's bytes of the draw state, probed: on a fresh state, and again on one with texturing, lighting
-// and its four lights, fog, blending and the tests enabled, each command is given sixteen values in turn and
-// every byte that moves is its.
-void GeState::build_command_bytes(const GuestMemory &memory) {
-    std::array<std::vector<unsigned char>, 256> marks;
-    const std::uint32_t values[8] = {0x000000u, 0xFFFFFFu, 0x5A5A5Au, 0xA5A5A5u,
-                                     0x0F0F0Fu, 0xF0F0F0u, 0x123456u, 0x654321u};
-    for (int start = 0; start < 2; ++start) {
-        for (std::uint32_t c = 0; c < 256u; ++c) {
-            if (shadow_blocks(c) || c == kPrimitive || c == kCall || c == kReturn) continue;
-            GeState probe;
-            if (start == 1) {
-                for (const std::uint32_t on : {0x17u, 0x18u, 0x19u, 0x1Au, 0x1Bu, 0x1Eu, 0x1Fu, 0x21u, 0x22u, 0x23u,
-                                               0x24u})
-                    probe.handle_command(memory, on, 1u);
-            }
-            std::vector<unsigned char> before = probe.shadow_state_bytes();
-            std::vector<unsigned char> &mark = marks[c];
-            if (mark.empty()) mark.assign(before.size(), 0u);
-            for (int k = 0; k < 16; ++k) {
-                probe.handle_command(memory, c, (values[k & 7] ^ static_cast<std::uint32_t>(k) * 0x010101u) & 0xFFFFFFu);
-                const std::vector<unsigned char> after = probe.shadow_state_bytes();
-                for (std::size_t i = 0; i < after.size(); ++i)
-                    if (after[i] != before[i]) mark[i] = 1u;
-                before = after;
-            }
-        }
-    }
-    for (std::uint32_t c = 0; c < 256u; ++c) {
-        g_command_bytes[c].clear();
-        for (std::size_t i = 0; i < marks[c].size(); ++i)
-            if (marks[c][i] != 0u) g_command_bytes[c].push_back(static_cast<std::uint32_t>(i));
-    }
-    g_command_bytes_built = true;
-}
-
-// The draw state's fields, by name, where they lie in shadow_state_bytes, for the shadow run's account of
-// what mismatches.
-const std::vector<ShadowField> &shadow_fields() {
-    static const std::vector<ShadowField> fields = [] {
-        const DrawCall c{};
-        const auto *base = reinterpret_cast<const unsigned char *>(&c);
-        const std::size_t at0 = static_cast<std::size_t>(reinterpret_cast<const unsigned char *>(&c.through) - base);
-        std::vector<ShadowField> f;
-        const auto add = [&](const char *name, const auto &field) {
-            f.push_back({name,
-                         static_cast<std::uint32_t>(reinterpret_cast<const unsigned char *>(&field) - base - at0),
-                         static_cast<std::uint32_t>(sizeof field)});
-        };
-        add("through", c.through); add("texture", c.texture); add("target", c.target); add("blend", c.blend);
-        add("depth", c.depth); add("alpha test", c.alpha_test); add("stencil", c.stencil);
-        add("viewport", c.viewport); add("culling", c.culling_enabled); add("cull direction", c.cull_clockwise);
-        add("clear mode", c.clear_mode); add("clear flags", c.clear_flags); add("colour mask", c.pixel_mask_color);
-        add("alpha mask", c.pixel_mask_alpha); add("vertex type", c.vertex_type);
-        add("material colour", c.material_color); add("lighting on", c.lighting_enabled);
-        add("vertex colour", c.has_vertex_color); add("lighting", c.lighting); add("fog", c.fog);
-        add("world", c.world); add("view", c.view); add("projection", c.projection);
-        add("texture matrix", c.texture_matrix); add("texture map", c.texture_map);
-        add("texture lights", c.texture_env_lights);
-        return f;
-    }();
-    return fields;
-}
-
-void GeState::list_enter(std::uint32_t target) {
-    ListFrame f;
-    f.target = target;
-    f.shadow = shadow_now_ && g_shadow_turn++ % g_shadow_sample == 0u;
-    if (f.shadow) {
-        f.entry = shadow_state_bytes();
-        f.entry_vertex = vertex_address_;
-        f.entry_index = index_address_;
-        f.entry_base = base_extended_;
-        f.entry_offset = offset_address_;
-    }
-    list_frames_.push_back(std::move(f));
-}
+void GeState::list_enter() { ++list_depth_; }
 
 void GeState::list_leave() {
-    if (list_frames_.empty()) return;
-    ListFrame f = std::move(list_frames_.back());
-    list_frames_.pop_back();
-    if (!f.shadow) return;
-    g_shadow.calls.fetch_add(1u, std::memory_order_relaxed);
-    if (f.blocked) {
-        g_shadow.not_compilable.fetch_add(1u, std::memory_order_relaxed);
-        for (std::uint32_t c = 0; c < 256u; ++c)
-            if (((f.seen[c >> 6u] >> (c & 63u)) & 1u) != 0u && shadow_blocks(c))
-                g_shadow.blocked_by[c].fetch_add(1u, std::memory_order_relaxed);
-        return;
-    }
-    const std::vector<unsigned char> exit_state = shadow_state_bytes();
-    for (std::size_t i = 0; i < f.draw_fields.size(); ++i) {
-        const auto relative = [&](std::uint32_t address, std::uint32_t how, std::uint32_t entry_address) {
-            if ((how & 1u) == 0u) return address - entry_address;
-            return address - ((how & 2u) != 0u ? 0u : f.entry_base) - ((how & 4u) != 0u ? 0u : f.entry_offset);
-        };
-        const std::uint32_t how = f.draw_how[i];
-        f.draw_fields[i][2] = relative(f.draw_fields[i][2], how & 7u, f.entry_vertex);
-        f.draw_fields[i][3] = relative(f.draw_fields[i][3], how >> 3u, f.entry_index);
-    }
-    ShadowRecord &record = g_shadow_records[f.target];
-    if (!record.structure.empty() && record.structure == f.structure &&
-        record.patches.size() == f.draw_states.size() + 1u) {
-        g_shadow.with_record.fetch_add(1u, std::memory_order_relaxed);
-        std::uint64_t bad = 0u;
-        for (std::size_t i = 0; i < f.draw_states.size(); ++i) {
-            const bool state_ok = shadow_replays(f.entry, record.patches[i], f.draw_states[i]);
-            const bool own_ok = record.draw_fields[i] == f.draw_fields[i] && record.draw_how[i] == f.draw_how[i];
-            if (!own_ok) g_shadow.by_field[ShadowCensus::kFields - 1].fetch_add(1u, std::memory_order_relaxed);
-            if (!state_ok || !own_ok) ++bad;
-        }
-        if (!shadow_replays(f.entry, record.patches.back(), exit_state)) ++bad;
-        g_shadow.draws_checked.fetch_add(f.draw_states.size() + 1u, std::memory_order_relaxed);
-        if (bad == 0u) {
-            g_shadow.replayed_exactly.fetch_add(1u, std::memory_order_relaxed);
-        } else {
-            g_shadow.mismatched_calls.fetch_add(1u, std::memory_order_relaxed);
-            g_shadow.mismatched_draws.fetch_add(bad, std::memory_order_relaxed);
-        }
-    }
-    record.structure = std::move(f.structure);
-    record.patches.clear();
-    for (std::size_t i = 0; i < f.draw_states.size(); ++i)
-        record.patches.push_back(shadow_patch(f.draw_seen[i], f.draw_states[i]));
-    record.patches.push_back(shadow_patch(f.seen, exit_state));
-    record.draw_fields = std::move(f.draw_fields);
-    record.draw_how = std::move(f.draw_how);
+    if (list_depth_ != 0u) --list_depth_;
 }
 
 void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
-    if (!list_frames_.empty() && list_frames_.back().shadow) {
-        ListFrame &sf = list_frames_.back();
-        sf.draw_states.push_back(shadow_state_bytes());
-        sf.draw_fields.push_back({data >> 16u & 7u, data & 0xFFFFu, vertex_address_, index_address_});
-        sf.draw_seen.push_back(sf.seen);
-        sf.draw_how.push_back(sf.vertex_how | sf.index_how << 3u);
-    }
     const std::uint32_t count = data & 0xFFFFu;
     const auto primitive = static_cast<PrimitiveType>((data >> 16u) & 7u);
     if (count == 0u || vertex_address_ == 0u) return;
 
     const std::uint32_t index_type = (vertex_type_ >> 11u) & 3u;
-    struct BackToCommands {
-        ~BackToCommands() { reader_stage(ReaderStage::Commands); }
-    } back_to_commands;
-    reader_stage(ReaderStage::State);
     // One DrawCall is reused for every draw, so its vertex and index vectors keep their capacity instead of
     // being allocated and freed per draw.
     DrawCall &call = call_;
@@ -1424,7 +1194,6 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
     std::uint32_t vertex_count = count;
     std::uint32_t first_vertex = 0u;
     if (index_type != 0u && index_address_ != 0u) {
-        reader_stage(ReaderStage::Indices);
         // A list that points its indices outside RAM is malformed; skip the draw rather than faulting the
         // whole runtime on it.
         if (!memory.contains(index_address_, count * (index_type == 1u ? 1u : index_type == 2u ? 2u : 4u))) return;
@@ -1485,8 +1254,11 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
         }
     }
 
-    reader_stage(ReaderStage::Vertices);
-    const std::uint32_t probe = decode_vertices(memory, vertex_address_, vertex_type_, 0u, call.vertices);
+    if (vertex_type_ != stride_type_) {
+        stride_ = decode_vertices(memory, vertex_address_, vertex_type_, 0u, call.vertices);
+        stride_type_ = vertex_type_;
+    }
+    const std::uint32_t probe = stride_;
     if (probe == 0u) return;
     const std::uint32_t first_address = vertex_address_ + first_vertex * probe;
     if (!memory.contains(first_address, static_cast<std::size_t>(probe) * vertex_count)) return;
@@ -1567,9 +1339,7 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
     ++draw_count_;
     vertex_count_ += call.raw_vertices != nullptr ? call.raw_count : call.vertices.size();
     census::note_draw(memory, call, registers_);
-    reader_stage(ReaderStage::Handoff);
     merge_sink(call, index_type);
-    reader_stage(ReaderStage::Commands);
 }
 
 namespace {
@@ -1788,10 +1558,8 @@ void GeState::draw_patch(const GuestMemory &memory, std::uint32_t command, std::
     ++draw_count_;
     vertex_count_ += call.vertices.size();
     census::note_draw(memory, call, registers_);
-    reader_stage(ReaderStage::Handoff);
     flush_pending();
     if (draw_sink_) draw_sink_(call);
-    reader_stage(ReaderStage::Commands);
 }
 
 void GeState::matrix_block(const GuestMemory &memory, std::uint32_t marker, const std::uint32_t (&floats)[12]) {
@@ -1826,18 +1594,16 @@ std::uint32_t GeState::execute(const GuestMemory &memory, std::uint32_t pc, std:
         flush_pending();
         return at;
     } catch (...) {
+        packet_list_ = nullptr;
         pending_active_ = false;  // (thrown: dropped, as the rest of the list is)
         throw;
     }
 }
 
 std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc, std::uint32_t stall, bool &finished) {
-    shadow_now_ = g_shadow_on.load(std::memory_order_relaxed);
-    shadow_memory_ = &memory;
     merge_now_ = g_merge_on.load(std::memory_order_relaxed);
-    if (shadow_now_ && !g_command_bytes_built) build_command_bytes(memory);
     finished = false;
-    ++state_version_;
+    if (packet_list_ == nullptr) ++state_version_;  // (a packet's list goes on from the list it is in)
     if (world_[15] == 0.0f) {
         identity(world_);
         identity(view_);
@@ -1869,63 +1635,69 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
     const bool dump = run >= list_trace.first && run - list_trace.first < list_trace.count;
     if (dump) std::cerr << "[ge-list] run " << run << " from " << psprecomp::hex32(pc) << "\n";
 
-    std::uint32_t page_pc = 1u;  // (no page: never equal to a word's page)
-    const std::uint8_t *page = nullptr;
-    // (the words read, for the [reader] line: counted once a call, as the loop leaves)
-    std::uint32_t steps = 0;
-    // (and the matrix data: words read as BONE / WORLD commands, matrix blocks read as floats)
-    std::uint32_t matrix_words = 0, matrix_blocks = 0;
-    struct Count {
-        std::uint32_t &steps, &matrix_words, &matrix_blocks;
-        ~Count() {
-            g_reader_words.fetch_add(steps, std::memory_order_relaxed);
-            if (matrix_words != 0u) g_reader_matrix_words.fetch_add(matrix_words, std::memory_order_relaxed);
-            if (matrix_blocks != 0u) g_reader_matrix_blocks.fetch_add(matrix_blocks, std::memory_order_relaxed);
-        }
-    } count{steps, matrix_words, matrix_blocks};
-    for (; steps < 2'000'000u; ++steps) {
-        if (stall != 0u && pc == stall) return pc;
+    // The run of memory the words are read from: a model packet's list, RAM or one mirror of video memory, looked up
+    // when the pc leaves it (a word is then read without a lookup). Sizes in bytes, 0 for none.
+    // (Found by value and the step count kept in a local: the loop's own variables stay in registers.)
+    struct Region {
+        std::uint32_t start, size;
+        const std::uint8_t *words;
+    };
+    const auto find_region = [this, &memory](std::uint32_t at) -> Region {
+        if (packet_list_ != nullptr && at - kPacketWindow < kPacketWindowSize)
+            return {kPacketWindow, kPacketWindowSize, packet_list_};
+        const std::uint32_t physical = GuestMemory::canonical(at);
+        const bool ram = physical - GuestMemory::kPhysicalBase < memory.size();
+        const bool video = physical - GuestMemory::kVramPhysicalBase < GuestMemory::kVramAddressSpan;
+        if (!ram && !video) return {0u, 0u, nullptr};
+        const std::uint32_t offset = ram ? physical - GuestMemory::kPhysicalBase
+                                         : (physical - GuestMemory::kVramPhysicalBase) % GuestMemory::kVramSize;
+        const std::uint32_t size = ram ? memory.size() : GuestMemory::kVramSize;
+        const std::uint8_t *words = memory.raw_pointer(physical - offset, size);
+        return {at - offset, words != nullptr ? size : 0u, words};
+    };
+    std::uint32_t region = 0u, region_size = 0u;
+    const std::uint8_t *words = nullptr;
+    // A word that writes a value its register holds is left out (kClassRepeats), unless something counts or
+    // reports every word.
+    static const bool traced = portablekit::env("TRACE_MATERIAL") != nullptr || portablekit::env("TRACE_LIGHTING") != nullptr;
+    const bool leave_out = version_by_change_ && !traced && !census::enabled();
+    const std::uint32_t stop = stall != 0u ? stall : 1u;  // (1: no pc is ever that)
+    // A block of the list's words (which may cross a page): in a model packet's list, or in guest memory.
+    const auto list_bytes = [&](std::uint32_t at, std::uint32_t length) {
+        return packet_list_ != nullptr && at - kPacketWindow <= kPacketWindowSize - length ? packet_list_ + (at - kPacketWindow)
+                                                                                           : memory.raw_pointer(at, length);
+    };
+    std::uint32_t read = 0u;
+    for (; read < 2'000'000u; ++read) {
+        if (pc == stop) return pc;
         std::uint32_t word;
-        if ((pc & ~0xFFFu) != page_pc) {
-            page_pc = pc & ~0xFFFu;
-            page = memory.raw_pointer(page_pc, 0x1000u);
+        if (pc - region >= region_size) [[unlikely]] {
+            const Region found = find_region(pc);
+            region = found.start, region_size = found.size, words = found.words;
         }
-        if (page != nullptr) {
-            std::memcpy(&word, page + (pc & 0xFFFu), 4u);  // (little-endian hosts only, as the rest of the renderer)
-        } else if (const std::uint8_t *at = memory.raw_pointer(pc, 4u)) {
-            std::memcpy(&word, at, 4u);
+        if (pc - region < region_size) [[likely]] {
+            std::memcpy(&word, words + (pc - region), 4u);  // (little-endian hosts only, as the rest of the renderer)
         } else {
             if (!memory.contains(pc, 4u)) return pc;
             word = memory.load32(pc);
         }
-        if (dump && steps < list_trace.words)
+        if (dump && read < list_trace.words) [[unlikely]]
             std::cerr << "[ge-list] " << psprecomp::hex32(pc) << " " << psprecomp::hex32(word) << "\n";
-        if (pending_active_) {
-            const std::uint32_t next_command = word >> 24u;
-            if (next_command == kBoneMatrixNumber || next_command == kBoneMatrixData || next_command == kEnd ||
-                next_command == kSignal || next_command == kFinish || next_command == kTransferStart ||
-                (next_command == kNop && ((word & 0x00FFFFFFu) >> 16u) == kMarkerTag) ||  // (a port marker)
-                (word >> 15u) == (kMatrixTag << 1u))  // (a bone matrix block: a BOFS word, as a command)
-                flush_pending();
+        const std::uint8_t kind = kCommandClass[word >> 24u];
+        if ((kind & kClassRepeats) != 0u && held_[word >> 24u] == (word & 0x00FFFFFFu) && leave_out) {
+            pc += 4u;
+            continue;
         }
-        if (shadow_now_ && !list_frames_.empty() && list_frames_.back().shadow) {
-            ListFrame &lf = list_frames_.back();
-            const std::uint32_t seen_command = word >> 24u;
-            lf.structure.push_back(seen_command == 0x2Bu ? (word & 0xFF000000u) : word);
-            if (seen_command == 0x01u || seen_command == 0x02u) {
-                const bool base_own = ((lf.seen[0] >> 0x10u) & 1u) != 0u;
-                const bool offset_own = ((lf.seen[0] >> 0x13u) & 1u) != 0u;
-                (seen_command == 0x01u ? lf.vertex_how : lf.index_how) =
-                    1u | (base_own ? 2u : 0u) | (offset_own ? 4u : 0u);
-            }
-            lf.seen[seen_command >> 6u] |= std::uint64_t{1} << (seen_command & 63u);
-            if (shadow_blocks(seen_command)) lf.blocked = true;
+        if (pending_active_ && (kind & kClassFlushes) != 0u) {
+            if ((word >> 24u) != kNop || ((word & 0x00FFFFFFu) >> 16u) == kMarkerTag ||  // (a port marker)
+                (word >> 15u) == (kMatrixTag << 1u) ||  // (a bone matrix block: a BOFS word, as a command)
+                (word >> 16u) == kBoneRunTag)  // (a bone run: 12 BONE words, as commands)
+                flush_pending();
         }
         const std::uint32_t command = word >> 24u;
         const std::uint32_t data = word & 0x00FFFFFFu;
         // Where the camera came from: the display list the game built holds the view matrix as commands, and
         // that address is the one thing about the camera the host can always point at.
-        if (command == kViewMatrixNumber) view_matrix_source_ = pc;
         pc += 4u;
 
         switch (command) {
@@ -1943,7 +1715,7 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
         case kCall:
             call_stack_.push_back(pc);
             pc = relative_address(data) & 0x0FFFFFFCu;
-            list_enter(pc);
+            list_enter();
             continue;
         case kReturn:
             if (!call_stack_.empty()) {
@@ -1974,7 +1746,7 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
                 case 0x11u:  // call
                     call_stack_.push_back(pc);
                     pc = target;
-                    list_enter(pc);
+                    list_enter();
                     break;
                 default:  // 0x12: return
                     if (!call_stack_.empty()) {
@@ -2005,35 +1777,87 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
         // The three commands an overworld frame sends most after bone data: done here exactly as
         // handle_command does them, without its checks for the rest.
         case kNop: {
+            if ((data >> 16u) == kPacketTag) {
+                // A model packet: wait while it isn't all written yet, then run its list here.
+                const std::uint32_t at = pc - 4u;
+                if ((stall != 0u && stall - at < 8u) || !memory.contains(pc, 4u)) return at;
+                const std::uint32_t packet_words = memory.load32(pc);
+                if (packet_words < 2u || packet_words > kPacketWindowSize) continue;  // (not a packet)
+                if (stall != 0u && stall - at < 4u * packet_words) return at;
+                const std::uint8_t *packet = memory.raw_pointer(at, 4u * packet_words);
+                const std::uint8_t *ram = memory.raw_pointer(GuestMemory::kPhysicalBase, memory.size());
+                if (d012_model_packet != nullptr && packet != nullptr && ram != nullptr && packet_list_ == nullptr) {
+                    std::uint32_t bytes = 0u;
+                    packet_list_ = d012_model_packet(ram, memory.size(), packet, packet_words, &bytes);
+                    if (packet_list_ != nullptr) {
+                        bool ended = false;
+                        (void)execute_list(memory, kPacketWindow, kPacketWindow + bytes, ended);
+                        packet_list_ = nullptr;
+                        // (a BASE for the bones' sub-lists: the game's packet_words had them in the list itself)
+                        if (base_extended_ == (kPacketWindow & 0x0F000000u)) {
+                            base_extended_ = at & 0x0F000000u;
+                            registers_[kBase] = (at >> 8u) & 0x000F0000u;
+                        }
+                    }
+                }
+                pc = at + 4u * packet_words;
+                continue;
+            }
             if ((data >> 16u) == kMatrixTag) {
                 // A matrix block: its 12 floats, unless the stall is inside it (then stop at the marker, as
                 // the GE would stop inside the commands; it is read again from there).
                 if (stall != 0u && stall - pc < 48u) return pc - 4u;
                 std::uint32_t floats[12];
-                if (page != nullptr && (pc & ~0xFFFu) == page_pc && (pc & 0xFFFu) <= 0x1000u - 48u) {
-                    std::memcpy(floats, page + (pc & 0xFFFu), 48u);
-                } else if (const std::uint8_t *at = memory.raw_pointer(pc, 48u)) {
+                if (pc - region <= region_size - 48u) {
+                    std::memcpy(floats, words + (pc - region), 48u);
+                } else if (const std::uint8_t *at = list_bytes(pc, 48u)) {
                     std::memcpy(floats, at, 48u);
                 } else {
                     if (!memory.contains(pc, 48u)) return pc - 4u;
                     for (unsigned k = 0; k < 12u; ++k) floats[k] = memory.load32(pc + 4u * k);
                 }
-                if (shadow_now_ && !list_frames_.empty() && list_frames_.back().shadow) {
-                    // The compiler shadow's record: the 12 commands these floats stand for.
-                    ListFrame &lf = list_frames_.back();
-                    const std::uint32_t c = (data & 0x8000u) != 0u ? kWorldMatrixData : kBoneMatrixData;
-                    for (const std::uint32_t f : floats) lf.structure.push_back(c == 0x2Bu ? (c << 24u) : (c << 24u) | (f >> 8u));
-                    lf.seen[c >> 6u] |= std::uint64_t{1} << (c & 63u);
-                    lf.seen[(c - 1u) >> 6u] |= std::uint64_t{1} << ((c - 1u) & 63u);
-                }
                 if (dump)
-                    for (unsigned k = 0; k < 12u && steps + 1u + k < list_trace.words; ++k)
+                    for (unsigned k = 0; k < 12u && read + 1u + k < list_trace.words; ++k)
                         std::cerr << "[ge-list] " << psprecomp::hex32(pc + 4u * k) << " " << psprecomp::hex32(floats[k])
                                   << " (float)\n";
                 pc += 48u;
-                steps += 12u;
-                ++matrix_blocks;
+                read += 12u;
                 matrix_block(memory, data, floats);
+                continue;
+            }
+            if (data == (kBoneRunTag << 16u)) {
+                // A bone run: 12 BONE values, unless the stall is inside it (then stop at the marker).
+                if (stall != 0u && stall - pc < 44u) return pc - 4u;
+                std::uint32_t packed[9];
+                if (pc - region <= region_size - 36u) {
+                    std::memcpy(packed, words + (pc - region), 36u);
+                } else if (const std::uint8_t *at = list_bytes(pc, 36u)) {
+                    std::memcpy(packed, at, 36u);
+                } else {
+                    if (!memory.contains(pc, 44u)) return pc - 4u;
+                    for (unsigned k = 0; k < 9u; ++k) packed[k] = memory.load32(pc + 4u * k);
+                }
+                std::uint32_t bone[12];  // (little-endian hosts only, as the rest of the renderer)
+                for (unsigned k = 0; k < 3u; ++k) {
+                    const std::uint32_t a = packed[3u * k], b = packed[3u * k + 1u], c = packed[3u * k + 2u];
+                    bone[4u * k] = a << 8u;  // each value's 24 bits as decode_float24 reads them
+                    bone[4u * k + 1u] = ((a >> 24u) << 8u) | (b << 16u);
+                    bone[4u * k + 2u] = ((b >> 16u) << 8u) | (c << 24u);
+                    bone[4u * k + 3u] = c & 0xFFFFFF00u;
+                }
+                if (bone_write_index_ + 12u <= bone_matrices_.size())
+                    std::memcpy(bone_matrices_.data() + bone_write_index_, bone, sizeof bone);
+                else
+                    for (unsigned k = 0; k < 12u; ++k)
+                        if (bone_write_index_ + k < bone_matrices_.size())
+                            std::memcpy(&bone_matrices_[bone_write_index_ + k], &bone[k], 4u);
+                bone_write_index_ += 12u;
+                registers_[kBoneMatrixData] = bone[11] >> 8u;
+                if (dump)
+                    for (unsigned k = 0; k < 11u && read + 1u + k < list_trace.words; ++k)
+                        std::cerr << "[ge-list] " << psprecomp::hex32(pc + 4u * k) << " (bone run)\n";
+                pc += 44u;
+                read += 11u;
                 continue;
             }
             registers_[kNop] = data;
@@ -2045,7 +1869,6 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
             base_extended_ = (data & 0x000F0000u) << 8u;
             continue;
         case kWorldMatrixData: {
-            ++matrix_words;
             registers_[kWorldMatrixData] = data;
             // A 3x4 matrix's 12 values, rows of three, into the column-major 4x4; the state version moves
             // only if one changes.
@@ -2058,10 +1881,13 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
             continue;
         }
         case kBoneMatrixData:
-            ++matrix_words;
             registers_[command] = data;
             if (bone_write_index_ < bone_matrices_.size()) bone_matrices_[bone_write_index_] = decode_float24(data);
             ++bone_write_index_;
+            continue;
+        case kViewMatrixNumber:
+            view_matrix_source_ = pc - 4u;
+            handle_command(memory, command, data);
             continue;
         default:
             handle_command(memory, command, data);
@@ -2069,6 +1895,21 @@ std::uint32_t GeState::execute_list(const GuestMemory &memory, std::uint32_t pc,
         }
     }
     return pc;
+}
+
+void GeState::archive(save_state::Archive &a) {
+    a(registers_, stride_type_, stride_, target_, texture_, blend_, depth_, alpha_test_, stencil_, viewport_, culling_enabled_,
+      cull_clockwise_, clear_mode_, clear_flags_, pixel_mask_color_, pixel_mask_alpha_, material_color_, lighting_enabled_, lighting_,
+      fog_, vertex_type_, vertex_address_, index_address_, base_extended_, offset_address_, world_, view_, projection_, texture_matrix_,
+      bone_matrices_, world_write_index_, view_write_index_, view_matrix_source_, projection_write_index_, texture_write_index_,
+      bone_write_index_, call_stack_, list_depth_);
+    if (!a.reading()) return;
+    // The next command of each kind is carried out whatever it holds, and nothing passes for a state seen before.
+    held_.fill(0xFFFFFFFFu);
+    ++environment_version_;
+    ++material_version_;
+    ++state_version_;
+    ++program_version_;
 }
 
 } // namespace portablekit::gpu

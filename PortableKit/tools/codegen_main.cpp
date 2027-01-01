@@ -93,7 +93,7 @@ std::string reg(std::uint32_t index) {
 // store and reload every register around them. Off by default for now, so it
 // is measured on its own.
 bool g_inline_unaligned = false;
-// PSPRECOMP_FAST_CALLS: test 78's direct entry and early return. Off: slower.
+// PSPRECOMP_FAST_CALLS: direct entry and early return. Off by default; measured slower.
 bool g_fast_calls = false;
 
 std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t pc) {
@@ -825,17 +825,17 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         case 2u: expression = "-vfpu_s[i]"; break;
         case 4u: expression = "vfpu_s[i] <= 0.0f ? 0.0f : (vfpu_s[i] > 1.0f ? 1.0f : vfpu_s[i])"; break;
         case 5u: expression = "vfpu_s[i] < -1.0f ? -1.0f : (vfpu_s[i] > 1.0f ? 1.0f : vfpu_s[i])"; break;
-        case 16u: expression = "1.0f / vfpu_s[i]"; break;
-        case 17u: expression = "1.0f / std::sqrt(vfpu_s[i])"; break;
-        case 18u: expression = "std::sin(vfpu_s[i] * 1.57079632679489661923f)"; break;
-        case 19u: expression = "std::cos(vfpu_s[i] * 1.57079632679489661923f)"; break;
-        case 20u: expression = "std::exp2(vfpu_s[i])"; break;
-        case 21u: expression = "std::log2(vfpu_s[i])"; break;
-        case 22u: expression = "std::fabs(std::sqrt(vfpu_s[i]))"; break;
-        case 23u: expression = "std::asin(vfpu_s[i]) * 0.63661977236758134308f"; break;
-        case 24u: expression = "-1.0f / vfpu_s[i]"; break;
-        case 26u: expression = "-std::sin(vfpu_s[i] * 1.57079632679489661923f)"; break;
-        default: expression = "1.0f / std::exp2(vfpu_s[i])"; break;
+        case 16u: expression = "psprecomp::psp_maths::vrcp(vfpu_s[i])"; break;
+        case 17u: expression = "psprecomp::psp_maths::vrsq(vfpu_s[i])"; break;
+        case 18u: expression = "psprecomp::psp_maths::vsin(vfpu_s[i])"; break;
+        case 19u: expression = "psprecomp::psp_maths::vcos(vfpu_s[i])"; break;
+        case 20u: expression = "psprecomp::psp_maths::vexp2(vfpu_s[i])"; break;
+        case 21u: expression = "psprecomp::psp_maths::vlog2(vfpu_s[i])"; break;
+        case 22u: expression = "psprecomp::psp_maths::vsqrt(vfpu_s[i])"; break;
+        case 23u: expression = "psprecomp::psp_maths::vasin(vfpu_s[i])"; break;
+        case 24u: expression = "-psprecomp::psp_maths::vrcp(vfpu_s[i])"; break;
+        case 26u: expression = "-psprecomp::psp_maths::vsin(vfpu_s[i])"; break;
+        default: expression = "psprecomp::psp_maths::vrexp2(vfpu_s[i])"; break;
         }
         out << "    { float vfpu_s[4]{}, vfpu_d[4]{};\n"
             << "      ctx.read_vfpu_vector_with_source_prefix(vfpu_s, " << source << "u, " << length << "u, 0u);\n"
@@ -968,23 +968,17 @@ std::string branch_condition(const psprecomp::DecodedInstruction &d) {
 // point and its units, so corpora stay distinguishable in one process.
 std::string g_symbol_prefix = "recomp";
 
-// Functions whose fixed calls always leave through the runtime's lookup
-// (--dispatch-call). A call to a function in the same unit is otherwise a
-// plain goto, so a host function registered at that address with
-// Runtime::register_function (a port's replacement of a game function) would
-// only take the calls that come from other units. Listed here, every JAL to
-// the address goes through Runtime::invoke_chained_call as a cross-unit call
-// does, and reaches whatever is registered there. J, branches and computed
-// jumps to it are unchanged.
+// Functions whose fixed calls always go through the runtime's lookup (--dispatch-call). A call within one
+// unit is otherwise a plain goto, so a host function registered at that address (Runtime::register_function,
+// a port's replacement of a game function) would only get calls from other units. Every JAL to a listed
+// address goes through Runtime::invoke_chained_call instead. J, branches and computed jumps are unchanged.
 std::set<std::uint32_t> g_dispatch_calls;
 
-// PSPRECOMP_REAL_ENTRIES: make only real entry points dispatcher labels
-// (analysed block starts, static branch/jump targets, call continuations,
-// seeds, import stubs, PSPRECOMP_ENTRY_SEEDS_FILE) instead of every word.
-// Straight-line code then compiles as straight-line code.  A computed jump
-// that lands between labels leaves the unit with ctx.pc unchanged; the
-// runtime's exact per-PC lookup misses and the interpreter runs to the next
-// label.  Words the analysis never reached keep a label each, as before.
+// PSPRECOMP_REAL_ENTRIES: only real entry points become dispatcher labels (analysed block starts, static
+// branch and jump targets, call continuations, seeds, import stubs, PSPRECOMP_ENTRY_SEEDS_FILE), not every
+// word, so straight-line code compiles as straight-line code. A computed jump between labels leaves the unit
+// with ctx.pc unchanged; the runtime's lookup misses and the interpreter runs to the next label. Words the
+// analysis never reached keep a label each.
 bool g_real_entries = false;
 
 // PSPRECOMP_UNITS=functions: one C++ function per guest function (address
@@ -995,10 +989,8 @@ bool g_real_entries = false;
 bool g_function_units = false;
 
 // PSPRECOMP_FAST_MEMORY=1: generated files define PSPRECOMP_AOT_UNIFIED_LIMIT and
-// PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH (write watching is a debug feature,
-// PSPRECOMP_WATCH_WRITE; a corpus built this way ignores it).
-// PSPRECOMP_FAST_MEMORY=nomirror: also PSPRECOMP_AOT_NO_MIRROR_FASTPATH.
-// Guest accesses through a base register and an offset as the register's host
+// PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH (so PSPRECOMP_WATCH_WRITE is ignored). =nomirror also defines
+// PSPRECOMP_AOT_NO_MIRROR_FASTPATH. Accesses through a base register and an offset become the register's host
 // pointer plus the offset (lower_host_addressing; needs the masked view).
 bool g_host_addressing = false;
 std::string g_fast_memory_defines;
@@ -1046,12 +1038,9 @@ std::string direct_unit_chain_expression(
         generated_unit_cpp_name(unit) + ", " + std::to_string(unit) + "u>(ctx, &aot_mem))";
 }
 
-// A block that only returns (`jr $ra; nop`): a fixed jump to it IS a return,
-// and a call to it does nothing. The function analysis takes such a block for
-// a function of its own when it is only reached by jumps (a switch's shared
-// exit: 0x089A12FC's 22 cases each `j 0x089A1500`), so each pass became a
-// cross-function call and return (~470 Vita cycles; 1,661 a frame on the map,
-// 1.5 ms). Set by emit_function_source from the image.
+// A block that only returns (`jr $ra; nop`): a fixed jump to it is a return, and a call to it does nothing.
+// The function analysis takes such a block, reached only by jumps (a switch's shared exit), for a function of
+// its own, so each pass became a call and return (about 470 Vita cycles). Set by emit_function_source.
 const psprecomp::GuestMemory *g_image = nullptr;
 bool is_return_only(std::uint32_t address) {
     if (g_image == nullptr || std::getenv("PSPRECOMP_NO_RETURN_BLOCKS") != nullptr) return false;
@@ -1062,12 +1051,10 @@ bool is_return_only(std::uint32_t address) {
     }
 }
 
-// Guest-level inlining (PSPRECOMP_INLINE_CALLS, up to N instructions): a call
-// of a short straight-line function that calls nothing and leaves $ra alone
-// is emitted as that function's own instructions, on the caller's registers,
-// then a jump to the return address: no call, no store or reload around it.
-// Test 77's block samples: a call and its return cost ~470 Vita cycles; the
-// map's most-called functions are such helpers (vector loads, copies).
+// Guest-level inlining (PSPRECOMP_INLINE_CALLS, up to N instructions): a call to a short straight-line
+// function that calls nothing and leaves $ra alone is emitted as the callee's instructions on the caller's
+// registers, then a jump to the return address. A call and return cost about 470 Vita cycles, and the most
+// called functions are helpers like this.
 std::uint32_t g_inline_calls = 0u;  // the longest function inlined; 0: off
 std::set<std::uint32_t> g_hook_addresses;  // (a function with a hook in it is never inlined)
 std::size_t g_inlined_sites = 0u;
@@ -1179,14 +1166,10 @@ void emit_target(std::ostringstream &body, std::uint32_t target,
         body << indent << "ctx.pc = " << reg(31) << "; return;\n";
         return;
     }
-    // A fixed J/JAL to a PSP import must return to the outer dispatcher.
-    // Trying the generated-unit chain first is guaranteed to fail because import
-    // registration deliberately poisons/replaces that exact PC, and these stubs
-    // are frequently hot in real titles. Emit the minimal correct handoff directly.
-    // This comes before the local labels: every word of an executable section
-    // is a label, the stubs included when they share a unit with their caller,
-    // and the stub's words on disc are only a placeholder (jr ra) that the
-    // loader replaces, so jumping to the label would skip the import.
+    // A fixed J/JAL to a PSP import returns to the outer dispatcher directly: registration replaces that PC, so
+    // the unit chain would always miss, and these stubs are hot. This comes before the local labels because the
+    // stub's words on disc are only a placeholder (jr ra) that the loader replaces; jumping to the label would
+    // skip the import.
     if (import_stubs != nullptr && import_stubs->contains(target)) {
         body << indent << "ctx.pc = " << psprecomp::hex32(target) << "u; return;\n";
         return;
@@ -1197,15 +1180,11 @@ void emit_target(std::ostringstream &body, std::uint32_t target,
         return;
     }
 
-    // A fixed-span AOT partition can split one guest CFG across neighbouring
-    // C++ translation units. knows the destination bucket for every
-    // fixed direct edge, so the common case bypasses Runtime's large per-PC
-    // chain table and indexes the tiny unit table instead. A bucket containing
-    // an import/HLE/host replacement is marked overridden at registration time
-    // and invoke_chained_unit() falls back to the exact per-PC lookup there.
-    // Only chain directly into units that were actually emitted. A fixed jump
-    // outside the analyzed code (e.g. into a runtime-loaded overlay slot) has
-    // no generated symbol and must go through the runtime lookup instead.
+    // A guest function can span neighbouring translation units. For a fixed direct edge the destination unit is
+    // known, so the call indexes the small unit table instead of the runtime's per-PC table. A unit holding an
+    // import, HLE or host replacement is marked overridden at registration and invoke_chained_unit() falls back
+    // to the per-PC lookup. Only chain into units that were emitted: a fixed jump outside the analysed code (an
+    // overlay slot loaded at run time) has no symbol and goes through the runtime lookup.
     const std::optional<std::uint32_t> function_unit = g_function_units ? function_unit_of(target) : std::nullopt;
     const bool direct_unit = g_function_units ? function_unit.has_value() :
         unit_span_bytes != 0u && target >= executable_base &&
@@ -1290,8 +1269,8 @@ const std::map<std::uint32_t, std::uint32_t> *hot_blocks() {
 // recompiler). control[0..2] are the S, T and D prefixes when known.
 struct VfpuPrefixState {
     std::array<std::optional<std::uint32_t>, 3> control{};
-    // (test 211) May a known value become a constant: set by a prefix write or a consuming operation,
-    // cleared by an interpreted instruction; the old lowerings use the values as before.
+    // Whether a known value may be used as a constant. Set by a prefix write or a consuming operation, cleared
+    // by an interpreted instruction. The older lowerings use the values either way.
     std::array<bool, 3> trusted{};
     [[nodiscard]] bool all_default() const {
         return control[0] == 0xE4u && control[1] == 0xE4u && control[2] == 0u;
@@ -1302,19 +1281,11 @@ struct VfpuPrefixState {
 std::string lower_constant_vfpu_accesses(std::string text);
 std::string lower_known_vfpu_prefixes(std::string text, VfpuPrefixState &state);
 
-// With assume_default_vfpu_prefixes, every block starts with the prefixes at
-// their defaults: compilers put vpfx right before the instruction it modifies,
-// so none stays pending across a branch target or a call.
-// *vfpu_prefixes_consistent is cleared when a block of this unit ends with one
-// pending, and the caller then emits the unit again without the assumption.
-// A jr the generator can tell is a jump table's (test 200, the reviewer's
-// rule): jr rs (not $ra), the instruction before it `lw rs, ...`, and within
-// the dozen-odd instructions before that both a bounds check (sltiu, or sltu)
-// and a lui (the table's address). 0x089A12FC: sltiu v1, a1, 22 ... lui a1,
-// 0x089D ... lw v1, 0(a0); jr v1. Only these leave their unit by a direct
-// call (tail_chain_on); every other jump that leaves goes to the dispatcher as
-// before -- a return through another register (move t0, ra ... jr t0) must
-// never be called as a jump (test 198).
+// Whether this jr is a jump table's: jr rs (not $ra) with `lw rs, ...` right before it, and both a bounds
+// check (sltiu or sltu) and a lui (the table's address) within about a dozen instructions before that.
+// Example, 0x089A12FC: sltiu v1, a1, 22 ... lui a1, 0x089D ... lw v1, 0(a0); jr v1. Only these leave their
+// unit through a direct call (tail_chain_on); other outgoing jumps go to the dispatcher. A return through
+// another register (move t0, ra ... jr t0) must never be called as a jump.
 bool is_jump_table_jr(const psprecomp::GuestMemory &memory, std::uint32_t pc) {
     if (!memory.contains(pc - 4u, 8u)) return false;
     const std::uint32_t jr = memory.load32(pc);
@@ -1334,6 +1305,10 @@ bool is_jump_table_jr(const psprecomp::GuestMemory &memory, std::uint32_t pc) {
     return bounds && table;
 }
 
+// With assume_default_vfpu_prefixes, every block starts with the prefixes at their defaults (compilers put
+// vpfx right before the instruction it modifies, so none stays pending across a branch target or a call).
+// *vfpu_prefixes_consistent is cleared when a block ends with one pending; the caller then emits the unit
+// again without the assumption.
 std::string emit_function_source(const GeneratedFunctionInput &function,
                                  const psprecomp::GuestMemory &memory,
                                  const std::string &cpp_name,
@@ -1342,13 +1317,9 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
     std::ostringstream body;
     g_image = &memory;
 
-    // Unit entry dispatch.  A `switch (ctx.pc)` over several hundred sparse
-    // guest addresses compiles to a branch tree, and every outer dispatch pays
-    // for it.  When the entries fit a bounded window we emit a dense
-    // offset -> contiguous id table instead, so the switch covers 1..N with no
-    // holes and lowers to a single jump table: two loads and one indirect jump.
-    // The guarded offset/alignment test keeps the accepted PC set identical to
-    // the exact comparisons it replaces.
+    // Unit entry dispatch. A switch over hundreds of sparse guest addresses compiles to a branch tree. When the
+    // entries fit a bounded window, a dense offset -> id table makes the switch cover 1..N without holes, so it
+    // becomes one jump table. The offset and alignment check accepts exactly the same PCs.
     constexpr std::uint64_t kMaximumDenseSlots = 8192u;
     const bool dense_dispatch = !function.entry_labels.empty() &&
         (static_cast<std::uint64_t>(*function.entry_labels.rbegin() - *function.entry_labels.begin()) / 4u + 1u)
@@ -1378,14 +1349,9 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
              << "    std::uint32_t local_transfers = 0u;\n"
              << "    std::uint32_t local_pc = ctx.pc;\n"
              << "    std::uint32_t entry_id = direct_entry_id;\n";
-        // A direct call enters at the unit's first entry (id 1): straight to
-        // it, not through LOCAL_DISPATCH's reload of every register and its
-        // switch (block-sampling measurement, test 77: a call's block cost
-        // ~250 cycles on the Vita, the dispatch at every entry among it).
-        // (PSPRECOMP_FAST_CALLS only: measured slower on the map in test 78,
-        // 65.6-65.9 ms a frame against test 76's 63.1-63.9; the extra paths
-        // raised register pressure in small hot functions, e.g. 0x089A4520's
-        // stack spills went from 3 to 15.)
+        // A direct call enters at the unit's first entry (id 1): jump straight there, skipping LOCAL_DISPATCH's
+        // reload of every register and its switch. Only with PSPRECOMP_FAST_CALLS, which measured slower: the
+        // extra paths raised register pressure in small hot functions (0x089A4520 went from 3 to 15 spills).
         if (g_fast_calls && !function.entry_labels.empty())
             body << "    if (entry_id == 1u) goto L_" << psprecomp::hex32(*function.entry_labels.begin()).substr(2) << ";\n";
         body << "LOCAL_DISPATCH:\n"
@@ -1403,25 +1369,20 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
         body << "    default:\n"
              << (g_real_entries ? "        if (local_transfers == 0u) { rt.unlabelled_entry(ctx); return; }\n"
                                 : "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n")
-             // Local transfers advance local_pc without touching AllegrexContext.
-             // Leaving the unit through this default arm hands control back to the
-             // outer dispatcher, for which ctx.pc is the only statement of where to
-             // resume -- so it must be materialized here.  Without this store the
-             // dispatcher re-enters at the unit's original entry PC and executes
-             // the wrong code.  local_transfers == 0u needs no store because no
-             // local jump has happened yet and ctx.pc is still current.
+             // Leaving the unit through this default arm returns to the outer dispatcher, which resumes at ctx.pc, so
+             // ctx.pc must be stored here; local transfers only move local_pc. With local_transfers == 0u ctx.pc is
+             // still
+             // current.
              << "        else {\n"
              << "            ctx.pc = local_pc;\n"
-             // A jump that left the unit (a jump table's case code elsewhere):
-             // its target is called through the runtime's table, a tail call, so
-             // the callers' native chain stays whole; it ends returning to our
-             // caller (ctx.pc = $ra), as it would from the dispatcher. Over the
-             // depth limit, unknown, or off, it returns to the dispatcher as before.
-             // (Only a jump: a return -- the address in $ra -- stays a return to
-             // the caller. Test 198 called returns too, running the caller's
-             // rest as a nested call: wrong, and the battle's models vanished.)
-             // (Only after a jump the generator recognised as a jump table's
-             // (table_jump, is_jump_table_jr), and never to the current $ra.)
+             // A jump that left the unit (a jump-table case elsewhere) is called through the runtime's table as a
+             // tail
+             // call, keeping the callers' native chain; it ends by returning to our caller (ctx.pc = $ra). Over the
+             // depth
+             // limit, unknown or switched off, it goes to the dispatcher instead. Only for jumps recognized as a jump
+             // table's (table_jump, is_jump_table_jr), and never to the current $ra: calling a return this way would
+             // run
+             // the caller's remainder as a nested call.
              << "            if (rt.tail_chain_on() && table_jump && local_pc != ctx.gpr[31]) (void)rt.invoke_chained_call(ctx, &aot_mem_shared);\n"
              << "        }\n"
              << "        return;\n"
@@ -1442,25 +1403,15 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
         body << "    default:\n"
              << (g_real_entries ? "        if (local_transfers == 0u) { rt.unlabelled_entry(ctx); return; }\n"
                                 : "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n")
-             // Local transfers advance local_pc without touching AllegrexContext.
-             // Leaving the unit through this default arm hands control back to the
-             // outer dispatcher, for which ctx.pc is the only statement of where to
-             // resume -- so it must be materialized here.  Without this store the
-             // dispatcher re-enters at the unit's original entry PC and executes
-             // the wrong code.  local_transfers == 0u needs no store because no
-             // local jump has happened yet and ctx.pc is still current.
+             // Leaving the unit through this default arm returns to the outer dispatcher, which resumes at ctx.pc, so
+             // ctx.pc must be stored here; local transfers only move local_pc. With local_transfers == 0u ctx.pc is
+             // still
+             // current.
              << "        else {\n"
              << "            ctx.pc = local_pc;\n"
-             // A jump that left the unit (a jump table's case code elsewhere):
-             // its target is called through the runtime's table, a tail call, so
-             // the callers' native chain stays whole; it ends returning to our
-             // caller (ctx.pc = $ra), as it would from the dispatcher. Over the
-             // depth limit, unknown, or off, it returns to the dispatcher as before.
-             // (Only a jump: a return -- the address in $ra -- stays a return to
-             // the caller. Test 198 called returns too, running the caller's
-             // rest as a nested call: wrong, and the battle's models vanished.)
-             // (Only after a jump the generator recognised as a jump table's
-             // (table_jump, is_jump_table_jr), and never to the current $ra.)
+             // As above: a jump-table case elsewhere is called as a tail call through the runtime's table, else it
+             // goes to
+             // the dispatcher; never a return.
              << "            if (rt.tail_chain_on() && table_jump && local_pc != ctx.gpr[31]) (void)rt.invoke_chained_call(ctx, &aot_mem_shared);\n"
              << "        }\n"
              << "        return;\n"
@@ -1676,22 +1627,20 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                         const std::uint32_t return_pc = pc + 8u;
                         body << "    ctx.pc = jump_target;\n";
                         if (function.entry_labels.contains(return_pc)) {
-                            body << "    if (rt.invoke_chained_call(ctx, &aot_mem) && ctx.pc == "
+                            body << "    if (rt.invoke_indirect(ctx, &aot_mem) && ctx.pc == "
                                  << psprecomp::hex32(return_pc) << "u) goto L_"
                                  << psprecomp::hex32(return_pc).substr(2) << ";\n";
                         } else {
-                            body << "    (void)rt.invoke_chained_call(ctx, &aot_mem);\n";
+                            body << "    (void)rt.invoke_indirect(ctx, &aot_mem);\n";
                         }
                         body << "    return;\n";
                     } else {
                         // Plain JR, including `jr $ra`.  A return that lands in
                         // this unit continues locally; otherwise the chained
                         // caller one frame up recognizes its return address.
-                        // A target outside this unit's entries (a return to the
-                        // caller, nearly always) leaves at once: LOCAL_DISPATCH
-                        // would reload every register and find no entry, then
-                        // do the same. Test 77 measured returns at ~227 cycles
-                        // each, 30% of the map's game code time.
+                        // A target outside this unit's entries (almost always a return to the caller) leaves
+                        // right away; LOCAL_DISPATCH would reload every register, find no entry, then do the
+                        // same. Returns measured at about 227 cycles each, 30% of the map's game code time.
                         const bool table = is_jump_table_jr(memory, pc);
                         if (dense_dispatch && g_fast_calls)
                             body << "    if (jump_target - " << psprecomp::hex32(dense_base) << "u >= " << dense_span
@@ -1817,20 +1766,14 @@ int generate_manual(const std::filesystem::path &elf_path,
 }
 
 
-// The generated corpus uses architectural register numbers known
-// at code-generation time.  Keeping those writes behind AllegrexContext::set_gpr()
-// leaves a call/branch-shaped abstraction at more than half a million static
-// sites.  MSVC cannot reliably inline a tiny helper into the enormous AOT unit
-// functions even under LTCG, so lower constant writes in the emitted source:
+// Register writes with a register number known at generation time are lowered in the emitted source: MSVC
+// cannot reliably inline ctx.set_gpr() into the huge unit functions, even with LTCG, and there are over half a
+// million such sites.
 //   ctx.set_gpr(8, expr) -> ctx.gpr[8] = (expr)
-//   ctx.set_gpr(0, expr) -> (void)(expr)
-// The second form preserves source/memory evaluation (including any guest
-// fault/side effect) while discarding only the architectural write to $zero.
-// This pass is deliberately limited to --auto output; manual fixtures retain the
-// readable helper form used by their source-level tests.
-// Units that run an extra instruction declare the one function they call,
-// instead of every unit including extra_instructions.hpp: a unit's text then
-// changes only when it uses one.
+//   ctx.set_gpr(0, expr) -> (void)(expr)     (the expression's side effects and faults are kept)
+// Only for --auto output; manual fixtures keep the helper form their tests use. Units that run an extra
+// instruction declare the one function they call rather than including extra_instructions.hpp, so a unit's
+// text changes only when it uses one.
 std::string extra_instruction_declaration(const std::string &source) {
     // Extra instructions are a member of CorpusRuntime (corpus_abi.hpp), so a
     // unit that runs one needs no declaration of its own.
@@ -1893,13 +1836,10 @@ std::string lower_constant_gpr_writes(std::string text) {
     return text;
 }
 
-// Replaces each match of `pattern` in `text` with on_match(match). Every
-// pattern of the lowering passes below starts with fixed text, `literal`, and
-// never runs past the end of its line, so the pattern is tried only where the
-// literal starts, anchored there (match_continuous) and up to the line's end.
-// The result is the same as std::regex_replace's over the whole unit, which
-// tries a match at each of its ~650,000 positions: libc++'s engine
-// (llvm-mingw, macOS) took about six seconds a unit for these passes that way.
+// Replaces each match of `pattern` in `text` with on_match(match). Every pattern of the lowering passes starts
+// with fixed text, `literal`, and stays within its line, so the pattern is only tried where the literal
+// starts, anchored there (match_continuous) and up to the line's end. Same result as std::regex_replace over
+// the whole unit, which libc++ (llvm-mingw, macOS) took about six seconds a unit to do.
 template <typename OnMatch>
 std::string rewrite_matches(const std::string &text, std::string_view literal, const std::regex &pattern,
                             OnMatch on_match) {
@@ -1974,9 +1914,8 @@ bool g_self_loops = false;
 // PSPRECOMP_LOOP_LOCALS=always: loop regions with no run-time switch. Every
 // jump within a region takes the fast path (no fast_loops_ check, no slow
 // path compiled beside it) and every way out stores the whole loop-carried
-// set. Test 75's switchable code ran its slow path 17 ms a frame slower than
-// plain block mode on the map, though it stored no more: compiling both paths
-// into one function cost more than the stores. This is the fast path alone.
+// set. A switchable version with both paths compiled in was 17 ms a frame slower on the map than plain block
+// mode, even though it stored no more, so this is the fast path alone.
 bool g_loops_always = false;
 // What the loop-region analysis found over the whole run, for the summary and
 // auto_codegen_report.json: how many regions, and the most rounds the fixed
@@ -2001,25 +1940,18 @@ bool g_gpr_locals_check = false;
 // locals too (fr0..fr31), stored back and reloaded where the GPRs are. All of
 // them are reloaded after a call: no callee-saved set is assumed.
 bool g_fpr_locals = false;
-// PSPRECOMP_VFPU_LOCALS=1 (with PSPRECOMP_FPR_LOCALS): the VFPU registers a
-// function names are locals too (vf0..vf127, one per float of ctx.vfpu).
-// Before that pass, lower_vfpu_elements turns the compile-time lane accessors
-// into plain ctx.vfpu[K] element accesses, and tags each VFPU method call
-// with the elements it may touch and write: those are stored back before it
-// and reloaded after it (the methods are inlined, so the compiler forwards
-// the reloads). Any other VFPU call stores back and reloads all of them.
+// PSPRECOMP_VFPU_LOCALS=1 (with PSPRECOMP_FPR_LOCALS): the VFPU registers a function names become locals too
+// (vf0..vf127, one per float of ctx.vfpu). First, lower_vfpu_elements turns the compile-time lane accessors
+// into ctx.vfpu[K] accesses and tags each VFPU method call with the elements it may read and write; those are
+// stored back before the call and reloaded after it. Any other VFPU call stores back and reloads them all.
 bool g_vfpu_locals = false;
 // PSPRECOMP_VFPU_LOCALS_FUNCTIONS=addr,...: the same, for these functions only
 // (matched by a label at a listed address): their body gets the matrix-block
 // and lane-to-element passes and their VFPU registers become locals; every
 // other function is lowered as without it.
 std::set<std::uint32_t> g_vfpu_local_functions;
-// PSPRECOMP_VFPU_SYNC_ALL=1: in those functions every VFPU method call stores
-// back and reloads all of the function's VFPU locals, instead of what its tag
-// names. (Not needed: 0x08867FEC's wrong value, first blamed on the tags, was
-// a sync below an inlined callee's forward jump marking locals clean; the tags
-// now name whole source matrices, which covers swizzles. Measured cost of
-// reloading everything: up to 4,800 element reloads in one function.)
+// PSPRECOMP_VFPU_SYNC_ALL=1: every VFPU method call stores back and reloads all of the function's VFPU locals
+// instead of what its tag names. A debugging aid; it costs up to 4,800 element reloads in one function.
 bool g_vfpu_sync_all = false;
 const bool g_vfpu_sync_all_wanted = std::getenv("PSPRECOMP_VFPU_SYNC_ALL") != nullptr;
 std::size_t g_vfpu_locals_lowered = 0u;
@@ -2519,29 +2451,18 @@ std::string lower_function(const std::vector<std::string> &body, const Mask &vfp
         }
     }
 
-    // Loop regions (block mode, PSPRECOMP_LOOP_LOCALS): the segments from a
-    // loop's header to its furthest jump back (overlapping loops merged).
-    // Inside a region, a jump or a fall-through to another of its segments
-    // keeps the registers in locals: it enters the target just after its
-    // label's reload (a second label, F<label>), while fast_loops_ is on. So
-    // every segment of a region starts with whatever its in-region
-    // predecessors may leave unstored (a fixed point of the walk above), and
-    // every way out of the region (a jump elsewhere, a return, a call, the
-    // dispatcher) stores it. Entry from outside the region still goes through
-    // the label and its reload.
-    //
-    // With fast_loops_ off, the same code stores exactly what plain block mode
-    // stores. CorpusRuntime::fast_loops_ only changes inside a call (the host
-    // applies it at an HLE call, and every call is a sync point: everything
-    // stored before it, reloaded after it). So between two sync points the
-    // setting is constant, and a stretch of code run with it off was entered
-    // through a label's reload or a call's: what it leaves unstored is only
-    // what it wrote itself, the block-mode set (`block` below), never the
-    // loop-carried set (`dirty`). Its slow jumps store `block`; its ways out
-    // store `block`, plus the rest of `dirty` only while fast_loops_ is on.
-    // tests/loop_locals checks both that this text, with its fast paths taken
-    // out, is plain block mode's, and that a setting changed inside a call
-    // gives the interpreter's results.
+    // Loop regions (block mode, PSPRECOMP_LOOP_LOCALS): the segments from a loop's header to its furthest jump
+    // back, overlapping loops merged. Inside a region, a jump or fall-through to another of its segments keeps the
+    // registers in locals, entering the target just after its label's reload (a second label, F<label>), while
+    // fast_loops_ is on. So every segment starts with whatever its in-region predecessors may leave unstored (a
+    // fixed point of the walk above), and every way out of the region (a jump elsewhere, a return, a call, the
+    // dispatcher) stores it. Entry from outside goes through the label and its reload.
+    // With fast_loops_ off, the code stores exactly what plain block mode stores. fast_loops_ only changes inside
+    // a call, and every call is a sync point, so between two sync points it is constant: code run with it off
+    // was entered through a reload, so it leaves unstored only what it wrote itself (`block`), never the
+    // loop-carried set (`dirty`). Its slow jumps store `block`; its ways out store `block`, plus the rest of
+    // `dirty` only while fast_loops_ is on. tests/loop_locals checks that this text without its fast paths is
+    // plain block mode's, and that a setting changed inside a call gives the interpreter's results.
     std::vector<std::string> seg_label(segments);
     for (const auto &[name, seg] : label_segment)
         if (seg < segments && is_label_line(body[seg_start[seg]], nullptr) && seg_label[seg].empty()) seg_label[seg] = name;
@@ -2577,14 +2498,9 @@ std::string lower_function(const std::vector<std::string> &body, const Mask &vfp
             }
             k = j;
         }
-        // What each region segment may start with unstored: a fixed point,
-        // run to the end. Every round that changes anything adds at least one
-        // bit to one segment's mask, and the masks only grow, so it ends
-        // within (region segments x mask bits) rounds. A shorter cap would
-        // leave a mask too small, and every way out of that segment would
-        // then skip storing registers the loop changed: so there is none,
-        // and passing the bound (which cannot happen) is an error rather
-        // than a fast loop built on an unfinished analysis.
+        // What each region segment may start with unstored: a fixed point. Each round that changes anything adds a
+        // bit to some segment's mask and masks only grow, so it ends within (segments x mask bits) rounds. Passing
+        // that bound is an error: a smaller mask would make a way out skip storing registers the loop changed.
         std::size_t region_segments = 0u;
         for (std::size_t s = 0u; s < segments; ++s) region_segments += region[s] >= 0 ? 1u : 0u;
         const std::size_t round_bound = region_segments * Mask{}.size() + 1u;
@@ -2939,12 +2855,8 @@ std::string lower_line(const std::string &line) {
         std::vector<std::uint32_t> a = numbers(m[2]);
         std::vector<std::uint32_t> touched, written;
         bool known = true;
-        // What a call reads is every element of the matrix each source
-        // register lies in: with a prefix pending, a source swizzle reads any
-        // of a register's four lanes, not only its first Length (a register's
-        // lanes always lie within its matrix). What it writes is exactly the
-        // destination's lanes (a destination prefix only masks some off).
-        // (vdot, vscl: 4 numbers, or 7 with known prefixes; the destination write 2 or 3)
+        // A call reads every element of the matrix each source register lies in (with a prefix pending, a swizzle
+        // may read any of a register's four lanes) and writes exactly the destination's lanes.
         if (name == "execute_vfpu_vscl_ct" && (a.size() == 4u || a.size() == 7u)) {
             add(touched, matrix(a[1])); add(touched, matrix(a[2])); written = lanes(a[0], a[3]);
         } else if (name == "execute_vfpu_vdot_ct" && (a.size() == 4u || a.size() == 7u)) {
@@ -3308,14 +3220,13 @@ std::string lower_gpr_locals(const std::string &text) {
     return reload + out;
 }
 
-// A guest access through a base register and an offset, once the registers
-// are locals: aot_mem.aot_load32(g17 + static_cast<std::uint32_t>(-2)) becomes
-// psprecomp::aot_at_load32(psprecomp::aot_host(aot_ram, g17), -2). The host
-// pointer (main RAM + the masked register) is then the same expression for every
-// access through g17 until g17 changes, so the compiler computes it once and
-// each access is one load or store with the offset in it. (It differs from
-// masking g17 + offset only across the masked window's edge, within 32 KiB of
-// it: kernel space on the PSP; GuestMemory keeps 64 KiB reserved around RAM.)
+// A guest access through a base register and an offset, once registers are locals:
+//   aot_mem.aot_load32(g17 + static_cast<std::uint32_t>(-2))
+// becomes
+//   psprecomp::aot_at_load32(psprecomp::aot_host(aot_ram, g17), -2)
+// The host pointer is then the same expression for every access through g17 until it changes, so the
+// compiler computes it once. (It differs from masking g17 + offset only within 32 KiB of the masked window's
+// edge, which is kernel space on the PSP; GuestMemory reserves 64 KiB around RAM.)
 std::string lower_host_addressing(std::string text) {
     static const std::regex access_pattern(
         R"(aot_mem\.aot_(load|store)(8|16|32|f)\(g(\d+) \+ static_cast<std::uint32_t>\((-?\d+)\))");
@@ -3474,8 +3385,8 @@ std::string lower_constant_vfpu_accesses(std::string text) {
 // consume stores proven redundant are removed.
 std::string lower_known_vfpu_prefixes(std::string text, VfpuPrefixState &state) {
     if (text.find("vfpu") == std::string::npos) {
-        // An interpreted instruction may consume, keep or set the prefixes: none is a constant after it
-        // (test 211; the fuzz test's f002). The values stay, for the old lowerings.
+        // An interpreted instruction may consume, keep or set the prefixes, so none is a constant after it
+        // (the fuzz test's f002 case). The values are kept for the older lowerings.
         if (text.find("execute_extra_instruction") != std::string::npos) state.trusted = {};
         return text;
     }
@@ -3531,8 +3442,8 @@ std::string lower_known_vfpu_prefixes(std::string text, VfpuPrefixState &state) 
             lowered = std::regex_replace(lowered, write_d,
                                          "ctx.write_vfpu_vector_ct<$1u, $2u>($3); ctx.eat_vfpu_prefixes();");
 
-        // (test 211) Prefixes established in this block go in as template arguments, so their decoding
-        // folds away. Decimal, for numbers() below; 4294967295 (kRuntimePrefix) reads at run time.
+        // Prefixes known in this block go in as template arguments so their decoding folds away. Written in
+        // decimal for numbers() below; 4294967295 (kRuntimePrefix) means read at run time.
         static const bool known_prefixes = std::getenv("PSPRECOMP_NO_KNOWN_VFPU_PREFIXES") == nullptr;
         const auto known = [&](std::size_t i) { return state.control[i].has_value() && state.trusted[i]; };
         const auto value = [&](std::size_t i) { return std::to_string(known(i) ? *state.control[i] : 0xFFFFFFFFu) + "u"; };
@@ -3799,15 +3710,9 @@ int generate_auto(const std::filesystem::path &elf_path,
         if (!file_text.contains(path))
             out << g_fast_memory_defines << "#include \"psprecomp/corpus_abi.hpp\"\n#include \"" << units_header_name << "\"\n#include <atomic>\n#include <bit>\n#include <cmath>\n#include <cstdint>\n#include <limits>\n\n";
         out << "namespace psprecomp {\n";
-        // The register-cache lowering passes (per-basic-block GPR/FPR caches and
-        // the cross-unit hot-register cache) are deliberately absent.  They kept
-        // large numbers of guest registers live in C++ locals and in a second
-        // long-lived object alongside AllegrexContext; inside the ~10,000-line
-        // single functions emitted here, that drove MSVC's optimizer past the
-        // point where it converges.  Affected units never finished compiling and
-        // each grew past 2 GB, exhausting system memory during a normal build.
-        // This pipeline matches the last configuration observed booting on
-        // hardware.
+        // The register-cache passes (per-block GPR/FPR caches and the cross-unit register cache) are left out on
+        // purpose: inside these ~10,000-line functions they drove MSVC's optimizer past convergence, and units grew
+        // past 2 GB while compiling.
         const std::string unit_label = "unit " + std::to_string(unit_number) + "/" + std::to_string(units.size());
         static const bool unit_prefixes_enabled = std::getenv("PSPRECOMP_NO_UNIT_VFPU_PREFIXES") == nullptr;
         bool prefixes_consistent = unit_prefixes_enabled;
@@ -3910,7 +3815,7 @@ int generate_auto(const std::filesystem::path &elf_path,
     registry << "const char *" << (g_symbol_prefix == "recomp" ? std::string("generated_corpus")
                                                                : g_symbol_prefix + "_corpus")
              << "_source_sha256() { return \"" << psprecomp::sha256_file(elf_path) << "\"; }\n\n";
-    registry << "void " << registry_function << "(CorpusRuntime &runtime) {\n";
+    registry << "void " << registry_function << "(CorpusRuntime &runtime) {\n    runtime.attach();\n";
     for (const auto &unit : units) registry << "    register_" << g_symbol_prefix << "_unit_" << unit.bucket << "(runtime);\n";
     for (std::size_t i = 0; i < imports.size(); ++i) {
         registry << "    runtime.register_function(" << psprecomp::hex32(imports[i].stub_address)

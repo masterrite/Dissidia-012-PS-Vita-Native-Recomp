@@ -20,6 +20,7 @@
 #include "hle/hle_common.hpp"
 #include "profile.hpp"
 
+#include "state/save_state.hpp"
 #include "psprecomp/common.hpp"
 #include "psprecomp/elf32.hpp"
 #include "psprecomp/runtime.hpp"
@@ -54,6 +55,8 @@ struct LoadedPrx {
     std::uint32_t base{};
     std::uint32_t entry{}; // 0: no module_start
     std::map<std::uint32_t, std::uint32_t> exports; // scesupPreAcc NID -> address
+    std::map<std::uint32_t, std::string> import_libraries; // import stub -> its library ...
+    std::map<std::uint32_t, std::uint32_t> import_nids;    // ... and NID
 };
 
 std::unique_ptr<LoadedPrx> &loaded() {
@@ -129,8 +132,11 @@ std::unique_ptr<LoadedPrx> load(Runtime &runtime, const std::string &path) {
     }
     std::size_t bound = 0u;
     const std::vector<psprecomp::PspImport> imports = elf.scan_imports(runtime.memory(), *module);
-    for (const psprecomp::PspImport &import : imports)
+    for (const psprecomp::PspImport &import : imports) {
+        prx->import_libraries[import.stub_address] = import.library;
+        prx->import_nids[import.stub_address] = import.nid;
         if (runtime.register_import_stub(import.stub_address, import.library, import.nid)) ++bound;
+    }
     prx->exports = read_exports(runtime.memory(), *module, kLibrary);
     prx->entry = elf.entry() == 0xFFFFFFFFu ? 0u : elf.runtime_entry(prx->base);
     prx->uid = kernel().allocate_uid();
@@ -145,6 +151,19 @@ std::unique_ptr<LoadedPrx> load(Runtime &runtime, const std::string &path) {
 
 void register_suppreacc(portablekit::HleRegistrar &hle) {
     if (disabled()) return;
+
+    // Save states: where the library is. Its code is in the game's memory; its imports are this process's to bind.
+    portablekit::save_state::add({"libsuppreacc", 1u, [](portablekit::save_state::Archive &a) {
+        bool has = loaded() != nullptr;
+        a(has);
+        if (a.reading()) loaded() = has ? std::make_unique<LoadedPrx>() : nullptr;
+        if (!has) return;
+        LoadedPrx &prx = *loaded();
+        a(prx.uid, prx.base, prx.entry, prx.exports, prx.import_libraries, prx.import_nids);
+        if (!a.reading()) return;
+        for (const auto &[stub, library] : prx.import_libraries)
+            (void)kernel().runtime().register_import_stub(stub, library, prx.import_nids[stub]);
+    }});
 
     const portablekit::HleFunction stock_load = hle.bound_function("ModuleMgrForUser", kLoadModuleNid);
     hle.bind("ModuleMgrForUser", kLoadModuleNid, [stock_load](Runtime &rt, AllegrexContext &ctx) {

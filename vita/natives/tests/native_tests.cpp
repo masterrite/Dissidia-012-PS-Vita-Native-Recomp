@@ -30,8 +30,8 @@ void reference_08867FEC(AllegrexContext &ctx, AotFastView &aot_mem) {
     D012_LOCALS(8) D012_LOCALS(9) D012_LOCALS(10) D012_LOCALS(11) D012_LOCALS(12) D012_LOCALS(13) D012_LOCALS(14) D012_LOCALS(15)
     D012_LOCALS(16) D012_LOCALS(17) D012_LOCALS(18) D012_LOCALS(19) D012_LOCALS(20) D012_LOCALS(21) D012_LOCALS(22) D012_LOCALS(23)
     D012_LOCALS(24) D012_LOCALS(25) D012_LOCALS(26) D012_LOCALS(27) D012_LOCALS(28) D012_LOCALS(29) D012_LOCALS(30) D012_LOCALS(31)
-    // (Host addressing, test 106: the generated body reaches guest memory
-    // through aot_ram, declared at the top of every generated function.)
+    // With host addressing the generated body reaches guest memory through aot_ram, declared at the top of
+    // every generated function.
     [[maybe_unused]] std::uint8_t *const aot_ram = aot_mem.ram_base();
 #include "reference_08867FEC.inc"
     g29 = (g29 + static_cast<std::uint32_t>(48));
@@ -136,7 +136,7 @@ int bench() {
 // the game.)
 
 int main(int argc, char **argv) {
-    d012::g_natives_on = true;   // (off by default in the game since test 209; the test runs them)
+    d012::g_natives_on = true;   // off by default in the game; the test needs them on
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return bench();
     std::mt19937 rng(0xD012u);
     const float inf = INFINITY, nan = NAN, den = std::bit_cast<float>(0x00000123u);

@@ -7,6 +7,7 @@
 # FAULT=n plants error n (1-4) in a copy of the native's header, which the test must catch.
 set -eu
 GEN=$1; OUT=$2; CXX=${3:-g++}; OPT=${4:--O3}; CASES=${5:-20000}; SEED=${6:-1}; KINDS=${7:-7}
+OPT="$OPT -DD012_NATIVES_SWITCH"   # the tests run the generated code too
 HERE=$(cd "$(dirname "$0")" && pwd)
 PK=$HERE/../../../PortableKit/include
 mkdir -p "$OUT"
@@ -56,7 +57,7 @@ for f in $UNITS; do
     fi
     OBJS="$OBJS $o"
 done
-$CXX -std=gnu++20 $OPT -fno-math-errno -I"$PK" -I"$HEADERS" -I"$OUT" -I"$HERE" -c "$HERE/collision_test.cpp" \
+$CXX -std=gnu++20 $OPT -fno-math-errno -I"$PK" -I"$HEADERS" -I"$OUT" -I"$HERE" -include "$HERE/psp_maths_switch.h" -c "$HERE/collision_test.cpp" \
     -o "$OUT/collision_test.o" -Wall -Wno-unused-function
 $CXX -o "$OUT/collision_test" "$OUT/collision_test.o" $OBJS -Wl,--unresolved-symbols=ignore-all ${LDFLAGS:-}
 ${RUN:-} "$OUT/collision_test" "$CASES" "$SEED" "$KINDS"

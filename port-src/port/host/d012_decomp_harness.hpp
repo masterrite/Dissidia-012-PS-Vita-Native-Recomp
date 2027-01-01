@@ -69,6 +69,9 @@ struct Override {
     // and the differential test compares this, the equivalent decompiled
     // function, with the original instead.
     DecompFunction check = nullptr;
+    // For an override that is only wanted sometimes: false runs the recompiled function on the game's own registers,
+    // as if nothing stood in its place.
+    bool (*applies)(psprecomp::Runtime &rt, const psprecomp::AllegrexContext &ctx) = nullptr;
 };
 
 // Called once, before the game runs (static initialisation of the

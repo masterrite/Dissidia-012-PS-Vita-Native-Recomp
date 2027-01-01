@@ -383,6 +383,11 @@ public:
     // that deliver events to the game on their own, such as the network.
     void add_vblank_hook(std::function<void()> hook) { vblank_hooks_.push_back(std::move(hook)); }
 
+    // Save states (state/save_state.hpp): everything here that belongs to the game. The running thread's registers are in
+    // `ctx`, as they are to be when it goes on.
+    void set_state_context(AllegrexContext *ctx) noexcept { state_context_ = ctx; }
+    void add_state_part();
+
     // One line per thread: state, what it waits for and where it resumes.
     [[nodiscard]] std::string describe_threads() const;
 
@@ -468,6 +473,7 @@ private:
     bool interrupted_idle_{};
     AllegrexContext interrupted_context_{};
     std::function<void(std::uint32_t)> interrupt_on_return_;
+    AllegrexContext *state_context_{};
 };
 
 [[nodiscard]] Kernel &kernel();

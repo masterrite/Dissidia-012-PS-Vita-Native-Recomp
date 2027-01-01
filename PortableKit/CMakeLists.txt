@@ -220,13 +220,6 @@ if(PSPRECOMP_BUILD_TESTS)
     target_link_libraries(psprecomp_unaligned_tests PRIVATE psprecomp_core)
     add_test(NAME psprecomp_unaligned_tests COMMAND psprecomp_unaligned_tests)
 
-    # The SELECT menu's timed tests (host/bench) on a simulated clock.
-    add_executable(portablekit_timed_tests "${PORTABLEKIT_ROOT}/tests/timed_tests_tests.cpp"
-        "${PORTABLEKIT_ROOT}/host/bench/timed_tests.cpp")
-    target_include_directories(portablekit_timed_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
-    target_link_libraries(portablekit_timed_tests PRIVATE psprecomp_core)
-    add_test(NAME portablekit_timed_tests COMMAND portablekit_timed_tests)
-
     # The generator's register-locals modes, loop regions and hooks, run and
     # compared with the interpreter (tests/loop_locals/run.py). It compiles the
     # generated code itself with a GCC-style compiler.
@@ -315,21 +308,14 @@ if(PSPRECOMP_BUILD_TESTS)
     target_link_libraries(portablekit_ge_version_tests PRIVATE psprecomp_core)
     set_target_properties(portablekit_ge_version_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME portablekit_ge_version_tests COMMAND portablekit_ge_version_tests)
-    # The display-list compiler's shadow run (tests 126-129).
-    add_executable(portablekit_compiler_shadow_tests "${PORTABLEKIT_ROOT}/tests/compiler_shadow_tests.cpp"
-        "${PORTABLEKIT_ROOT}/host/gpu/ge_state.cpp" "${PORTABLEKIT_ROOT}/host/gpu/ge_census.cpp")
-    target_include_directories(portablekit_compiler_shadow_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
-    target_link_libraries(portablekit_compiler_shadow_tests PRIVATE psprecomp_core)
-    set_target_properties(portablekit_compiler_shadow_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    add_test(NAME portablekit_compiler_shadow_tests COMMAND portablekit_compiler_shadow_tests)
-    # A model list's draws merged (test 135).
+    # Merging a model list's draws.
     add_executable(portablekit_merge_draws_tests "${PORTABLEKIT_ROOT}/tests/merge_draws_tests.cpp"
         "${PORTABLEKIT_ROOT}/host/gpu/ge_state.cpp" "${PORTABLEKIT_ROOT}/host/gpu/ge_census.cpp")
     target_include_directories(portablekit_merge_draws_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
     target_link_libraries(portablekit_merge_draws_tests PRIVATE psprecomp_core)
     set_target_properties(portablekit_merge_draws_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME portablekit_merge_draws_tests COMMAND portablekit_merge_draws_tests)
-    # The texture decoder, against a reference (test 136).
+    # The texture decoder, checked against a reference.
     add_executable(portablekit_texture_decode_tests "${PORTABLEKIT_ROOT}/tests/texture_decode_tests.cpp"
         "${PORTABLEKIT_ROOT}/host/gpu/texture_decode.cpp")
     target_include_directories(portablekit_texture_decode_tests PRIVATE "${PORTABLEKIT_ROOT}/host")

@@ -169,7 +169,7 @@ void save(State &s) {
 void on_vblank() {
     State &s = state();
     const std::uint64_t now = kernel().now_us();
-    if (now < s.next_us) return;
+    if (now < s.next_us && s.next_us - now <= s.interval_us) return;  // (the clock goes back when a save state is loaded)
     s.next_us = now + s.interval_us;
     if (!settings::current().cheats) return;
     const std::lock_guard<std::mutex> hold(s.lock);

@@ -1,22 +1,13 @@
 #pragma once
 
-// The interface an HLE extension module is written against.
-//
-// An extension module is a library built separately from PortableKit's own
-// sources and linked into a program at build time (PORTABLEKIT_HLE_EXTENSION_DIRS,
-// see docs/HLE_EXTENSIONS.md). It implements PSP system functions -- the HLE
-// the game's imports reach, named by library and NID -- that PortableKit
-// leaves as logging stubs, and, where it asks to, replaces PortableKit's own
-// implementation of a function.
-//
-// PortableKit knows nothing about any module. A module defines one entry
-// function with PORTABLEKIT_HLE_EXTENSION(name); the build lists the modules
-// it was given and the host calls each entry once at startup, after its own
-// HLE is registered, with a Registry to add functions to.
-//
-// This header is the stable part of the interface. A handler may also include
-// headers from PortableKit's host/ directory, which the build puts on the
-// module's include path, but those change without notice.
+// The interface an HLE extension module is written against. A module is a library built separately and linked
+// into a program at build time (PORTABLEKIT_HLE_EXTENSION_DIRS, docs/HLE_EXTENSIONS.md). It implements PSP
+// system functions (by library and NID) that PortableKit leaves as logging stubs, and may replace PortableKit's
+// own implementations.
+// A module defines one entry function with PORTABLEKIT_HLE_EXTENSION(name); the host calls each entry once at
+// start-up, after its own HLE is registered, with a Registry to add functions to. This header is the stable
+// part of the interface; headers from PortableKit's host/ directory are on the module's include path too, but
+// change without notice.
 
 #include "psprecomp/allegrex_context.hpp"
 #include "psprecomp/guest_memory.hpp"
@@ -55,13 +46,10 @@ using GuestMemory = psprecomp::GuestMemory;
 // registers; it reads its arguments from them and ends with finish().
 using Handler = std::function<void(Runtime &, AllegrexContext &)>;
 
-// A handler that wraps the implementation it replaces: `previous` is whatever
-// was bound to the function before this module -- PortableKit's own, the
-// port's, or an earlier module's. The handler either handles the call itself
-// and ends with finish() (or blocks), or passes it on unchanged by calling
-// previous(rt, ctx) as its last act, with the caller's registers as it found
-// them. Where nothing was bound before, `previous` does what a logging stub
-// does: logs the call once and returns 0.
+// A handler that wraps the implementation it replaces: `previous` is whatever was bound before (PortableKit's,
+// the port's, or an earlier module's). The handler either handles the call and ends with finish() (or
+// blocks), or calls previous(rt, ctx) as its last act with the registers as it found them. If nothing was
+// bound, `previous` logs the call once and returns 0.
 using Chained = std::function<void(Runtime &, AllegrexContext &, const Handler &previous)>;
 
 // How a function relates to one PortableKit already implements.
@@ -172,12 +160,9 @@ void finish64(AllegrexContext &ctx, std::uint64_t result);
 // guest thread waits, other threads run, and the game sees the import return
 // when the wait is over.
 
-// Waits until `poll` returns a value, which becomes the import's result.
-// `poll` runs on the emulation thread whenever the scheduler looks for work,
-// and at least every millisecond of emulated time; `timed_out` is true on the
-// last call, once `timeout_us` of emulated time has passed (none: no limit).
-// What a handler waits for on the host (a socket, a worker thread) it checks
-// here; the poll must not block.
+// Waits until `poll` returns a value, which becomes the import's result. `poll` runs on the emulation thread
+// whenever the scheduler looks for work, at least every millisecond of emulated time, and must not block;
+// `timed_out` is true on the last call, once `timeout_us` of emulated time has passed (none: no limit).
 using HostPoll = std::function<std::optional<std::uint32_t>(bool timed_out)>;
 void wait_host(AllegrexContext &ctx, std::optional<std::uint64_t> timeout_us, HostPoll poll);
 // Puts the calling thread to sleep for `microseconds` of emulated time, then
@@ -188,11 +173,10 @@ void delay(AllegrexContext &ctx, std::uint64_t microseconds, std::uint32_t resul
 // up to kMaxGuestArguments; a0-a3 are always set (to 0 past the last given).
 inline constexpr std::size_t kMaxGuestArguments = 8u;
 
-// Calls the guest function at `function` in the calling thread, the way a
-// library calls back into the game; it ends the handler in place of finish().
-// When the function returns, `on_return` receives its v0 with `ctx` back at
-// the import's return address, and either ends the import (finish()) or calls
-// again. More than kMaxGuestArguments arguments throw.
+// Calls the guest function at `function` on the calling thread, as a library calls back into the game; it
+// ends the handler in place of finish(). When it returns, `on_return` gets its v0 with `ctx` back at the
+// import's return address, and either ends the import (finish()) or calls again. More than
+// kMaxGuestArguments arguments throw.
 using GuestReturn = std::function<void(AllegrexContext &ctx, std::uint32_t result)>;
 void call_guest(AllegrexContext &ctx, std::uint32_t function, std::span<const std::uint32_t> arguments,
                 GuestReturn on_return);
@@ -254,50 +238,37 @@ public:
     // read_open_file().
     virtual std::size_t read(std::uint64_t offset, std::uint8_t *destination, std::size_t length) = 0;
 };
-// From now on, PortableKit's sceIoRead, sceIoReadAsync, sceIoLseek,
-// sceIoLseek32 (and their Async forms) and the disc seek ioctl 0x01010005
-// work on what `filter` gives for `fd`: positions and sizes count its bytes,
-// and asynchronous results are delivered as usual. The position is left
-// where it was. A null filter restores the file's own bytes; closing the file
-// drops the filter. False when `fd` is not an open file PortableKit reads (an
-// unknown descriptor, a directory, or the raw disc device, which counts
-// sectors).
+// From now on PortableKit's sceIoRead, sceIoReadAsync, sceIoLseek, sceIoLseek32 (and Async forms) and the
+// disc seek ioctl 0x01010005 work on what `filter` gives for `fd`: positions and sizes count its bytes. The
+// position is left where it was. A null filter restores the file's own bytes; closing the file drops the
+// filter. False when `fd` is not an open file PortableKit reads (unknown, a directory, or the raw disc
+// device).
 bool set_file_filter(std::uint32_t fd, std::shared_ptr<FileFilter> filter);
 
-// A file the host serves at a guest path, in place of the file there or where
-// there is none. PortableKit asks every provider, in the order they were
-// added, at each sceIoOpen and sceIoOpenAsync that only reads, and at
-// sceIoGetstat of a path that does not exist. `path` is "disc0:/" or "ms0:/"
-// followed by the path on that device, '/' separated, with "." and ".."
-// resolved, in the case the game wrote it. `fd` is the descriptor the file
-// there has just been opened as (its bytes are at hand through
-// read_open_file), or 0 when there is no file at that path. The first
-// provider that returns a filter serves the file: the game reads what the
-// filter gives, as with set_file_filter, and a path with no file behind it
-// opens as a file of the filter's bytes alone. Null passes the path on. Called
-// on the emulation thread; a provider that serves nothing must be quick.
+// A file the host serves at a guest path, in place of the file there or where there is none. Every provider
+// is asked, in the order added, at each read-only sceIoOpen(Async) and at sceIoGetstat of a missing path.
+// `path` is "disc0:/" or "ms0:/" plus the path, '/' separated, "." and ".." resolved, in the game's case.
+// `fd` is the descriptor the file there was just opened as (readable through read_open_file), or 0 when there
+// is none. The first provider that returns a filter serves the file, as with set_file_filter; a path without
+// a file opens as the filter's bytes alone. Null passes the path on. Called on the emulation thread: a
+// provider that serves nothing must be quick.
 using FileProvider = std::function<std::shared_ptr<FileFilter>(std::string_view path, std::uint32_t fd)>;
 void add_file_provider(FileProvider provider);
 
-// The extra buttons: controls a modern pad or keyboard has and a PSP lacks,
-// which the game never sees. A port that gives them a meaning of its own
-// names them in GameProfile::extra_buttons and reads them here: the bits of
-// those held when the game last read its pad (sceCtrl), 0 before it first
-// does. The triggers are L2 and R2, the stick clicks L3 and R3; the keyboard
-// binds them in the menu (input.bind.l2 and so on in settings.ini).
+// Extra buttons a modern pad or keyboard has and a PSP lacks; the game never sees them. A port names the ones
+// it uses in GameProfile::extra_buttons and reads them here: the bits held at the game's last pad read, 0
+// before the first. Triggers are L2 and R2, stick clicks L3 and R3; keyboard bindings are in the menu
+// (input.bind.l2 etc. in settings.ini).
 inline constexpr std::uint32_t kExtraL2 = 1u << 0u;
 inline constexpr std::uint32_t kExtraR2 = 1u << 1u;
 inline constexpr std::uint32_t kExtraL3 = 1u << 2u;
 inline constexpr std::uint32_t kExtraR3 = 1u << 3u;
 [[nodiscard]] std::uint32_t extra_buttons();
 
-// A second player's pad, for a port with a local multiplayer mode. While
-// wanted, a gamepad other than player 1's (the second one connected) is
-// player 2's: read with player 1's bindings and tuning, and never reaching
-// the game's own pad (sceCtrl), which stays player 1's. The port gives it to
-// the game itself. second_pad() is its state as of the game's last pad read:
-// SceCtrlButtons bits, the extra buttons, the left stick (centre 0x80, the
-// PSP nub's range) and the right stick. Not connected: all neutral.
+// A second player's pad, for local multiplayer. While wanted, the second connected gamepad is player 2's:
+// read with player 1's bindings and tuning, never reaching the game's own pad read. The port hands it to the
+// game. second_pad() is its state as of the game's last pad read: SceCtrlButtons bits, the extra buttons,
+// the left stick (centre 0x80) and the right stick; all neutral when not connected.
 struct SecondPad {
     bool connected{};
     std::uint32_t buttons{};

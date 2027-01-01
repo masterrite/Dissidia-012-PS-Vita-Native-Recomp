@@ -107,6 +107,8 @@ void log_once(const std::string &key, const std::string &message);
 
 // A movie is being decoded: the game has a sceMpeg instance (hle_mpeg.cpp).
 [[nodiscard]] bool mpeg_active();
+// Whether the game's save-data utility is at work (hle_savedata.cpp).
+[[nodiscard]] bool savedata_active();
 // The game has ad hoc networking initialised (hle_adhoc.cpp).
 [[nodiscard]] bool adhoc_networking_on();
 

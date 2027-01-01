@@ -59,6 +59,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_pad.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_camera.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_costume.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_maths.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_sync.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_input.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_net.cpp"

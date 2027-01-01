@@ -42,10 +42,12 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <tuple>
 #include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using psprecomp::AllegrexContext;
@@ -87,6 +89,7 @@ struct Options {
     // (the dead frame); v0 and v1 at the return as well (a result, or a tail
     // caller's result).
     bool abi = false;
+    bool abi_vfpu = false;  // --abi-vfpu: with --abi, also the VFPU, its control registers and the FPU condition at the return
     // --fail-call ADDRESS: on side B, the first call through the runtime to ADDRESS fails (as at the
     // chain's depth limit, or a thread switch): the function under test must hand over a state from
     // which the generated code finishes the job. The harness then dispatches as the runtime does --
@@ -94,6 +97,7 @@ struct Options {
     // the generated code resumed at the return label -- until control is back at the caller.
     std::uint32_t fail_call = 0u;
     bool quiet = false;
+    bool list_events = false;  // --events
     bool chain = true;
     unsigned chain_depth = 64;
     std::optional<std::uint32_t> only;
@@ -101,7 +105,7 @@ struct Options {
     std::size_t limit = 0;  // functions, 0 = all
     std::string ram_file;
     std::uint32_t ram_file_address = kRamBase;
-    // --state FILE: a state the port captured at a function's entry (vita/natives/d012_capture.hpp):
+    // --state FILE: a state captured at a function's entry:
     // its registers start every trial (ra the harness's), its RAM is the RAM; --only is its function.
     std::string state_file;
     // --time N (with --state): after the comparison, each side runs the function N times from the state
@@ -337,8 +341,20 @@ void require_answerable(Side &s, const AllegrexContext &ctx) {
 
 // ---- the host API the generated code calls --------------------------------
 bool api_chained_call(CorpusRuntime &rt, AllegrexContext &ctx, psprecomp::AotFastView *) {
-    const InHarness guard;
     Side &s = side_of(rt);
+    // (Chain mode) A call that comes here rather than through the chain table -- an overlay's call into
+    // the main program crosses modules through the host, as does a call through a register -- still runs
+    // for real when both sides hold an entry at the callee, as in the port. The callee's unit runs once;
+    // if it hands back somewhere other than the return, the caller's code passes that up to run()'s
+    // dispatching, as the port's dispatch loop would take it.
+    if (g_opt.chain && !g_ignore_calls.contains(ctx.pc) && !(g_opt.fail_call != 0u && ctx.pc == g_opt.fail_call)) {
+        if (const auto it = s.entries.find(ctx.pc);
+            it != s.entries.end() && g_side[0].entries.contains(ctx.pc) && g_side[1].entries.contains(ctx.pc)) {
+            reinterpret_cast<psprecomp::CorpusFunction>(it->second.first)(rt, ctx);
+            return true;
+        }
+    }
+    const InHarness guard;
     // A --ignore-call target is a block that only returns (jr $ra; nop):
     // answer it as it behaves, returning with nothing changed.
     if (g_ignore_calls.contains(ctx.pc)) {
@@ -442,8 +458,7 @@ void api_unlabelled(CorpusRuntime &rt, AllegrexContext &ctx) {
 const CorpusHostApi g_api{
     psprecomp::kCorpusAbiVersion, api_chained_call, api_chained_unit, api_starvation, api_unsupported, api_overflow,
     api_stopped, api_import, api_capture, api_matches, api_extra, api_lwl, api_lwr, api_swl, api_swr,
-    api_register_function, api_register_unit, api_unlabelled,
-    [](std::uint32_t, std::uint32_t) {}, [](std::uint32_t) {}};
+    api_register_function, api_register_unit, api_unlabelled};
 
 // ---- loading ----------------------------------------------------------------
 bool load(Side &s, const std::string &path) {
@@ -517,6 +532,16 @@ std::optional<std::string> compare_abi(const AllegrexContext &a, const AllegrexC
         if (a.gpr[i] != b.gpr[i]) return std::string(names[i]) + " " + hex(a.gpr[i]) + " vs " + hex(b.gpr[i]);
     }
     if (!at_call && a.pc != b.pc) return "pc " + hex(a.pc) + " vs " + hex(b.pc);
+    if (!at_call && g_opt.abi_vfpu) {
+        for (int i = 0; i < 128; ++i) {
+            const auto x = std::bit_cast<std::uint32_t>(a.vfpu[i]), y = std::bit_cast<std::uint32_t>(b.vfpu[i]);
+            if (!same_float_bits(x, y)) return "vfpu[" + std::to_string(i) + "] " + hex(x) + " vs " + hex(y);
+        }
+        for (int i = 0; i < 16; ++i)
+            if (a.vfpu_ctrl[i] != b.vfpu_ctrl[i])
+                return "vfpu_ctrl[" + std::to_string(i) + "] " + hex(a.vfpu_ctrl[i]) + " vs " + hex(b.vfpu_ctrl[i]);
+        if (a.fcr31 != b.fcr31) return "fcr31 " + hex(a.fcr31) + " vs " + hex(b.fcr31);
+    }
     for (int i = at_call ? 12 : 20; i < (at_call ? 20 : 32); ++i) {
         const auto x = std::bit_cast<std::uint32_t>(a.fpr[i]), y = std::bit_cast<std::uint32_t>(b.fpr[i]);
         if (!same_float_bits(x, y)) return "f" + std::to_string(i) + " " + hex(x) + " vs " + hex(y);
@@ -580,7 +605,9 @@ Outcome run(Side &s, void *function, const AllegrexContext &in, AllegrexContext 
         arm_timer(timeout_ms);
         int threw = s.call(s.runtime, function, &out);
         // (--fail-call: the runtime's dispatching after a call that did not come back)
-        for (int hop = 0; !threw && hop < 64 && out.pc != kReturnSentinel && s.failed_once; ++hop) {
+        // (and in chain mode, wherever the code hands back to the dispatcher before its return)
+        for (int hop = 0; !threw && hop < (1 << 20) && out.pc != kReturnSentinel && (s.failed_once || g_opt.chain);
+             ++hop) {
             const auto it = s.entries.find(out.pc);
             if (s.handover_pending && out.pc == g_opt.fail_call) {
                 s.handover_pending = false;
@@ -671,6 +698,15 @@ Result trial(void *fa, void *fb, std::uint32_t entry, std::uint64_t trial_seed) 
     Result res;
     res.a = run(g_side[0], fa, in, out_a, g_opt.timeout_ms);
     res.b = run(g_side[1], fb, in, out_b, g_opt.timeout_ms);
+    // --events: side A's calls the harness answered (not run for real), by target and the return address.
+    if (g_opt.list_events) {
+        std::map<std::tuple<int, std::uint32_t, std::uint32_t>, unsigned> seen;
+        for (const Event &e : g_side[0].events) ++seen[{static_cast<int>(e.kind), e.pc, e.ctx.gpr[31]}];
+        std::printf("--events: %zu answered by the harness on side A (kind 0 call, 1 unit, 2+ other)\n",
+                    g_side[0].events.size());
+        for (const auto &[k, n] : seen)
+            std::printf("  kind %d to 0x%08X from 0x%08X: %u\n", std::get<0>(k), std::get<1>(k), std::get<2>(k), n);
+    }
     // Only one side out of time: slower, or stuck? Both again, with more time.
     if ((res.a == Outcome::Timeout) != (res.b == Outcome::Timeout)) {
         undo_trial();
@@ -804,11 +840,12 @@ void usage() {
         "  --fail-call A      side B's first call to A through the runtime fails: the hand-over to\n"
         "                     the generated code, compared to the end\n"
         "  --ram FILE[@ADDR]  start RAM from a dump (raw bytes loaded at ADDR, default 0x08000000)\n"
-        "  --state FILE       a state the port captured at a function's entry (registers and RAM; one trial)\n"
+        "  --state FILE       a state captured at a function's entry (registers and RAM; one trial)\n"
         "  --no-chain         answer every call in the harness (default: a call into a function both\n"
         "                     libraries hold runs for real, as in the port; inlined leaves run only so)\n"
         "  --chain-depth N    nested real calls before one is cut short (64)\n"
-        "  --quiet            only differences and the summary");
+        "  --quiet            only differences and the summary\n"
+        "  --events           list side A's calls the harness answered instead of running them");
 }
 
 } // namespace
@@ -840,6 +877,8 @@ int main(int argc, char **argv) {
         else if (a == "--stop-after") g_opt.stop_after = number(value());
         else if (a == "--nan-exact") g_opt.nan_exact = true;
         else if (a == "--abi") g_opt.abi = true;
+        else if (a == "--abi-vfpu") g_opt.abi = g_opt.abi_vfpu = true;
+        else if (a == "--events") g_opt.list_events = true;
         else if (a == "--fail-call" && i + 1 < argc) g_opt.fail_call = static_cast<std::uint32_t>(std::stoul(argv[++i], nullptr, 16));
         else if (a == "--call-args" && i + 1 < argc) {
             const std::string v = argv[++i];
@@ -1006,7 +1045,7 @@ int main(int argc, char **argv) {
                 std::memcpy(s.ram, g_base.data(), kRamSize);
                 AllegrexContext c = make_state(address, 0u);
                 s.reset(s.runtime);
-                timespec t0{}, t1{};
+                            timespec t0{}, t1{};
                 clock_gettime(CLOCK_MONOTONIC, &t0);
                 s.call(s.runtime, function, &c);
                 clock_gettime(CLOCK_MONOTONIC, &t1);

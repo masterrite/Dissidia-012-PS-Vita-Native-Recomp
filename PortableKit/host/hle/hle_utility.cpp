@@ -4,6 +4,7 @@
 // player's answer.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 #include "utility_dialog.hpp"
 #if defined(__vita__)
 #include "platform/vita_platform.hpp"
@@ -616,6 +617,13 @@ void register_msg_dialog(HleRegistrar &hle) {
 } // namespace
 
 void register_utility(HleRegistrar &hle, const std::filesystem::path &memory_stick) {
+    save_state::add({"dialogs", 1u, [](save_state::Archive &) {},
+                     []() -> std::string {
+                         return osk_state().status != dialog_status::kNone || msg_state().status != dialog_status::kNone ||
+                                        gamedata_dialog().active() || savedata_active()
+                                    ? "Not while a dialog is open or the game is saving."
+                                    : "";
+                     }});
     register_osk(hle);
     register_msg_dialog(hle);
     register_gamedata_install(hle);

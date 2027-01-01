@@ -2,6 +2,7 @@
 // mutexes, callbacks, VTimers and interrupt masking.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 
 #include "kernel/fixed_pool.hpp"
 #include "kernel/message_pipe.hpp"
@@ -206,13 +207,10 @@ void register_threads(HleRegistrar &hle) {
         if (trace_sync()) log_sync("ResumeThread " + std::to_string(thread->uid) + " " + thread->name);
         kernel().finish(ctx, 0u);  // which runs it now if it outranks this thread
     });
-    // sceKernelReferThreadStatus(uid, SceKernelThreadInfo *info), uid 0 the
-    // calling thread. The info's layout is pspthreadman.h's: size, name[32],
-    // attr, status, entry, stack, stackSize, gpReg, initPriority,
-    // currentPriority, waitType, waitId, wakeupCount, exitStatus, runClocks
-    // (8 bytes), three counters; written up to the size the game gives.
-    // God of War (UCES00842) polls it with DelayThread until a loader
-    // thread is done.
+    // sceKernelReferThreadStatus(uid, SceKernelThreadInfo *info), uid 0 the calling thread. Layout as
+    // pspthreadman.h: size, name[32], attr, status, entry, stack, stackSize, gpReg, initPriority,
+    // currentPriority, waitType, waitId, wakeupCount, exitStatus, runClocks (8 bytes), three counters; written up
+    // to the size the game gives.
     hle.add("ThreadManForUser", "sceKernelReferThreadStatus", [](Runtime &rt, AllegrexContext &ctx) {
         const SceUID uid = as_signed(arg(ctx, 0));
         const Thread *thread = kernel().find_thread(uid == 0 ? kernel().current_uid() : uid);
@@ -722,18 +720,10 @@ void register_callbacks_and_timers(HleRegistrar &hle) {
 }
 
 
-// Lightweight mutexes.
-//
-// A lightweight mutex lives in a work area the game owns, so that an
-// uncontended lock can be taken in user space without entering the kernel.
-// This game imports all of the calls, so every lock comes through here and the
-// work area is bookkeeping rather than the source of truth: the mutex itself
-// is an ordinary kernel mutex, found by the work area's address.
-//
-// The fields are still written where the PSP's SceLwMutexWorkarea documents
-// them, for any code that reads them without calling. That layout is taken
-// from the public description of the structure and has not been checked
-// against what this game does with it.
+// Lightweight mutexes. The work area lives in game memory so an uncontended lock needs no kernel call. This
+// game imports every call, so the mutex is an ordinary kernel mutex found by the work area's address, and the
+// work area is bookkeeping. Its fields are still written where SceLwMutexWorkarea documents them (from the
+// public description, not checked against this game).
 namespace lwmutex {
 
 constexpr std::uint32_t kLockLevel = 0u;
@@ -764,15 +754,8 @@ Mutex *find(std::uint32_t work_area, SceUID &uid) {
 
 } // namespace lwmutex
 
-// Runs a function on a stack of its own and returns what it returned.
-//
-// A game calls this when it is about to recurse deeper than its thread's stack
-// allows: the kernel takes a block of the size asked for, moves sp into it,
-// calls entry(argument), then puts sp back. Stubbing it out returns without
-// running entry at all, which for this game meant module_start finished
-// without ever creating the game's main thread.
-// Mailboxes: a queue a thread can post a message pointer to and another can
-// wait on. The message itself belongs to the guest and is never touched here.
+// Mailboxes: a queue a thread posts message pointers to and another waits on. The message belongs to the
+// guest and is never touched here.
 void register_mailboxes(HleRegistrar &hle) {
     // Ordering messages by the priority byte in the guest's own message header
     // would mean knowing that header's layout. FIFO is what this does, and it
@@ -853,6 +836,9 @@ void register_mailboxes(HleRegistrar &hle) {
     hle.add("ThreadManForUser", "sceKernelReceiveMbxCB", receive);
 }
 
+// sceKernelExtendThreadStack: runs entry(argument) on a stack of its own (sp moved into a block of the size
+// asked for, then back) and returns what it returned. A game calls it before recursing deeper than its
+// thread's stack allows; Dissidia's module_start creates the main thread through it.
 void register_stack_extension(HleRegistrar &hle) {
     hle.add("ThreadManForUser", "sceKernelExtendThreadStack", [](Runtime &, AllegrexContext &ctx) {
         const std::uint32_t size = arg(ctx, 0);
@@ -977,13 +963,9 @@ void register_lightweight_mutexes(HleRegistrar &hle) {
 }
 
 void register_kernel_library(HleRegistrar &hle) {
-    // Bytes left on the current thread's stack, which a game checks before it
-    // recurses. A stub returning 0 says the stack is exhausted, and the game
-    // believes it.
-    // sceKernelGetThreadStackFreeSize(uid), 0 the calling thread: the space
-    // between the stack's bottom and where the thread's stack pointer is.
-    // A PSP measures the part never written (its fill pattern); this is the
-    // part not in use now, never less. Patapon and Chinatown Wars import it.
+    // Bytes left on the current thread's stack, which a game checks before it recurses (a stub returning 0 says
+    // the stack is exhausted). sceKernelGetThreadStackFreeSize(uid), 0 the calling thread: the space between the
+    // stack's bottom and the stack pointer. A PSP measures the part never written; this is never less.
     hle.add("ThreadManForUser", "sceKernelGetThreadStackFreeSize", [](Runtime &, AllegrexContext &ctx) {
         log_once("thread-stack-free", "[kernel] sceKernelGetThreadStackFreeSize (UNVERIFIED: no game traced yet)");
         const SceUID uid = as_signed(arg(ctx, 0));
@@ -1076,16 +1058,10 @@ void register_kernel_library(HleRegistrar &hle) {
 }
 
 
-// Variable-size memory pools. The pool is a block of partition memory; what
-// is allocated inside it is kept here, on the host, so the guest's memory
-// holds only what the game writes into its allocations.
-//
-// A PSP keeps its own management records inside the pool, so it reports
-// less free space than it was given. That overhead is not documented where
-// this project can use it, so this pool charges its own: every allocation is
-// rounded up to 8 bytes and costs 8 more, and the free size it reports is the
-// largest allocation that would succeed. A game that allocates exactly what
-// sceKernelReferVplStatus reported therefore gets it.
+// Variable-size memory pools. The pool is a block of partition memory; its allocations are tracked on the
+// host, so guest memory holds only what the game writes. A PSP keeps its records inside the pool and so
+// reports less free space; that overhead is undocumented, so each allocation here is rounded up to 8 bytes
+// and costs 8 more, and the free size reported is the largest allocation that would succeed.
 struct Vpl {
     std::string name;
     std::uint32_t attributes{};
@@ -1495,14 +1471,10 @@ void register_fpls(HleRegistrar &hle) {
 }
 
 
-// Message pipes: a byte stream between threads, through a buffer of partition
-// memory (kernel/message_pipe.hpp keeps the books; the bytes themselves are
-// kept on the host). The calls follow the SDK's pspthreadman.h and uOFW's
-// names for the arguments it leaves unnamed: send and receive take (uid,
-// message, size, wait mode, int *result, unsigned *timeout), wait mode 0 for
-// all of `size` and 1 for as much as there is, and *result gets the byte
-// count. Patapon (UCES00995) passes messages to a worker thread this way when
-// a new game starts.
+// Message pipes: a byte stream between threads through a buffer of partition memory (kernel/message_pipe.hpp
+// keeps the books; the bytes are kept on the host). Arguments follow pspthreadman.h and uOFW: send and
+// receive take (uid, message, size, wait mode, int *result, unsigned *timeout); wait mode 0 for all of `size`,
+// 1 for as much as there is; *result gets the byte count.
 constexpr std::uint32_t kUnknownMppid = 0x8002019Eu;
 constexpr std::uint32_t kMppFull = 0x800201B3u;
 constexpr std::uint32_t kMppEmpty = 0x800201B4u;
@@ -1706,6 +1678,10 @@ void register_msg_pipes(HleRegistrar &hle) {
 } // namespace
 
 void register_threadman(HleRegistrar &hle) {
+    save_state::add({"pools", 1u, [](save_state::Archive &) {},
+                     []() -> std::string {
+                         return vpls().empty() && fpls().empty() && msg_pipes().empty() ? "" : "The game uses memory pools a state cannot hold yet.";
+                     }});
     register_threads(hle);
     register_time(hle);
     register_semaphores(hle);

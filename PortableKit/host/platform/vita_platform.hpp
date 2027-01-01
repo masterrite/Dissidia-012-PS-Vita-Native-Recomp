@@ -1,6 +1,6 @@
 // PS Vita platform layer (vita_platform.cpp): the program's entry point, the
-// controls, and a status screen that shares the display with the renderer
-// (gpu/gxm_renderer.cpp). Only built for the Vita (__vita__).
+// controls, the dialogs, and the loading picture shown until the game's first.
+// Only built for the Vita (__vita__).
 #pragma once
 
 #include <cstddef>
@@ -18,10 +18,7 @@ struct Pad {
 // The controls as they are now.
 [[nodiscard]] Pad read_pad();
 
-// The guest flipped its framebuffer (sceDisplaySetFrameBuf): one game frame.
-void note_flip();
-
-// Whether the game's picture has the screen (else the status screen has).
+// Whether the game's picture has the screen.
 [[nodiscard]] bool game_picture_shown();
 // A dialog (a message, a question, a list, the keyboard) covers the whole
 // screen with its dimmed snapshot of the game: the renderer skips drawing.
@@ -32,6 +29,8 @@ void show_game_picture(bool shown);
 // picture until cross or circle answers it. take_dialog_answer() gives 0 for
 // yes or OK, 1 for no, 2 for back, and -1 while there is no answer.
 void open_dialog(const std::string &text, bool question, bool allow_back);
+// A message with nothing to answer, up until close_dialog(): the game's thread is busy.
+void open_notice(const std::string &text);
 // A list to choose from (the save-data screens), shown the same way: up and
 // down move, cross takes a selectable row, circle goes back.
 // take_dialog_answer() then gives the row, -2 for back, -1 while unanswered.
@@ -62,17 +61,7 @@ void open_keyboard(const std::string &title, const std::string &initial, std::si
 [[nodiscard]] int take_dialog_answer();
 void close_dialog();
 
-// A short line the status screen shows under its numbers (the current state).
+// What the loading picture says.
 void set_status(const std::string &text);
-
-// The game's thread (the program's main thread, where all the game's code
-// runs): how long it has run on its core and how often something took that
-// core from it, totals since it started. False when they cannot be read
-// (before main has recorded the thread, or the system refused).
-struct ThreadTimes {
-    std::uint64_t run_us{};
-    std::uint32_t interrupt_preempts{}, thread_preempts{};
-};
-[[nodiscard]] bool game_thread_times(ThreadTimes &out);
 
 } // namespace portablekit::vita

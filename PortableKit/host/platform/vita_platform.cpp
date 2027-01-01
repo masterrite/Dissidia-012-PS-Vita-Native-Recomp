@@ -1,56 +1,38 @@
-// PS Vita platform layer. See vita_platform.hpp.
-//
-// The program's main() is here: it lays the PSP's files out for PortableKit
-// (the disc image under ux0:pspemu/ISO, the memory stick at ux0:pspemu, the
-// program's own data in ux0:data/D012), copies everything the program prints
-// to ux0:data/D012/log.txt and to the last lines of the status screen, and
-// runs PortableKit's main (host/main.cpp, compiled as portablekit_host_main).
-//
-// The screen shows the game's picture (gpu/gxm_renderer.cpp) or, until the
-// first one is drawn and whenever the left half of the touch screen is
-// tapped, the status screen: frames, the game's frame rate, how long the
-// recompiled code takes per frame, interpreter fallbacks, the renderer's
-// counts and the newest log lines. Taps on the right edge: top records the CPU
-// profile (30 s), middle logs three frames' draws, bottom records the GPU profile;
-// the lower left corner takes a memory snapshot.
+// PS Vita platform layer (vita_platform.hpp). main() is here: it lays the PSP's files out for PortableKit
+// (disc image under ux0:pspemu/ISO, memory stick at ux0:pspemu, the program's data in ux0:data/D012), copies
+// everything printed to ux0:data/D012/log.txt, and runs PortableKit's main (host/main.cpp). The screen shows the
+// loading picture until the game's first (gpu/gxm_renderer.cpp), and a message when the game cannot go on.
 
 #if defined(__vita__)
 
-#include "kernel/stall_watchdog.hpp"
 #include "platform/vita_platform.hpp"
 #include "platform/vita_font.hpp"
 #include "platform/vita_settings.hpp"
-#include "portablekit/benchmark_switches.hpp"
 #include "platform/vita_build.hpp"
 
 #include "fonts/game_font.hpp"
-#include "bench/timed_tests.hpp"
-#include "gpu/draw_prep.hpp"
+#include "cheats/cwcheat.hpp"
 #include "gpu/gxm_renderer.hpp"
 #include "install/installer.hpp"
 #include "overlay_module.hpp"
 #include "psprecomp/runtime.hpp"
-#include "perf/frame_stats.hpp"
-#include "psprecomp/interpreter.hpp"
 
 #include <psp2/appmgr.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/dirent.h>
-#include <psp2/kernel/cpu.h>
 #include <psp2/display.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/rng.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <psp2/rtc.h>
-#include <psp2/touch.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <new>
 #include <chrono>
 #include <cerrno>
 #include <malloc.h>
@@ -58,7 +40,6 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <iostream>
 #include <condition_variable>
@@ -121,10 +102,9 @@ constexpr const char *kMemoryStick = "ux0:pspemu";
 constexpr const char *kIsoDir = "ux0:pspemu/ISO";
 constexpr const char *kDiscId = "ULUS10566";
 
-// ---- The log: a file, and the last lines for the screen --------------------
+// ---- The log -----------------------------------------------------------------
 
 std::mutex g_log_lock;
-std::deque<std::string> g_log_lines;
 std::FILE *g_log_file = nullptr;
 
 // Lines wait here for the writer thread: a write to the card from the game's
@@ -132,17 +112,27 @@ std::FILE *g_log_file = nullptr;
 std::string g_log_pending;
 std::condition_variable g_log_wake;
 
+std::uint32_t g_log_lines_to_build = 0u;  // lines until the build's own (0: written, or no log yet)
+std::string build_line() {
+    std::string line = "Dissidia 012 Native for PS Vita, graphics test " + std::to_string(portablekit::vita_build::kGraphicsTest);
+    if (*portablekit::vita_build::kRepository != '\0') line += std::string(", ") + portablekit::vita_build::kRepository;
+    return line;
+}
+
 void log_line(const std::string &line) {
-    // The file's lines carry the seconds since the program started (the
-    // screen's do not): where the time goes at start-up and in loads.
+    // Each line carries the seconds since the program started.
     char stamp[24];
     std::snprintf(stamp, sizeof stamp, "[%7.2f] ", static_cast<double>(sceKernelGetProcessTimeWide()) / 1e6);
     std::lock_guard guard(g_log_lock);
     g_log_pending.append(stamp);
     g_log_pending.append(line);
     g_log_pending.push_back('\n');
-    g_log_lines.push_back(line);
-    while (g_log_lines.size() > 64u) g_log_lines.pop_front();
+    // Which build wrote the log, and where it comes from: once, at a random place in it.
+    if (g_log_lines_to_build != 0u && --g_log_lines_to_build == 0u) {
+        g_log_pending.append(stamp);
+        g_log_pending.append(build_line());
+        g_log_pending.push_back('\n');
+    }
 }
 
 // Writes what is pending; the thread that calls it waits for the card.
@@ -178,7 +168,7 @@ protected:
         if (ch == '\n') {
             log_line(pending_);
             pending_.clear();
-        } else if (pending_.size() < 4096u) {   // (400 until test 282: it cut [hot] lines off mid-list)
+        } else if (pending_.size() < 4096u) {
             pending_.push_back(static_cast<char>(ch));
         }
         return ch;
@@ -191,24 +181,24 @@ protected:
 
 LogBuffer g_out_buffer, g_err_buffer;
 
-// ---- Numbers the screen shows ----------------------------------------------
+// ---- What has the screen -----------------------------------------------------
 
-std::atomic<std::uint64_t> g_flips{0};
 std::mutex g_status_lock;
-std::string g_status = "Starting";
+std::string g_status = "Loading";  // under the loading picture; the message once the game has stopped
+std::atomic<unsigned> g_status_serial{1u};
 std::atomic<bool> g_stopped{false};
-std::atomic<bool> g_show_game{false};  // the game's picture has the screen, not the status screen
+std::atomic<bool> g_show_game{false};  // the game's picture, not the loading picture or the message
 
-std::uint64_t now_us() {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+// The game cannot start, or has ended: `text` (its lines) stays on the screen until START.
+void stop_with(const std::string &text) {
+    set_status(text);
+    g_stopped = true;
 }
 
 // ---- The screen -------------------------------------------------------------
 
 constexpr int kScreenW = 960, kScreenH = 544, kPitch = 960;
-constexpr std::uint32_t kBackground = 0xFF201810u;  // A8B8G8R8
+constexpr std::uint32_t kBackground = 0xFF201814u;  // A8B8G8R8
 
 struct Screen {
     std::uint32_t *buffers[2]{};
@@ -227,14 +217,9 @@ bool open_screen(Screen &screen) {
     return true;
 }
 
-// Graphics test 170: a dialog redrawn where it changed. Each drawing into
-// the dialog's canvas marks its rectangle (a span of columns a row); a
-// redraw first puts the background back over the last redraw's marks only
-// (everything else is still clean background), and the screen buffer it is
-// shown in, which holds the picture of two redraws before, takes only the
-// rows' spans marked then and now. The save lists copied 2 MB twice a redraw
-// (the background 9.4-10 ms, the screen 8.0-8.3 ms of 24-28 ms; a faster
-// copy did not help, test 169). (Status thread only.)
+// Redraw a dialog only where it changed. Everything drawn into the canvas marks its span of columns per row.
+// A redraw restores the background over the previous redraw's marks only, and the screen buffer it goes to
+// (holding the picture from two redraws ago) only gets the spans marked then and now. Status thread only.
 struct Damage {
     std::array<std::int16_t, kScreenH> x0{}, x1{};
     Damage() { clear(); }
@@ -303,6 +288,7 @@ struct Dialog {
     bool open{};
     std::string text;
     bool question{}, allow_back{};
+    bool notice{};  // a message with nothing to answer
     int answer{-1};  // 0 yes or OK, 1 no, 2 back; for a list the row, or -2 for back
     // A list to choose from (the save-data screens): `text` is its title.
     bool list{};
@@ -416,12 +402,8 @@ void psp_text_slow(std::uint32_t *fb, int x, int y, const std::string &s, std::u
     }
 }
 
-// A line's coverage, drawn once and kept: scaling the glyphs for every line of
-// every frame held the dialogs to some 10 frames a second. Kept by recency
-// within a memory budget, each cropped to the rows its letters cover: the
-// kept lines used to be thrown away all at once past 300, and a list of many
-// saves with several lines each (quests, replays) went past that as it
-// scrolled, so every frame drew its text the slow way again.
+// A line's coverage, drawn once and kept (scaling glyphs every frame held dialogs to about 10 fps). Kept by
+// recency within a memory budget, each cropped to the rows its letters cover.
 struct TextCover {
     int top{};  // first row kept, in the kCoverRows-tall line
     int w{}, h{};
@@ -489,7 +471,7 @@ const TextCover &text_cover(const std::string &s, float scale) {
 
 void psp_text_plain(std::uint32_t *fb, int x, int y, const std::string &s, std::uint32_t colour, float scale) {
     const TextCover &cover = text_cover(s, scale);
-    mark(fb, x - 2, y - kCoverBase + cover.top, cover.w, cover.h);  // (test 170)
+    mark(fb, x - 2, y - kCoverBase + cover.top, cover.w, cover.h);
     const std::uint32_t r = colour & 0xFFu, g = (colour >> 8) & 0xFFu, b = (colour >> 16) & 0xFFu;
     for (int cy = 0; cy < cover.h; ++cy) {
         const int py = y - kCoverBase + cover.top + cy;
@@ -533,37 +515,15 @@ std::atomic<unsigned> g_dialog_serial{0u};
 // pixel back from it.
 std::vector<std::uint32_t> g_dialog_canvas(static_cast<std::size_t>(960) * 544);
 
-// Graphics test 166: where a dialog's redraw time goes (the save list is slow
-// to move through: 30-34 ms a redraw in test 165's log), summed for the
-// "[dialog]" line: the dimmed background copied in, the canvas copied to the
-// screen, and the saves' pictures read and decoded (during a redraw or
-// between presses). (Status thread only.)
-double g_dialog_background_ms = 0.0, g_dialog_present_ms = 0.0, g_dialog_decode_ms = 0.0;
-double since_ms(std::chrono::steady_clock::time_point from) {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
-}
-
-// The dialogs' two big copies (graphics test 169): the dimmed background
-// into the canvas and the canvas to the screen, 2 MB each, took 9.4 and 8.0
-// ms of a save list's 24 ms redraw (test 166's log), about 220 MB/s through
-// the C library's memcpy; the system's own (sceClibMemcpy) instead.
+// The dialogs' big copies (background into the canvas, canvas to the screen, 2 MB each) use the system's
+// sceClibMemcpy; the C library's memcpy only managed about 220 MB/s here.
 void copy_bytes(void *destination, const void *source, std::size_t length) {
     sceClibMemcpy(destination, source, static_cast<unsigned int>(length));
 }
 
-void present(Screen &screen, const std::uint32_t *canvas) {
-    const auto copy_started = std::chrono::steady_clock::now();
-    copy_bytes(screen.buffers[screen.back], canvas, static_cast<std::size_t>(kPitch) * kScreenH * 4u);
-    show(screen);
-    g_dialog_present_ms += since_ms(copy_started);  // (test 166)
-    g_dialog_frames_valid = 0;  // (test 170: not a dialog's picture the marks account for)
-}
-
-// A dialog's redraw to the screen (test 170): the whole canvas until both
-// screen buffers hold dialog pictures, then only the spans marked in this
-// redraw and in the one two before, the picture the buffer still holds.
+// Put a dialog redraw on screen: the whole canvas until both screen buffers hold dialog pictures, then only
+// the spans marked in this redraw and in the one two redraws ago (which that buffer still shows).
 void present_dialog(Screen &screen, const std::uint32_t *canvas) {
-    const auto copy_started = std::chrono::steady_clock::now();
     std::uint32_t *to = screen.buffers[screen.back];
     if (g_dialog_frames_valid < 2) {
         copy_bytes(to, canvas, static_cast<std::size_t>(kPitch) * kScreenH * 4u);
@@ -581,7 +541,6 @@ void present_dialog(Screen &screen, const std::uint32_t *canvas) {
     show(screen);
     g_damage_before = g_damage_previous;
     g_damage_previous = g_damage_now;
-    g_dialog_present_ms += since_ms(copy_started);
 }
 std::atomic<bool> g_cross_confirms{false};  // else circle does, and cross cancels
 std::atomic<bool> g_cross_confirms_next{false};  // the Settings page's, taken at the next start
@@ -612,7 +571,7 @@ void take_dialog_background() {
 
 // The dimmed picture over a part of the screen.
 void dialog_background(std::uint32_t *fb, int x, int y, int w, int h) {
-    mark(fb, x, y, w, h);  // (test 170)
+    mark(fb, x, y, w, h);
     for (int row = std::max(y, 0); row < std::min(y + h, kScreenH); ++row)
         copy_bytes(fb + static_cast<std::size_t>(row) * kPitch + x,
                     g_dialog_background.data() + static_cast<std::size_t>(row) * kScreenW + x,
@@ -650,11 +609,6 @@ const DecodedIcon *icon_ready(const std::string &path) {
 
 const DecodedIcon &decode_icon(const std::string &path) {
     if (const auto found = g_icons.find(path); found != g_icons.end()) return found->second;
-    const auto decode_started = std::chrono::steady_clock::now();
-    struct Timed {
-        std::chrono::steady_clock::time_point at;
-        ~Timed() { g_dialog_decode_ms += since_ms(at); }
-    } timed{decode_started};
     DecodedIcon icon;
     if (std::FILE *file = std::fopen(path.c_str(), "rb")) {
         std::vector<std::uint8_t> png;
@@ -695,11 +649,9 @@ bool draw_dialog(Screen &screen) {
                             kShade = 0xFF000000u, kDetail = 0xFFE6E6E6u;
     std::uint32_t *fb = g_dialog_canvas.data();
     const char *enter = g_cross_confirms ? "\xC3\x97" : "\xE2\x97\x8B", *back = g_cross_confirms ? "\xE2\x97\x8B" : "\xC3\x97";
-    const auto background_started = std::chrono::steady_clock::now();
     g_damage_canvas = fb;
-    // (Test 170: the background back over the last redraw's marks only, or
-    // over everything for a new background (a new dialog or page) and until
-    // both screen buffers hold dialog pictures.)
+    // Restore the background over the last redraw's marks only, or over everything for a new background (a
+    // new dialog or page) and until both screen buffers hold dialog pictures.
     const bool fresh = g_dialog_background_stale.exchange(false);
     if (fresh) {
         take_dialog_background();
@@ -720,7 +672,6 @@ bool draw_dialog(Screen &screen) {
         }
     }
     g_damage_now.clear();
-    g_dialog_background_ms += since_ms(background_started);  // (test 166)
     // Every line is drawn twice: its shadow, then the line.
     const auto psp_text = [](std::uint32_t *to, int x, int y, const std::string &s, std::uint32_t colour, float scale) {
         psp_text_plain(to, x + 2, y + 2, s, kShade, scale);
@@ -778,7 +729,7 @@ bool draw_dialog(Screen &screen) {
                 psp_text_plain(fb, x + (w - psp_text_width(none, 1.0f)) / 2, y + h / 2 + 8, none, kDim, 1.0f);
                 return;
             }
-            mark(fb, x, y, w, h);  // (test 170)
+            mark(fb, x, y, w, h);
             for (int py = std::max(0, -y); py < h && y + py < kScreenH; ++py)
                 std::memcpy(fb + (y + py) * kPitch + x, px.data() + static_cast<std::size_t>(py) * w, static_cast<std::size_t>(w) * 4u);
         };
@@ -862,6 +813,10 @@ bool draw_dialog(Screen &screen) {
     for (std::size_t i = 0; i < lines.size(); ++i)
         psp_text_centred(fb, top + 22 + static_cast<int>(i) * line_height, lines[i], kInk, 1.35f);
     fill(fb, 0, top + block + 20, kScreenW, 2, kAccent);
+    if (dialog.notice) {
+        present_dialog(screen, fb);
+        return moving;
+    }
     const std::string prompt = dialog.question ? std::string(enter) + " Yes        " + back + " No"
                                : dialog.allow_back ? std::string(enter) + " OK        " + back + " Back" : std::string(enter) + " OK";
     psp_text_centred(fb, std::min(top + block + 58, kScreenH - 20), prompt, kAccent, 1.2f);
@@ -914,170 +869,68 @@ void poll_dialog(bool &armed) {
             g_dialog.answer = g_dialog.cursor;
         return;
     }
+    if (g_dialog.notice) return;
     if (cross) g_dialog.answer = 0;
     else if (circle && g_dialog.question) g_dialog.answer = 1;
     else if (circle && g_dialog.allow_back) g_dialog.answer = 2;
 }
 
-std::string fmt(const char *format, double value) {
-    char buffer[64];
-    std::snprintf(buffer, sizeof buffer, format, value);
-    return buffer;
+// ---- The loading picture -------------------------------------------------------
+// The picture the Vita itself shows while a program starts (sce_sys/pic0.png, packed as loading.png too), kept up until
+// the game's first one. (Status thread only.)
+std::vector<std::uint32_t> load_picture() {
+    std::vector<std::uint32_t> out(static_cast<std::size_t>(kPitch) * kScreenH, kBackground);
+    std::ifstream file("app0:loading.png", std::ios::binary);
+    const std::vector<std::uint8_t> png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (png.empty()) return out;
+    int w = 0, h = 0, n = 0;
+    if (stbi_uc *pixels = stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &w, &h, &n, 4)) {
+        if (w == kPitch && h == kScreenH) std::memcpy(out.data(), pixels, out.size() * 4u);
+        stbi_image_free(pixels);
+    }
+    for (std::uint32_t &p : out) p |= 0xFF000000u;
+    return out;
 }
 
-void draw(Screen &screen, std::uint64_t started_us, double flips_per_second) {
-    std::uint32_t *fb = screen.buffers[screen.back];
-    fill(fb, 0, 0, kScreenW, kScreenH, kBackground);
-    constexpr std::uint32_t kWhite = 0xFFFFFFFFu, kGrey = 0xFFB0B0B0u, kGold = 0xFF40C8F0u, kRed = 0xFF5050FFu,
-                            kGreen = 0xFF60E070u;
-    int y = 12;
-    text(fb, 16, y, "Dissidia 012 - native PS Vita build (graphics test " +
-                        std::to_string(portablekit::vita_build::kGraphicsTest) + ") - tap the left half for the game", kGold);
-    y += 34;
-    const perf::Summary &s = perf::last_second();
-    const double elapsed = static_cast<double>(now_us() - started_us) / 1e6;
-    text(fb, 16, y, "Running " + fmt("%.0f s", elapsed) + "   guest frames " + std::to_string(g_flips.load()) +
-                        "   frames/s " + fmt("%.1f", flips_per_second), kWhite);
-    y += 28;
-    if (s.valid) {
-        const double budget = 1000.0 / 60.0;
-        const std::uint32_t colour = s.guest_ms <= budget ? kGreen : kRed;
-        text(fb, 16, y, "Game code per frame " + fmt("%.2f ms", s.guest_ms) + "  (budget 16.67 ms at 60 fps)",
-             colour);
-        y += 28;
-        text(fb, 16, y, "Game fps " + fmt("%.1f", s.game_fps) + "   speed " + fmt("%.0f%%", s.speed * 100.0) +
-                            "   waiting " + fmt("%.2f ms", s.wait_ms), kWhite);
-    } else {
-        text(fb, 16, y, "Waiting for the first second of frames...", kGrey);
-    }
-    y += 28;
-    const auto stats = psprecomp::interpreter_stats();
-    text(fb, 16, y, "Interpreter fallbacks: " + std::to_string(stats.entries) + " entries, " +
-                        std::to_string(stats.instructions) + " instructions", stats.entries == 0u ? kGreen : kGold);
-    y += 28;
-    {
-        // The C heap is a fixed block (_newlib_heap_size_user): how full it is.
-        const struct mallinfo heap = mallinfo();
-        // arena: the most the heap has ever reached into its block (it does
-        // not shrink), so the high-water mark.
-        const double used = heap.uordblks / 1048576.0, peak = heap.arena / 1048576.0,
-                     limit = _newlib_heap_size_user / 1048576.0;
-        text(fb, 16, y, "Heap " + fmt("%.0f", used) + " in use, peak " + fmt("%.0f", peak) + " of " +
-                            fmt("%.0f MiB", limit), peak > limit * 0.9 ? kRed : kWhite);
-        y += 28;
-    }
-    // The timed tests (the SELECT menu's): the one running, its step and phase
-    // and about how long it has left; then the last result, blue when a test
-    // finished, red when it discarded a phase. (In place of the renderer's two
-    // lines: the log has them.) Their clock is the renderer's.
-    {
-        const std::uint64_t clock_now = sceKernelGetProcessTimeWide();
-        const auto test = portablekit::bench::test_status(clock_now);
-        std::string line1 = test.line1;
-        bool running = test.running;
-        const std::uint64_t profile_until = portablekit::gpu::gxm::gpu_profile_until_us();
-        if (!running && profile_until > clock_now) {  // the GPU profile recording
-            line1 = "Test: GPU profile, about " + std::to_string((profile_until - clock_now) / 1000000u + 1u) + " s left";
-            running = true;
-        }
-        text(fb, 16, y, line1.substr(0, 78), running ? kWhite : kGrey);
-        y += 28;
-        constexpr std::uint32_t kResultBlue = 0xFFFF9050u;
-        using Kind = portablekit::bench::TestStatus::Kind;
-        text(fb, 16, y, (test.line2.empty() ? std::string("No test result yet") : test.line2).substr(0, 78),
-             test.kind == Kind::Done ? kResultBlue : test.kind == Kind::Discarded ? kRed : kGrey);
-        y += 28;
-    }
+// The picture with the status at its bottom right, and dots that go on while it loads.
+void draw_loading(Screen &screen, const std::vector<std::uint32_t> &picture, unsigned step) {
+    std::string status;
     {
         std::lock_guard guard(g_status_lock);
-        text(fb, 16, y, g_status, g_stopped ? kRed : kGrey);
-        // On the status line's right, clear of the title line above.
-        if (g_stopped) text(fb, kScreenW - 16 - 12 * 19, y, "Press START to exit", kWhite);
+        status = g_status;
     }
-    y += 36;
-    fill(fb, 16, y - 6, kScreenW - 32, 2, 0xFF505050u);
-    // The newest log lines, as many as fit.
+    std::uint32_t *fb = screen.buffers[screen.back];
+    std::memcpy(fb, picture.data(), picture.size() * 4u);
+    const int x = kScreenW - 28 - static_cast<int>(status.size() + 3u) * vita_font::kWidth, y = kScreenH - 20 - vita_font::kHeight;
+    status.append(step % 4u, '.');
+    text(fb, x + 2, y + 2, status, 0xFF000000u);
+    text(fb, x, y, status, 0xFFFFFFFFu);
+    show(screen);
+}
+
+// The message of a game that cannot go on, over the picture dimmed.
+void draw_stopped(Screen &screen, const std::vector<std::uint32_t> &picture) {
+    constexpr std::size_t kFit = (kScreenW - 32) / vita_font::kWidth;
     std::vector<std::string> lines;
     {
-        std::lock_guard guard(g_log_lock);
-        const int fit = (kScreenH - y - 8) / vita_font::kHeight;
-        const int start = std::max(0, static_cast<int>(g_log_lines.size()) - fit);
-        for (int i = start; i < static_cast<int>(g_log_lines.size()); ++i) lines.push_back(g_log_lines[i]);
+        std::lock_guard guard(g_status_lock);
+        for (std::size_t at = 0; at <= g_status.size();) {
+            const std::size_t end = std::min(g_status.find('\n', at), g_status.size());
+            for (; end - at > kFit; at += kFit) lines.push_back(g_status.substr(at, kFit));
+            lines.push_back(g_status.substr(at, end - at));
+            at = end + 1u;
+        }
     }
-    // A timed test's end and its results in blue, so that it shows when one has
-    // finished; a phase it discarded in red.
-    constexpr std::uint32_t kBlue = 0xFFFF9050u;
+    lines.insert(lines.end(), {"", "Press START to exit"});
+    std::uint32_t *fb = screen.buffers[screen.back];
+    for (std::size_t i = 0; i < picture.size(); ++i) fb[i] = 0xFF000000u | ((picture[i] >> 2u) & 0x3F3F3Fu);
+    int y = (kScreenH - static_cast<int>(lines.size()) * 32) / 2;
     for (const std::string &line : lines) {
-        const bool finished = line.find("] complete") != std::string::npos ||
-                              line.find(" against ") != std::string::npos ||
-                              line.find("every block's samples saved") != std::string::npos;
-        const bool discarded = line.find("DISCARDED") != std::string::npos;
-        text(fb, 16, y, line.substr(0, 78), discarded ? kRed : finished ? kBlue : kGrey);
-        y += vita_font::kHeight;
+        const int x = std::max((kScreenW - static_cast<int>(line.size()) * vita_font::kWidth) / 2, 16);
+        text(fb, x, y, line, 0xFFFFFFFFu);
+        y += 32;
     }
-
-    SceDisplayFrameBuf frame{};
-    frame.size = sizeof frame;
-    frame.base = fb;
-    frame.pitch = kPitch;
-    frame.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    frame.width = kScreenW;
-    frame.height = kScreenH;
-    sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    screen.back ^= 1;
-}
-
-// The list's redraw time, said every few seconds while a dialog is open; from
-// graphics test 166 with how much of it the thread ran (the rest it waited
-// for its core: the renderer's drawing thread shares it) and where it went.
-void note_dialog_redraw(double ms, double ran_ms, unsigned preempted) {
-    static double total = 0.0, longest = 0.0, ran = 0.0;
-    static unsigned count = 0u, preempts = 0u;
-    static auto since = std::chrono::steady_clock::now();
-    total += ms;
-    ran += ran_ms;
-    preempts += preempted;
-    longest = std::max(longest, ms);
-    ++count;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - since < std::chrono::seconds(3)) return;
-    char line[400];
-    const double rest = (total - g_dialog_background_ms - g_dialog_present_ms) / count;
-    // (Test 169: which dialog: its title's start and how many rows, as the
-    // main save list, the replays' and the custom quests' are timed apart.)
-    std::string which;
-    std::size_t rows = 0u;
-    {
-        std::lock_guard guard(g_dialog_lock);
-        which = g_dialog.text.substr(0, 40);
-        rows = g_dialog.rows.size();
-    }
-    for (char &ch : which)
-        if (ch == '\n' || ch == '\r') ch = ' ';
-    std::snprintf(line, sizeof line,
-                  "[dialog] \"%s\" (%u rows): %u redraws, %.1f ms each, the longest %.1f ms; the thread ran %.1f ms of "
-                  "each (pushed off its core %u times); the background %.1f ms, the copy to the screen %.1f ms, the "
-                  "rest %.1f ms each; pictures decoded %.1f ms in all",
-                  which.c_str(), static_cast<unsigned>(rows), count, total / count, longest, ran / count, preempts,
-                  g_dialog_background_ms / count, g_dialog_present_ms / count, rest, g_dialog_decode_ms);
-    std::cout << line << std::endl;
-    total = longest = ran = 0.0;
-    count = preempts = 0u;
-    g_dialog_background_ms = g_dialog_present_ms = g_dialog_decode_ms = 0.0;
-    since = now;
-}
-
-// This thread's run time (microseconds) and preemptions so far (test 166).
-void thread_clocks(std::uint64_t &run_us, unsigned &preempted) {
-    SceKernelThreadInfo info{};
-    info.size = sizeof info;
-    if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0) {
-        run_us = 0u;
-        preempted = 0u;
-        return;
-    }
-    run_us = static_cast<std::uint64_t>(info.runClocks);  // (SceKernelSysClock: a 64-bit count of microseconds)
-    preempted = info.threadPreemptCount;
+    show(screen);
 }
 
 // Between presses, what the rows near the cursor will need: their pictures
@@ -1133,47 +986,10 @@ void status_screen_thread() {
         sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_SYSTEM);
     Screen screen;
     if (!open_screen(screen)) return;
-    const std::uint64_t started = now_us();
-    std::uint64_t last_count_us = started, last_flips = 0;
-    double flips_per_second = 0.0;
-    bool was_touched = false, dialog_armed = false;
-    unsigned tick = 0u;
-    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    std::vector<std::uint32_t> picture = load_picture();
+    bool dialog_armed = false;
+    unsigned tick = 0u, stopped_drawn = 0u;
     for (;;) {
-        const std::uint64_t now = now_us();
-        if (now - last_count_us >= 1000000u) {
-            const std::uint64_t flips = g_flips.load();
-            flips_per_second = static_cast<double>(flips - last_flips) * 1e6 / static_cast<double>(now - last_count_us);
-            last_flips = flips;
-            last_count_us = now;
-        }
-        // Front touch, in panel units (1920 x 1088, twice the screen's pixels).
-        // A tap in the lower left corner (the screen's bottom left 160 x 136 pixels)
-        // takes a memory snapshot (it writes 24 MB, which holds up the game's own
-        // reads of the card: test 238's tap in battle froze the game 1.3 s); one
-        // elsewhere on the left half swaps the status screen and the game's picture;
-        // a tap in the upper right corner (the screen's top right 160 x 136 pixels)
-        // records the CPU profile (5 s settling, then 30 s of the game's call chains;
-        // [cpu-profile] lines); one on the right edge between the corners logs the
-        // next three frames' draws and writes their pictures; one in the lower right
-        // corner records the GPU profile. The game never sees the touch panel.
-        SceTouchData touch{};
-        const bool touched = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0 && touch.reportNum > 0;
-        if (touched && !was_touched) {
-            const int x = touch.report[0].x, y = touch.report[0].y;
-            const bool corner = x >= 1600 && y < 272, lower_corner = x >= 1600 && y >= 816;
-            const bool edge = x >= 1600 && !corner && !lower_corner;
-            const bool snapshot_corner = x < 320 && y >= 816;
-            std::cout << "[touch] " << x << ", " << y << " (screen " << x / 2 << ", " << y / 2 << ")"
-                      << (corner ? ": CPU profile" : edge ? ": draw log and pictures" : lower_corner ? ": GPU profile"
-                          : snapshot_corner ? ": snapshot" : x < 960 ? ": status screen / game" : "")
-                      << std::endl;
-            if (snapshot_corner) portablekit::stall_watchdog::request_snapshot();
-            else if (x < 960 && portablekit::gpu::gxm::available()) g_show_game = !g_show_game;
-            else if (corner) portablekit::bench::request_cpu_profile_here();
-            else if (edge && portablekit::gpu::gxm::available()) portablekit::gpu::gxm::request_draw_log(3u);
-            else if (lower_corner && portablekit::gpu::gxm::available()) portablekit::gpu::gxm::request_gpu_profile();
-        }
         // A resume: the clocks set again.
         SceAppMgrSystemEvent event{};
         while (sceAppMgrReceiveSystemEvent(&event) == 0) {
@@ -1182,7 +998,6 @@ void status_screen_thread() {
                 std::cout << "clocks set again after a resume" << std::endl;
             }
         }
-        was_touched = touched;
         if (g_stopped) g_show_game = false;
         if (g_dialog_open) end_dialog_hold_when_due();
         if (g_dialog_open) {
@@ -1193,15 +1008,7 @@ void status_screen_thread() {
             const unsigned serial = g_dialog_serial.load();
             if (serial != drawn || moving) {
                 drawn = serial;
-                const auto redraw_started = std::chrono::steady_clock::now();
-                std::uint64_t run_before = 0u, run_after = 0u;
-                unsigned preempt_before = 0u, preempt_after = 0u;
-                thread_clocks(run_before, preempt_before);
                 moving = draw_dialog(screen);
-                thread_clocks(run_after, preempt_after);
-                note_dialog_redraw(
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - redraw_started).count(),
-                    static_cast<double>(run_after - run_before) / 1000.0, preempt_after - preempt_before);
             } else {
                 // Idle between presses: what the saves near the cursor
                 // need, ahead of time; drawn again when a shown picture is.
@@ -1212,11 +1019,16 @@ void status_screen_thread() {
             continue;
         }
         dialog_armed = false;
-        // Touch is looked at every 20 ms (a quick tap lasts about 50 ms); the
-        // status screen is drawn every 200 ms, as before.
-        if (!g_show_game && ++tick % 10u == 0u) {
-            draw(screen, started, flips_per_second);
-            sceDisplayWaitVblankStart();
+        if (g_stopped) {
+            const unsigned serial = g_status_serial.load();
+            if (picture.empty()) picture = load_picture();
+            if (serial != stopped_drawn) draw_stopped(screen, picture);
+            stopped_drawn = serial;
+        } else if (g_show_game) {
+            if (!picture.empty()) picture = {};
+        } else {
+            if (tick % 20u == 0u) draw_loading(screen, picture, tick / 20u);
+            ++tick;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (g_stopped) {
@@ -1268,8 +1080,6 @@ Pad read_pad() {
     return pad;
 }
 
-void note_flip() { g_flips.fetch_add(1u, std::memory_order_relaxed); }
-
 bool game_picture_shown() {
     return g_show_game.load(std::memory_order_relaxed) && !g_dialog_open.load(std::memory_order_relaxed);
 }
@@ -1288,6 +1098,18 @@ void open_dialog(const std::string &text, bool question, bool allow_back) {
     g_dialog.text = text;
     g_dialog.question = question;
     g_dialog.allow_back = allow_back;
+    g_dialog_open = true;
+    g_dialog_serial.fetch_add(1u);  // (last: a redraw for it sees all of it)
+}
+
+void open_notice(const std::string &text) {
+    g_dialog_background_stale = true;
+    std::lock_guard guard(g_dialog_lock);
+    g_dialog_holding = false;
+    g_dialog = Dialog{};
+    g_dialog.open = true;
+    g_dialog.text = text;
+    g_dialog.notice = true;
     g_dialog_open = true;
     g_dialog_serial.fetch_add(1u);  // (last: a redraw for it sees all of it)
 }
@@ -1394,35 +1216,17 @@ void show_game_picture(bool shown) { g_show_game = shown && !g_stopped; }
 void set_status(const std::string &text) {
     std::lock_guard guard(g_status_lock);
     g_status = text;
-}
-
-std::atomic<SceUID> g_game_thread{-1};  // set by main
-
-bool game_thread_times(ThreadTimes &out) {
-    const SceUID thread = g_game_thread.load();
-    if (thread < 0) return false;
-    SceKernelThreadInfo info{};
-    info.size = sizeof info;
-    if (sceKernelGetThreadInfo(thread, &info) < 0) return false;
-    // (runClocks is a 64-bit count of microseconds, a struct of two words in
-    // older SDKs.)
-    static_assert(sizeof info.runClocks == sizeof(std::uint64_t));
-    std::memcpy(&out.run_us, &info.runClocks, sizeof out.run_us);
-    out.interrupt_preempts = static_cast<std::uint32_t>(info.intrPreemptCount);
-    out.thread_preempts = static_cast<std::uint32_t>(info.threadPreemptCount);
-    return true;
+    g_status_serial.fetch_add(1u);
 }
 
 } // namespace portablekit::vita
 
 namespace portablekit {
 
-// Overlay modules (overlay_module.hpp), each a few MB, stay loaded once loaded:
-// switching back to one, from the menus to a battle and back, only puts its
-// code back. Loading one took over a second on the game's thread the first
-// time it was wanted (every guest thread held: the music stopped); they are
-// loaded in the background from the start (preload_overlay_modules), and a
-// switch that comes first waits for its module, or loads it, as before.
+// Overlay modules (overlay_module.hpp), a few MB each, stay loaded once loaded, so switching back to one
+// only puts its code back. Loading one on the game's thread took over a second (the music stopped), so they
+// are loaded in the background from the start (preload_overlay_modules); a switch that comes first waits for
+// its module, or loads it.
 namespace {
 using OverlayRegister = void (*)(psprecomp::CorpusRuntime &);
 struct LoadedOverlay {
@@ -1482,8 +1286,6 @@ OverlayRegister overlay_module(const std::string &file, const char *who) {
 // the lowest priority while the game starts. Stops at the first failure (out
 // of memory, say): the rest are loaded when the game wants them.
 void preload_overlay_modules() {
-    static const bool off = std::getenv("D012_NO_OVERLAY_PRELOAD") != nullptr;  // (env.txt: NO_OVERLAY_PRELOAD=1)
-    if (off) return;
     std::vector<std::string> files;
     const SceUID dir = sceIoDopen("app0:overlays");
     if (dir < 0) return;
@@ -1526,68 +1328,21 @@ void install_overlay_module(const char *module_file, std::uint32_t base, std::ui
 } // namespace portablekit
 
 
-// ---- The port's heap, watched ---------------------------------------------
-// Every C++ allocation goes through here: an allocation of 4 MiB or more is
-// remembered with its size and the code address that asked for it, and a
-// failed one too, so the log can say what filled the 200 MiB heap.
-namespace {
-struct BigAllocation {
-    std::atomic<std::uint32_t> bytes{0};
-    std::atomic<std::uintptr_t> caller{0};
-};
-BigAllocation g_big[8];
-std::atomic<std::uint32_t> g_big_next{0};
-BigAllocation g_failed;
-std::atomic<std::uint32_t> g_failed_count{0};
-
-void *watched_new(std::size_t bytes, void *caller) {
-    void *p = std::malloc(bytes == 0u ? 1u : bytes);
-    if (bytes >= (4u << 20u)) {
-        BigAllocation &slot = g_big[g_big_next.fetch_add(1u) % 8u];
-        slot.bytes.store(static_cast<std::uint32_t>(bytes));
-        slot.caller.store(reinterpret_cast<std::uintptr_t>(caller));
-    }
-    if (p == nullptr) {
-        g_failed.bytes.store(static_cast<std::uint32_t>(bytes));
-        g_failed.caller.store(reinterpret_cast<std::uintptr_t>(caller));
-        g_failed_count.fetch_add(1u);
-        throw std::bad_alloc();
-    }
-    return p;
-}
-} // namespace
-
-void *operator new(std::size_t bytes) { return watched_new(bytes, __builtin_return_address(0)); }
-void *operator new[](std::size_t bytes) { return watched_new(bytes, __builtin_return_address(0)); }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete(void *p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
-
-int main(int, char **);
-// A code address as an offset from main(): the same build's ELF turns it into
-// a function name (arm-vita-eabi-addr2line), wherever the system loaded it.
-long caller_offset(std::uintptr_t caller) {
-    return static_cast<long>(caller - reinterpret_cast<std::uintptr_t>(&main));
+// The log of the run before this one stays on the card as log_old.txt. (log_1.txt to log_3.txt: tests up to 388 kept
+// three; they go. sceIoRename does not write over a file, so the old log_old.txt goes first.)
+void keep_last_log(const std::string &folder) {
+    std::error_code error;
+    for (const char *old : {"/log_1.txt", "/log_2.txt", "/log_3.txt"}) std::filesystem::remove(folder + old, error);
+    const std::string last = folder + "/log.txt", before = folder + "/log_old.txt";
+    if (!std::filesystem::exists(last, error)) return;
+    std::filesystem::remove(before, error);
+    std::filesystem::rename(last, before, error);
 }
 
-// "heap 61/88 MiB": in use / taken from the system so far (it never shrinks).
-std::string portablekit_heap_line() {
-    const struct mallinfo m = mallinfo();
-    std::string out = "heap " + std::to_string(m.uordblks >> 20) + "/" + std::to_string(m.arena >> 20) + " MiB";
-    char text[64];
-    for (BigAllocation &b : g_big) {
-        const std::uint32_t bytes = b.bytes.exchange(0u);
-        if (bytes == 0u) continue;
-        std::snprintf(text, sizeof text, "; %u KiB from main%+ld", bytes >> 10, caller_offset(b.caller.load()));
-        out += text;
-    }
-    if (g_failed_count.load() != 0u) {
-        std::snprintf(text, sizeof text, "; FAILED %u KiB from main%+ld", g_failed.bytes.load() >> 10,
-                      caller_offset(g_failed.caller.load()));
-        out += text;
-    }
-    return out;
+// The status thread exits the program when START is pressed.
+[[noreturn]] void wait_for_exit() {
+    portablekit::vita::flush_log();
+    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
 }
 
 int main(int, char **) {
@@ -1595,7 +1350,13 @@ int main(int, char **) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(kDataDir, ec);
+    keep_last_log(kDataDir);
     g_log_file = std::fopen((std::string(kDataDir) + "/log.txt").c_str(), "w");
+    {
+        std::uint32_t random = 0u;
+        sceKernelGetRandomNumber(&random, sizeof random);
+        g_log_lines_to_build = 1u + random % 400u;
+    }
     try {
         std::thread(log_writer_thread).detach();
     } catch (const std::exception &) {
@@ -1606,7 +1367,6 @@ int main(int, char **) {
     // The game's code runs on this thread, on the first core; the renderer
     // has the second (hle_media.cpp) and the status screen the third.
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
-    g_game_thread.store(sceKernelGetThreadId());  // (the timed tests read its run time: game_thread_times)
     {
         // What is left for threads and the system once the program, its heap
         // and its stack are in: the first thing to check when it cannot start.
@@ -1631,35 +1391,25 @@ int main(int, char **) {
         log_line(std::string("Cannot start the status screen thread: ") + e.what());
     }
 
-    // The renderer. Without it the status screen is all there is.
-    if (std::string error; !portablekit::gpu::gxm::initialize(error))
+    if (std::string error; !portablekit::gpu::gxm::initialize(error)) {
         std::cout << "No picture: the renderer did not start: " << error << std::endl;
+        stop_with("The renderer did not start:\n" + error);
+        wait_for_exit();
+    }
 
     // The Settings page's engine switches (hold SELECT in the game), kept in
     // ux0:data/D012/vita_settings.ini.
     {
         namespace gxm = portablekit::gpu::gxm;
         namespace settings = portablekit::vita::settings;
-        settings::add({"render.msaa", "4x anti-aliasing", "Smoother edges.",
+        settings::add({"render.msaa", "Anti-aliasing", "Smoother edges: 4x. Goes down to 2x, then off, while the GPU is behind.",
                        [] { return gxm::msaa(); }, [](bool on) { gxm::set_msaa(on); }});
-        // (The renderer's other switches are settled: their ways always on:
-        // tests 96-120 (opaque drawing too, test 120); model vertices kept in
-        // GPU memory (132-134), model list draws merged (135), EX Revenge in
-        // one pass (144-149), 16-bit textures as they are (150-152), taken off
-        // in graphics test 156. Off: the batch census, 4x in split frames,
-        // the compiler's shadow check (its replays exact in every report,
-        // tests 129-135; its host test keeps it). Taken off the page in test
-        // 275, their ways kept: "2D shapes in the game's colour" (on since
-        // 244), "Jump tables called directly" (on since 202), the "Mark map /
-        // gateway / battle" log marks (test 66's comparison).)
-        settings::add({"engine.depth_ties", "Depth ties",
-                       "On: later layers win depth ties, as on the PSP. Off: no draw moved, to compare the ground "
-                       "at the foot of the scenery. Back on at every start.",
-                       [] { return gxm::depth_ties(); }, [](bool on) { gxm::set_depth_ties(on); }, false});
-        settings::add({"engine.depth_ties_overlays", "Overlays only",
-                       "On: only draws that do not write depth are moved. Off: every draw, as before test 278.",
-                       [] { return gxm::depth_ties_overlays(); }, [](bool on) { gxm::set_depth_ties_overlays(on); },
-                       false, "engine.depth_ties"});
+        settings::add({"render.bloom", "Bloom", "The game's soft glow over the whole picture, as on the PSP.",
+                       [] { return gxm::bloom(); }, [](bool on) { gxm::set_bloom(on); }});
+        settings::add({"render.bloom_half", "Weaker", "Half the PSP's strength.",
+                       [] { return gxm::bloom_half(); }, [](bool on) { gxm::set_bloom_half(on); }, true, "render.bloom"});
+        // The renderer's other former switches are now fixed and no longer on this page; CHANGELOG.md
+        // records which way each went.
         settings::add({"system.clocks", "Full speed clocks",
                        "On: CPU 444 MHz, GPU 222 MHz. Off: as the system or PSVshell sets them.",
                        [] { return g_set_clocks.load(); },
@@ -1696,14 +1446,12 @@ int main(int, char **) {
     const std::string disc = find_disc_image();
     const std::string eboot = std::string(kDataDir) + "/EBOOT.ELF";
     if (!fs::is_regular_file(eboot, ec) || disc.empty()) {
-        if (!fs::is_regular_file(eboot, ec))
-            std::cout << "Missing " << eboot << ": copy the EBOOT.ELF you decrypted with pspdecrypt there." << std::endl;
-        if (disc.empty())
-            std::cout << "No " << kDiscId << " disc image in " << kIsoDir << "/ (or " << kDataDir << "/disc.iso)." << std::endl;
-        set_status("Missing files - see below");
-        g_stopped = true;
-    flush_log();
-        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::string missing = "Missing files:";
+        if (!fs::is_regular_file(eboot, ec)) missing += "\n" + eboot + " (EBOOT.BIN decrypted with pspdecrypt)";
+        if (disc.empty()) missing += std::string("\nthe game's disc image (") + kDiscId + ") in " + kIsoDir + "/";
+        std::cout << missing << std::endl;
+        stop_with(missing);
+        wait_for_exit();
     }
     std::cout << "Disc image: " << disc << std::endl;
 
@@ -1716,7 +1464,8 @@ int main(int, char **) {
     // The safety net for jumps the analysis missed (they are logged).
     {
         // The checked cheat file packed with the program replaces the one on
-        // the card once (the old one kept as .bak); toggles save to the card's.
+        // the card once (the old one kept as .bak); toggles save to the card's. After that a build adds the cheats it has
+        // and the card's file has not, once each (.packed: the names already offered, so one taken out stays out).
         // Copied by hand: std::filesystem::copy_file left an empty file here.
         const fs::path dir = fs::path(kDataDir) / "cheats", mine = dir / "ULUS10566.ini", mark = dir / ".checked-2";
         std::ifstream packed("app0:cheats/ULUS10566.ini", std::ios::binary);
@@ -1731,13 +1480,31 @@ int main(int, char **) {
             if (out && !text.empty()) std::ofstream(mark.string()) << "2\n";
             std::cout << "[cheats] installed the packed cheat file (" << text.size() << " bytes)" << std::endl;
         }
+        const auto whole = [](std::istream &in) {
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        std::ifstream again("app0:cheats/ULUS10566.ini", std::ios::binary), card(mine.string(), std::ios::binary);
+        std::ifstream offered((dir / ".packed").string(), std::ios::binary);
+        if (again && card) {
+            const std::string text = whole(again), before = offered ? whole(offered) : std::string();
+            const std::string add = portablekit::cheats::missing_from(whole(card), before, text);
+            offered.close();
+            card.close();
+            bool good = true;
+            if (!add.empty()) {
+                std::ofstream out(mine.string(), std::ios::binary | std::ios::app);
+                out << add;
+                out.close();
+                good = static_cast<bool>(out);
+                std::cout << "[cheats] this build's new cheats " << (good ? "added to" : "could not be added to") << " the cheat file"
+                          << std::endl;
+            }
+            if (good && text != before) std::ofstream((dir / ".packed").string(), std::ios::binary | std::ios::trunc) << text;
+        }
     }
     setenv("D012_CHEATS_DIR", (std::string(kDataDir) + "/cheats").c_str(), 1);
     setenv("D012_INTERPRETER", "1", 1);
-    // Where the cheats' pointers lead, logged when it changes (for the stages
-    // where cheats do nothing).
-    setenv("D012_EXPLAIN_CHEATS", "1", 1);
-    // Diagnostic switches from ux0:data/D012/env.txt, one NAME=VALUE a line
+    // Switches from ux0:data/D012/env.txt, one NAME=VALUE a line
     // (# starts a comment): TRACE_MPEG=1, THREAD_TRACE=1 and the like, with
     // or without the D012_ prefix (added unless the name has it or starts
     // with PSPRECOMP_). Read before the game starts: the switches are read
@@ -1754,10 +1521,8 @@ int main(int, char **) {
             std::cout << "[env] " << name << "=" << line.substr(equals + 1u) << " (env.txt)" << std::endl;
         }
     }
-    // The benchmark switches, from the environment env.txt just set.
-    portablekit::bench::load_from_env();
     // The overlay modules every session needs, loaded in the background from
-    // now on (after env.txt, which can turn it off).
+    // now on.
     portablekit::preload_overlay_modules();
     // The port's start-up code (d012_portable.cpp) runs before main() and,
     // not seeing D012_INTERPRETER yet, had already turned the interpreter off.
@@ -1771,29 +1536,25 @@ int main(int, char **) {
     // no sound out, all play is silence, so animations sped up as the game
     // read (the charge into a battle gate ended before the battle loaded).
     setenv("D012_FAST_LOADING", "0", 1);
-    setenv("D012_HITCH_TRACE", "1", 1);
-    setenv("D012_HOT_TRACE", "1", 1);
-    setenv("PSPRECOMP_HLE_TIMES", "1", 1);
     // The game code masks addresses into RAM with no check (PSPRECOMP_UNCHECKED_MEMORY).
     setenv("PSPRECOMP_VRAM_IN_RAM", "1", 1);
     setenv("PSPRECOMP_INTERPRETER_VERBOSE", "1", 1);
 
-    set_status("Running the game");
     char program[] = "D012Native";
     char *args[] = {program, nullptr};
     int code = 1;
+    std::string why = "ux0:data/D012/log.txt has the details";
     try {
         code = portablekit_host_main(1, args);
     } catch (const std::exception &e) {
         log_line(std::string("Stopped by an error: ") + e.what());
+        why = std::string(e.what()) + "\n" + why;
     }
     log_line("Heap in use at the end: " + std::to_string(mallinfo().uordblks >> 20) + " MiB, peak " +
              std::to_string(mallinfo().arena >> 20) + " MiB of " +
-             std::to_string(_newlib_heap_size_user >> 20) + " (" + portablekit_heap_line() + ")");
-    set_status("The game stopped (code " + std::to_string(code) + ") - the log below says why");
-    g_stopped = true;
-    flush_log();
-    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+             std::to_string(_newlib_heap_size_user >> 20));
+    stop_with("The game stopped (code " + std::to_string(code) + ")\n" + why);
+    wait_for_exit();
 }
 
 #endif // __vita__

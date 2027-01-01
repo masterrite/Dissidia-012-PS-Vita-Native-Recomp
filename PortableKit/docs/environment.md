@@ -6,7 +6,6 @@ sets them; a name without a prefix there gets `D012_`.
 
 | Variable | Read in |
 |---|---|
-| `D012_BORROW_GEOMETRY` | `PortableKit/include/portablekit/benchmark_switches.hpp` |
 | `D012_BRAVE_POOL_GUARD` | `port-src/port/host/d012_brave_pool_guard.cpp` |
 | `D012_CLOCK_OFFSET_S` | `port-src/port/host/d012_comm_battle.cpp` |
 | `D012_DECOMP_VERIFY_LIMIT` | `port-src/port/host/d012_decomp_harness.cpp` |
@@ -15,14 +14,11 @@ sets them; a name without a prefix there gets `D012_`.
 | `D012_INPUT_RECORD` | `port-src/port/host/d012_input.cpp` |
 | `D012_INPUT_REPLAY` | `port-src/port/host/d012_input.cpp` |
 | `D012_LOG_FILE` | `port-src/port/host/d012_portable.cpp` |
-| `D012_NATIVE_ANGLE` | `PortableKit/include/portablekit/benchmark_switches.hpp` |
-| `D012_NATIVE_MAP_LOW` | `PortableKit/include/portablekit/benchmark_switches.hpp` |
 | `D012_NET` | `port-src/port/host/d012_net.cpp` |
 | `D012_NET_PAD` | `port-src/port/host/d012_input.cpp` |
 | `D012_NET_SIM` | `port-src/port/host/d012_net.cpp` |
 | `D012_NO_BATCHING` | `PortableKit/host/gpu/gxm_renderer.cpp` |
 | `D012_NO_OVERLAY_PRELOAD` | `PortableKit/host/gpu/gxm_renderer.cpp`, `PortableKit/host/platform/vita_platform.cpp` |
-| `D012_PATH_PROFILE` | `PortableKit/include/portablekit/benchmark_switches.hpp` |
 | `D012_RECOMPILER` | `port-src/port/host/d012_compile_game.cpp` |
 | `D012_SAVEDATA_ANSWERS` | `port-src/port/host/d012_net.cpp` |
 | `D012_STICK_DEAD_ZONE` | `port-src/port/host/d012_decomp_pad.cpp` |
@@ -50,7 +46,6 @@ sets them; a name without a prefix there gets `D012_`.
 | `PSPRECOMP_HEAP_DIAG` | `PortableKit/src/runtime.cpp` |
 | `PSPRECOMP_HLE_FIRST_CALLS` | `PortableKit/src/runtime.cpp` |
 | `PSPRECOMP_HLE_HISTOGRAM` | `PortableKit/src/runtime.cpp` |
-| `PSPRECOMP_HLE_TIMES` | `PortableKit/host/kernel/stall_watchdog.cpp`, `PortableKit/src/runtime.cpp` |
 | `PSPRECOMP_HOOKS_FILE` | `PortableKit/tools/codegen_main.cpp` |
 | `PSPRECOMP_HOT_BLOCKS` | `PortableKit/tools/codegen_main.cpp` |
 | `PSPRECOMP_INLINE_CALLS` | `PortableKit/tools/codegen_main.cpp` |

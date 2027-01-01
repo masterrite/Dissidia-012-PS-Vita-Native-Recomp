@@ -1,45 +1,47 @@
-// The CPU opponent's look in Quick Battle (tests 230 to 239).
+// Choosing the CPU opponent's look (costume) in Quick Battle.
 //
-// How the game keys a fighter's look (docs/research/character-assets.md,
-// section 6): each side of a battle has a record at 0x09AFB8A0 + 0x1060 * side
-// whose +0x1058 is the character id and +0x1059 the costume; the battle turns
-// them into an object row with 0x088FB934(character, costume, assist), which
-// scans objentry.bin (0x08846CCC) and falls back to costume 1 when the pair has
-// no row. A Quick Battle CPU's costume byte is 0xFF, so it is always costume 1.
+// How the game picks a fighter's look (docs/research/character-assets.md, section 6): each side of a battle
+// has a record at 0x09AFB8A0 + 0x1060 * side, with the character id at +0x1058 and the costume at +0x1059.
+// The battle turns those into an object row with 0x088FB934(character, costume, assist), which scans
+// objentry.bin (0x08846CCC) and falls back to costume 1 when the pair has no row. A Quick Battle CPU's
+// costume byte is 0xFF, so it always ends up as costume 1.
 //
-// The CPU Select screen (snapshots of tests 227 to 234; docs/research/
-// roster-and-save.md 1.5): the menu overlay is in (its first word, 0x089DD4C0,
-// is 2), the select screen's list of layout rows is there, and the select
-// screen object at 0x09705540 (its +0x28 points at the workspace below) has 6
-// at +4 (CPU Select, its confirmation, after a battle; 2 on Player Select) and
-// the u16 at 0x08B8DAB4 is not 1 (1 on Player Select; 0, or 4 after a second
-// battle, on CPU Select). Neither alone separates every snapshot; together
-// they do. (Tests 231 to 234 used single words that turned out to follow the
-// cursor or to change after a battle; they are still logged.)
-// The screen's workspace is at 0x097055C0 (the one the public Chaos cheat
-// writes into): +0x608 the cursor's column and +0x60C its row in the grid
-// (4 rows of 10 cells; test 233 read the column alone, so every row gave the
-// top row's character), the cells at +0x678, row * 10 + column ({u16 flags,
-// s16 sprite, s16 layout row, u16 level}), the layout rows at menu 0x08A864D0
-// (12 bytes, the character id at +8); on the stage screen its list is empty.
+// Recognizing the CPU Select screen (docs/research/roster-and-save.md 1.5): the menu overlay is loaded (its
+// first word, 0x089DD4C0, is 2), the select screen's layout row list exists, the select screen object
+// (its +0x28 points at the workspace below) has 6 at +4 (CPU Select, its confirmation, or after a
+// battle; 2 on Player Select), and the u16 at 0x08B8DAB4 (main BSS) isn't 1 (1 on Player Select; 0, or 4
+// after a second battle, on CPU Select). Neither check alone works in every case, but together they do.
+// Single words that were tried earlier followed the cursor or changed after a battle; they're still logged.
+// Where the screen object is: menu heap memory, so not at a fixed address (0x09705540 in most sessions, but
+// 0x09745580 in one of test 234's snapshots, and elsewhere with DLC model mods: test 332's and 334's logs).
+// Five menu functions build a select screen (menu 0x08A80D8C(screen, ...)); each keeps it in its own state.
+// The menu's scene object is at [0x08A87EAC] (menu data); the screen is found through it:
+//   [[scene + 0x710 + 0x154] + 0x92C]: the build called at menu 0x08AA0F10 (its state at scene + 0x710 keeps a
+//     block at +0x154, which keeps the screen at +0x92C); every select screen snapshot (z1, z2) has it so;
+//   [[scene + 0x14C] + 0x920]: the build called at menu 0x08A87B28 (read from the code; no snapshot has it).
+// A candidate counts only if its +0x28 points at a workspace whose layout row list starts 0, 1, 2.
+// The screen's workspace (the one the public Chaos cheat writes into, at 0x097055C0 in most sessions): +0x608
+// is the cursor's column and +0x60C its row in the 4 x 10 grid (both are needed), the cells start at +0x678 at
+// row * 10 + column ({u16 flags, s16 sprite, s16 layout row, u16 level}), and the layout rows are at menu
+// 0x08A864D0 (12 bytes each, character id at +8). On the stage screen the list is empty.
 //
-// Square on CPU Select steps the highlighted character's look: Normal, Alt 1,
-// Alt 2 and the DLC looks it has a fighter row for (costumes 1, 2, 3, 4..12, as
-// the game names them on Player Select), round again; the look is kept for
-// each character. "LOOK : <name>" is drawn on the panel, where Player Select
-// shows the player's (platform/screen_text.hpp). A replace hook at the entry
-// of 0x088FB934 (vita/perf/hooks.txt, vita/natives/d012_costume_hook.hpp) puts
-// the chosen costume in place of a CPU fighter's 0xFF; then the game's own
-// lookup runs. A DLC row whose model file is missing still falls back to
-// costume 1 in the loader (0x08844FE4), as the game does for itself.
+// Square on CPU Select steps through the highlighted character's looks: Normal, Alt 1, Alt 2, then the DLC
+// looks that have a fighter row (costumes 1, 2, 3, 4..12, named as on Player Select), and around again. The
+// choice is remembered per character. "LOOK : <name>" is drawn on the panel where Player Select shows the
+// player's (platform/screen_text.hpp). A replace hook at the entry of 0x088FB934 (vita/perf/hooks.txt,
+// vita/natives/d012_costume_hook.hpp) swaps the chosen costume in for a CPU fighter's 0xFF, then the game's
+// own lookup runs. A DLC row whose model file is missing still falls back to costume 1 in the loader
+// (0x08844FE4), the same as the game does on its own.
 //
 // MIT licence; see port-src/LICENSE.
 
 #include "d012_costume.hpp"
+#include "d012_replay_maths.hpp"
 #include "d012_input.hpp"
 
 #include "hle/hle_common.hpp"
 #include "portablekit/hle_extension.hpp"
+#include "state/save_state.hpp"
 #include "psprecomp/runtime.hpp"
 
 #if defined(__vita__)
@@ -72,7 +74,9 @@ constexpr std::uint32_t kCursorWord = 0x08B977C4u;     // u16: follows the curso
 constexpr std::uint32_t kSideA = 0x08B979F4u;          // u16: logged only (1 after a battle on CPU Select too)
 constexpr std::uint32_t kSideB = 0x08B97B98u;          // u16: logged only (2 with the cursor on the player's)
 constexpr std::uint32_t kPlayerPanel = 0x08B8DAB4u;    // u16: 1 on Player Select, 0 or 4 on CPU Select
-constexpr std::uint32_t kScreenObject = 0x09705540u;   // the select screen; +4: 2 Player Select, 6 CPU Select
+constexpr std::uint32_t kMenuScene = 0x08A87EACu;     // menu data: -> the menu's scene object
+// Where the scene keeps a select screen: {the block's field in the scene, the screen's field in the block}.
+constexpr std::uint32_t kScreenHolders[][2] = {{0x710u + 0x154u, 0x92Cu}, {0x14Cu, 0x920u}};
 // The game's same-look check, 0x088FB434(side), run as a battle is set up. For
 // the other side it compares, by object row, its fighter with this side's
 // fighter and assist, and its assist with this side's assist and fighter; on a
@@ -86,13 +90,9 @@ constexpr std::uint32_t kSameFighterReplace = 0x088FB4CCu;
 constexpr std::uint32_t kSameAssistReplace = 0x088FB578u;
 constexpr std::uint32_t kAssistAsFighter = 0x088FB508u;
 constexpr std::uint32_t kOtherAssistAsFighter = 0x088FB590u;
-// The side record's builder: the lookup's caller then stores its s1 as the
-// record's costume (+0x1059). Test 234 changed only the lookup, and the VS
-// screen's portrait stayed the default: it may read the record instead.
+// The side record's builder: the lookup's caller then stores its s1 as the record's costume (+0x1059).
+// Changing only the lookup left the VS screen's portrait at the default, so it may read the record instead.
 constexpr std::uint32_t kRecordBuilderCall = 0x088FA3D8u;
-constexpr std::uint32_t kRecords = 0x09AFB8A0u;        // the battle's side records, 0x1060 bytes each
-constexpr std::uint32_t kRecordSize = 0x1060u;
-constexpr std::uint32_t kSelectScreen = 0x097055C0u;   // the select screen's workspace
 constexpr std::uint32_t kLayout = 0x08A864D0u;         // menu: layout rows of 12 bytes, character id at +8
 constexpr std::uint32_t kObjentryHeader = 0x089D4968u; // -> header -> {?, count, rows of 68 bytes}
 constexpr std::uint32_t kRamMask = 0x03FFFFFFu;
@@ -101,8 +101,7 @@ constexpr int kChaos = 0x17;                            // no looks (the game's 
 // Where Player Select draws "LOOK : DLC 6", in screen pixels (960x544):
 // "LOOK" in a bold serif, the colon and the value in the game's font.
 constexpr int kLabelX = 288, kColonX = 367, kValueX = 382, kLabelBaseline = 176;
-// (Sizes as the scale asks them: Player Select's capitals are 16 and 15.5
-// pixels tall on screen; test 236 asked 15 and 14 and drew 12 and 13.)
+// Sizes as requested from the font scaler; they come out matching Player Select's 16 and 15.5 pixel capitals.
 constexpr float kLabelCap = 20.0f, kValueCap = 16.5f;
 // Its button prompt at the top right ("[square] Look"): a dark badge, then the
 // word in dark blue, without a shadow.
@@ -126,7 +125,6 @@ std::array<std::int8_t, 64> g_look{};   // per character: 0 the game's own (Norm
 std::uint32_t g_last_buttons = 0u;
 std::uint32_t g_logged = 0xFFFFFFFFu;
 bool g_label = false;
-int g_hook_calls_logged = 0;  // armed hook calls logged since the last overlay change
 bool g_sound_pending = false;  // Square changed a look: the game's sound at the next pad read
 std::atomic<bool> g_identical{true};   // "Identical costumes": the game's same-look check off
 
@@ -141,9 +139,9 @@ void count_choices() {
 // a name at +36 that starts "P_" and does not end "_W".
 template <typename Read8, typename Read32> std::uint32_t looks(Read8 u8, Read32 u32, int character) {
     const std::uint32_t header = u32(kObjentryHeader);
-    if (header < 0x08800000u || header >= 0x0A000000u) return 0u;
+    if (header < 0x08800000u || header >= 0x0C000000u) return 0u;
     const std::uint32_t block = u32(header);
-    if (block < 0x08800000u || block >= 0x0A000000u) return 0u;
+    if (block < 0x08800000u || block >= 0x0C000000u) return 0u;
     const std::uint32_t count = u32(block + 4u);
     if (count > 8192u) return 0u;
     std::uint32_t have = 0u;
@@ -175,6 +173,7 @@ struct Screen {
     unsigned step = 0u;      // (the cursor word, for the log)
     unsigned side_a = 0u, side_b = 0u, panel = 0u, phase = 0u;
     bool cpu = false;        // CPU Select or its confirmation
+    std::uint32_t screen = 0u;   // the select screen object, 0 when none was found
     unsigned list[3] = {};
     std::uint32_t column = 0u, grid_row = 0u, cell = 0u;
     unsigned flags = 0u;
@@ -190,8 +189,25 @@ template <typename Read16, typename Read32> Screen read_screen(Read16 load16, Re
     s.side_a = load16(kSideA);
     s.side_b = load16(kSideB);
     s.panel = load16(kPlayerPanel);
-    s.phase = load32(kScreenObject + 4u);
-    const std::uint32_t w = kSelectScreen;
+    // The select screen (+4: 2 Player Select, 6 CPU Select) and its workspace.
+    const auto ram = [](std::uint32_t a) { return a >= 0x08800000u && a < 0x0C000000u; };
+    const std::uint32_t scene = load32(kMenuScene);
+    std::uint32_t screen = 0u, w = 0u;
+    for (const auto &holder : kScreenHolders) {
+        if (!ram(scene)) break;
+        const std::uint32_t block = load32(scene + holder[0]);
+        if (!ram(block)) continue;
+        const std::uint32_t candidate = load32(block + holder[1]);
+        if (!ram(candidate)) continue;
+        const std::uint32_t workspace = load32(candidate + 0x28u);
+        if (!ram(workspace) || load32(workspace + 0x628u) != 0x00010000u || load16(workspace + 0x62Cu) != 2u) continue;
+        screen = candidate;
+        w = workspace;
+        break;
+    }
+    s.screen = screen;
+    if (screen == 0u) return s;
+    s.phase = load32(screen + 4u);
     // The screen's list of layout rows starts 0, 1, 2 (roster-and-save.md 1.5).
     for (unsigned i = 0; i < 3u; ++i) s.list[i] = load16(w + 0x628u + 2u * i);
     s.column = load32(w + 0x608u);
@@ -215,12 +231,6 @@ template <typename Read16, typename Read32> int highlighted(Read16 load16, Read3
     const Screen s = read_screen(load16, load32);
     step = s.step;
     return s.character;
-}
-
-void log_screen(const char *what, const Screen &s) {
-    std::cout << "[costume] " << what << ": overlay " << s.overlay << ", phase " << s.phase << ", panel " << s.panel << ", side " << s.side_a << '/' << s.side_b
-              << ", cursor word " << s.step << ", list " << s.list[0] << ' ' << s.list[1] << ' ' << s.list[2] << ", column " << s.column << ", grid row " << s.grid_row << ", flags 0x" << std::hex << s.flags
-              << std::dec << ", row " << s.row << ", character " << s.character << std::endl;
 }
 
 void show(int character) {
@@ -291,6 +301,11 @@ void install(portablekit::HleRegistrar &hle) {
     static bool installed = false;
     if (installed) return;
     installed = true;
+    portablekit::save_state::add({"costumes", 1u, [](portablekit::save_state::Archive &a) {
+        a(g_look);
+        replay_maths::state(a);   // (here, so that states need no part more)
+        if (a.reading()) count_choices();
+    }});
 #if defined(__vita__)
     portablekit::vita::settings::add({"game.identical_costumes", "Identical costumes",
                                       "On: fighters and assists may look exactly alike. Off: the game gives one of "
@@ -319,29 +334,6 @@ void install(portablekit::HleRegistrar &hle) {
         psprecomp::GuestMemory &memory = rt.memory();
         const Screen screen = read_screen([&memory](std::uint32_t a) { return memory.load16(a); },
                                           [&memory](std::uint32_t a) { return memory.load32(a); });
-        // On a change of overlay: the battle's side records, as the battle got them.
-        static std::uint32_t overlay = 0u;
-        if (screen.overlay != overlay) {
-            overlay = screen.overlay;
-            g_hook_calls_logged = 0;
-            if (overlay == 1u) {
-                for (std::uint32_t side = 0; side < 2u; ++side) {
-                    const std::uint32_t record = kRecords + kRecordSize * side;
-                    std::cout << "[costume] battle side " << side << ": character "
-                              << static_cast<int>(static_cast<std::int8_t>(memory.load8(record + 0x1058u)))
-                              << ", costume " << static_cast<unsigned>(memory.load8(record + 0x1059u))
-                              << ", object row " << memory.load16(record + 0xF3Au) << ", assist row "
-                              << static_cast<std::int16_t>(memory.load16(record + 0xF3Eu)) << std::endl;
-                }
-            }
-        }
-        // (Tests 232-234: what the screen's memory says at every Square, and where the cursor goes.)
-        if (pressed) log_screen("Square", screen);
-        static int cursor = -2;
-        if (screen.character != cursor) {
-            cursor = screen.character;
-            log_screen("cursor", screen);
-        }
         const int character = screen.character;
         if (character < 0) {
             hide();
@@ -397,13 +389,7 @@ extern "C" int d012_costume_resolve(psprecomp::AllegrexContext *ctx, std::uint8_
     using namespace d012::costume;
     const auto character = static_cast<std::int32_t>(ctx->gpr[4]);
     const std::uint32_t costume_in = ctx->gpr[5] & 0xFFu, assist = ctx->gpr[6] & 0xFFu;
-    const std::uint32_t caller = ctx->gpr[31], record = ctx->gpr[18];
-    // (Test 234: every call while a look is chosen, the first 24 after each overlay change.)
-    if (g_hook_calls_logged < 24) {
-        ++g_hook_calls_logged;
-        std::cout << "[costume] lookup: character " << character << ", costume " << costume_in << ", assist " << assist
-                  << ", from 0x" << std::hex << caller << ", s2 0x" << record << std::dec << std::endl;
-    }
+    const std::uint32_t caller = ctx->gpr[31];
     // "Identical costumes": the same-look check changes nothing.
     if (g_identical.load(std::memory_order_relaxed)) {
         if (caller == kSameFighterReplace || caller == kSameAssistReplace) {

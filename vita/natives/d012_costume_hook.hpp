@@ -1,7 +1,6 @@
-// The CPU opponent's costume (test 230): the replace hook at the entry of
-// 0x088FB934 (character, costume, assist -> object row), vita/perf/hooks.txt.
-// The work is in port-src/port/host/d012_costume.cpp; it only changes the
-// costume argument and returns 0, so the game's own lookup runs after it.
+// The CPU opponent's costume: a replace hook at the entry of 0x088FB934 (character, costume, assist ->
+// object row), listed in vita/perf/hooks.txt. The work is in port-src/port/host/d012_costume.cpp. It only
+// changes the costume argument and returns 0, so the game's own lookup still runs.
 #pragma once
 
 #include "psprecomp/corpus_abi.hpp"

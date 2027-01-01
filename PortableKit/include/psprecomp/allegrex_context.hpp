@@ -8,9 +8,9 @@
 #include <cmath>
 #include <limits>
 #include <utility>
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
+
+#include "psprecomp/psp_maths.hpp"
+#include "psprecomp/vfpu_quads.hpp"
 
 namespace psprecomp {
 
@@ -106,7 +106,7 @@ struct alignas(16) AllegrexContext {
 
         double converted{};
         switch (mode) {
-        case 0u: converted = std::floor(static_cast<double>(value) + 0.5); break; // ROUND.W.S
+        case 0u: converted = round_ties_to_even(static_cast<double>(value)); break; // ROUND.W.S
         case 1u: converted = std::trunc(static_cast<double>(value)); break;       // TRUNC.W.S
         case 2u: converted = std::ceil(static_cast<double>(value)); break;        // CEIL.W.S
         case 3u: converted = std::floor(static_cast<double>(value)); break;       // FLOOR.W.S
@@ -143,7 +143,15 @@ struct alignas(16) AllegrexContext {
             if (input >= max_value) return static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
             return static_cast<std::uint32_t>(static_cast<std::int32_t>(input));
         } else if constexpr (Mode == 0u) {
-            return static_cast<std::uint32_t>(clamp_fpu_word(std::floor(input + 0.5)));
+            // The usual range without a library floor: down from input + 0.5, and an exact half to the even side.
+            const double up = input + 0.5;
+            if (up > -2147483648.0 && up < 2147483647.0) {
+                std::int32_t whole = static_cast<std::int32_t>(up);
+                if (static_cast<double>(whole) > up) --whole;
+                if (static_cast<double>(whole) == up) whole &= ~1;
+                return static_cast<std::uint32_t>(whole);
+            }
+            return static_cast<std::uint32_t>(clamp_fpu_word(round_ties_to_even(input)));
         } else if constexpr (Mode == 2u) {
             return static_cast<std::uint32_t>(clamp_fpu_word(std::ceil(input)));
         } else {
@@ -237,8 +245,8 @@ struct alignas(16) AllegrexContext {
         }
     }
 
-    // Prefixes known at generation time (test 211) are template arguments, so their decoding folds
-    // away; kRuntimePrefix (no real prefix sets bits 20-31) reads vfpu_ctrl at run time, as before.
+    // Prefixes known at generation time are template arguments, so their decoding folds away.
+    // kRuntimePrefix (no real prefix sets bits 20-31) means read vfpu_ctrl at run time.
     static constexpr std::uint32_t kRuntimePrefix = 0xFFFFFFFFu;
     template <std::uint32_t Known, std::uint32_t Index>
     [[nodiscard]] PSPRECOMP_CONTEXT_FORCEINLINE std::uint32_t vfpu_prefix_k() const noexcept {
@@ -491,22 +499,10 @@ struct alignas(16) AllegrexContext {
     [[nodiscard]] static constexpr std::uint32_t vfpu_expand_half_bits(std::uint16_t half) noexcept {
         const std::uint32_t sign = static_cast<std::uint32_t>(half & 0x8000u) << 16u;
         const std::uint32_t exponent = (half >> 10u) & 0x1Fu;
-        std::uint32_t mantissa = half & 0x03FFu;
+        const std::uint32_t mantissa = half & 0x03FFu;
 
-        if (exponent == 0u) {
-            if (mantissa == 0u) return sign;
-
-            // Normalize a binary16 subnormal into binary32.  Exponent 113 is
-            // the binary32 exponent corresponding to the smallest normal
-            // binary16 value; each normalization shift decreases it by one.
-            std::uint32_t float_exponent = 113u;
-            while ((mantissa & 0x0400u) == 0u) {
-                mantissa <<= 1u;
-                --float_exponent;
-            }
-            mantissa &= 0x03FFu;
-            return sign | (float_exponent << 23u) | (mantissa << 13u);
-        }
+        // The PSP takes the halves below the smallest normal one as 0.
+        if (exponent == 0u) return sign;
 
         if (exponent == 31u) {
             // The PSP VFPU preserves the binary16 NaN payload in the low ten
@@ -795,29 +791,55 @@ struct alignas(16) AllegrexContext {
         write_vfpu_vector_with_destination_prefix(result, destination_register, length);
     }
 
-    template <std::uint32_t DestinationScalarRegister, std::uint32_t SourceRegister,
-              std::uint32_t TargetRegister, std::uint32_t Length, std::uint32_t SPrefix = kRuntimePrefix,
-              std::uint32_t TPrefix = kRuntimePrefix, std::uint32_t DPrefix = kRuntimePrefix>
+    template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Length,
+              std::uint32_t SPrefix = kRuntimePrefix, std::uint32_t TPrefix = kRuntimePrefix,
+              std::uint32_t DPrefix = kRuntimePrefix>
     PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vdot_ct() noexcept {
+        vdot_ct<true, D, S, T, Length, SPrefix, TPrefix, DPrefix>();
+    }
+    // Always the port's maths: for functions whose last bits nobody sees (a port's post-processing picks them).
+    template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Length,
+              std::uint32_t SPrefix = kRuntimePrefix, std::uint32_t TPrefix = kRuntimePrefix,
+              std::uint32_t DPrefix = kRuntimePrefix>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vdot_own_ct() noexcept {
+        vdot_ct<false, D, S, T, Length, SPrefix, TPrefix, DPrefix>();
+    }
+    template <bool Exact, std::uint32_t DestinationScalarRegister, std::uint32_t SourceRegister,
+              std::uint32_t TargetRegister, std::uint32_t Length, std::uint32_t SPrefix, std::uint32_t TPrefix,
+              std::uint32_t DPrefix>
+    PSPRECOMP_CONTEXT_FORCEINLINE void vdot_ct() noexcept {
         static_assert(Length >= 1u && Length <= 4u);
+        const bool exact = Exact && psp_maths::on();
+#if defined(PSPRECOMP_VFPU_NEON)
+        if constexpr (Length >= 3u) {
+            if (!exact && vfpu_prefixes_default_k<SPrefix, TPrefix, DPrefix>()) [[likely]] {
+                const float32x4_t p = vmulq_f32(vfpu_quads::load<SourceRegister, Length>(vfpu.data()),
+                                                vfpu_quads::load<TargetRegister, Length>(vfpu.data()));
+                const float last = Length == 4u ? vgetq_lane_f32(p, 3) : 0.0f;
+                vfpu[vfpu_scalar_index(DestinationScalarRegister & 0x7Fu)] =
+                    vgetq_lane_f32(p, 0) + vgetq_lane_f32(p, 1) + vgetq_lane_f32(p, 2) + last;
+                return;
+            }
+        }
+#endif
         float source[4]{};
         float target[4]{};
         read_vfpu_vector_ct<SourceRegister, Length>(source);
         read_vfpu_vector_ct<TargetRegister, Length>(target);
         if (vfpu_prefixes_default_k<SPrefix, TPrefix, DPrefix>()) [[likely]] {
             // The same sum, lanes past the length included (they are zero).
-            const float plain[1]{source[0] * target[0] + source[1] * target[1] +
-                                 source[2] * target[2] + source[3] * target[3]};
+            const float plain[1]{exact ? psp_maths::dot<(Length < 2u ? 2u : Length)>(source, target)
+                                       : source[0] * target[0] + source[1] * target[1] +
+                                         source[2] * target[2] + source[3] * target[3]};
             write_vfpu_vector_ct<DestinationScalarRegister, 1u>(plain);
             return;
         }
         // VDOT prefix semantics use a four-lane view even for a shorter encoded vector.
         apply_vfpu_source_prefix_ct<4u, 0u, SPrefix>(source);
         apply_vfpu_source_prefix_ct<4u, 1u, TPrefix>(target);
-        const float result[1]{
-            source[0] * target[0] + source[1] * target[1] +
-            source[2] * target[2] + source[3] * target[3]
-        };
+        const float result[1]{exact ? psp_maths::dot<4u>(source, target)
+                                    : source[0] * target[0] + source[1] * target[1] +
+                                      source[2] * target[2] + source[3] * target[3]};
         write_vfpu_vector_with_destination_prefix_ct<DestinationScalarRegister, 1u, DPrefix>(result);
     }
 
@@ -837,10 +859,7 @@ struct alignas(16) AllegrexContext {
         apply_vfpu_source_prefix(source, 4u, 0u);
         apply_vfpu_source_prefix(target, 4u, 1u);
 
-        float result[1]{0.0f};
-        for (std::uint32_t lane = 0u; lane < 4u; ++lane) {
-            result[0] += source[lane] * target[lane];
-        }
+        const float result[1]{psp_maths::vdot<4u>(source, target)};
         write_vfpu_vector_with_destination_prefix(result, destination_scalar_register, 1u);
     }
 
@@ -872,10 +891,7 @@ struct alignas(16) AllegrexContext {
         vfpu_ctrl[0] = original_source_prefix;
         apply_vfpu_source_prefix(target, 4u, 1u);
 
-        float sum = 0.0f;
-        for (std::uint32_t lane = 0u; lane < 4u; ++lane) {
-            sum += source[lane] * target[lane];
-        }
+        float sum = psp_maths::vdot<4u>(source, target);
         if (std::isnan(sum)) sum = std::fabs(sum);
 
         const float result[1]{sum};
@@ -918,10 +934,7 @@ struct alignas(16) AllegrexContext {
         apply_vfpu_source_prefix(weights, 4u, 1u);
         vfpu_ctrl[1] = original_target_prefix;
 
-        float result[1]{0.0f};
-        for (std::uint32_t lane = 0u; lane < 4u; ++lane) {
-            result[0] += source[lane] * weights[lane];
-        }
+        const float result[1]{psp_maths::vdot<4u>(source, weights)};
         write_vfpu_vector_with_destination_prefix(result, destination_scalar_register, 1u);
     }
 
@@ -968,30 +981,40 @@ struct alignas(16) AllegrexContext {
         if (length == 3u) { // VCRSP.T
             // X/Y are produced directly from the unprefixed inputs.  The PSP
             // applies rewritten S/T prefixes only to the final dot-product lane.
-            result[0] = source[1] * target[2] - source[2] * target[1];
-            result[1] = source[2] * target[0] - source[0] * target[2];
+            if (psp_maths::on()) {
+                psp_maths::cross(result, source, target);
+            } else {
+                result[0] = source[1] * target[2] - source[2] * target[1];
+                result[1] = source[2] * target[0] - source[0] * target[2];
+            }
 
             // Forced T view: [T.y, -T.x, T.w, T.z], while retaining the
             // original constant/absolute controls.
             vfpu_ctrl[1] = (vfpu_ctrl[1] & ~kSwizzleAndNegateMask) | 0x000200B1u;
             apply_vfpu_source_prefix(target, 4u, 1u);
             apply_vfpu_source_prefix(source, 4u, 0u);
-            result[2] = source[0] * target[0] + source[1] * target[1] +
-                        source[2] * target[2] + source[3] * target[3];
+            result[2] = psp_maths::on() ? psp_maths::dot<4u>(source, target)
+                                        : source[0] * target[0] + source[1] * target[1] +
+                                          source[2] * target[2] + source[3] * target[3];
         } else if (length == 4u) { // VQMUL.Q
-            result[0] = source[0] * target[3] + source[1] * target[2] -
-                        source[2] * target[1] + source[3] * target[0];
-            result[1] = -source[0] * target[2] + source[1] * target[3] +
-                         source[2] * target[0] + source[3] * target[1];
-            result[2] = source[0] * target[1] - source[1] * target[0] +
-                        source[2] * target[3] + source[3] * target[2];
+            if (psp_maths::on()) {
+                psp_maths::quaternion_product(result, source, target);
+            } else {
+                result[0] = source[0] * target[3] + source[1] * target[2] -
+                            source[2] * target[1] + source[3] * target[0];
+                result[1] = -source[0] * target[2] + source[1] * target[3] +
+                             source[2] * target[0] + source[3] * target[1];
+                result[2] = source[0] * target[1] - source[1] * target[0] +
+                            source[2] * target[3] + source[3] * target[2];
+            }
 
             // Forced T view: [-T.x, -T.y, -T.z, T.w], retaining constants/abs.
             vfpu_ctrl[1] = (vfpu_ctrl[1] & ~kSwizzleAndNegateMask) | 0x000700E4u;
             apply_vfpu_source_prefix(target, 4u, 1u);
             apply_vfpu_source_prefix(source, 4u, 0u);
-            result[3] = source[0] * target[0] + source[1] * target[1] +
-                        source[2] * target[2] + source[3] * target[3];
+            result[3] = psp_maths::on() ? psp_maths::dot<4u>(source, target)
+                                        : source[0] * target[0] + source[1] * target[1] +
+                                          source[2] * target[2] + source[3] * target[3];
         } else if (length == 2u) {
             result[0] = 0.0f;
             // Pair form can source lane 2 through S-prefix swizzling.
@@ -1027,7 +1050,10 @@ struct alignas(16) AllegrexContext {
         read_vfpu_vector_ct<S, L>(s);
         read_vfpu_vector_ct<T, L>(t);
         const auto neg = [](float v) { return std::bit_cast<float>(std::bit_cast<std::uint32_t>(v) ^ 0x80000000u); };
-        if constexpr (L == 3u) {
+        if (psp_maths::on()) {
+            if constexpr (L == 3u) psp_maths::cross(r, s, t);
+            else psp_maths::quaternion_product(r, s, t);
+        } else if constexpr (L == 3u) {
             r[0] = s[1] * t[2] - s[2] * t[1];
             r[1] = s[2] * t[0] - s[0] * t[2];
             r[2] = s[0] * t[1] + s[1] * neg(t[0]) + s[2] * 0.0f + s[3] * t[2];
@@ -1041,7 +1067,7 @@ struct alignas(16) AllegrexContext {
         eat_vfpu_prefixes();
     }
 
-    void execute_vfpu_vminmax(std::uint32_t destination_register,
+    __attribute__((noinline)) void execute_vfpu_vminmax(std::uint32_t destination_register,
                               std::uint32_t source_register, std::uint32_t target_register,
                               std::uint32_t length, bool maximum) noexcept {
         if (length == 0u || length > 4u) return;
@@ -1301,6 +1327,12 @@ struct alignas(16) AllegrexContext {
         static_assert(Length >= 1u && Length <= 4u);
         if (vfpu_prefixes_default_k<SPrefix, TPrefix, DPrefix>()) [[likely]] {
             // (The T prefix's default, with its swizzle cleared, gives every lane the scalar.)
+#if defined(PSPRECOMP_VFPU_NEON)
+            if constexpr (Length >= 3u) {
+                vfpu_quads::scl<DestinationRegister, SourceRegister, TargetScalarRegister, Length>(vfpu.data());
+                return;
+            }
+#endif
             float plain[4]{};
             read_vfpu_vector_ct<SourceRegister, Length>(plain);
             const float scale = std::bit_cast<float>(vfpu_scalar_bits_ct<(TargetScalarRegister & 0x7Fu)>());
@@ -1365,15 +1397,14 @@ struct alignas(16) AllegrexContext {
         write_vfpu_vector_with_destination_prefix(result, destination_register, length);
     }
 
-    void execute_vfpu_vrot(std::uint32_t destination_register, std::uint32_t source_register,
+    __attribute__((noinline)) void execute_vfpu_vrot(std::uint32_t destination_register, std::uint32_t source_register,
                            std::uint32_t length, std::uint32_t immediate) noexcept {
         float source[4]{};
         read_vfpu_vector_with_source_prefix(source, source_register, 1u, 0u);
         const float original_source =
             std::bit_cast<float>(vfpu_scalar_bits(source_register & 0x7Fu));
-        constexpr float half_pi = 1.57079632679489661923f;
-        float sine = std::sin(source[0] * half_pi);
-        const float original_cosine = std::cos(original_source * half_pi);
+        float sine = psp_maths::vsin(source[0]);
+        const float original_cosine = psp_maths::vcos(original_source);
         if ((immediate & 0x10u) != 0u)
             sine = std::bit_cast<float>(std::bit_cast<std::uint32_t>(sine) ^ 0x80000000u);
 
@@ -1391,7 +1422,7 @@ struct alignas(16) AllegrexContext {
             const std::size_t source_index = vfpu_scalar_index(source_register & 0x7Fu);
             for (std::uint32_t lane = 0u; lane < length && lane < 4u; ++lane) {
                 if (vfpu_vector_lane_index(destination_register, length, lane) == source_index) {
-                    cosine = std::cos(value[lane] * half_pi);
+                    cosine = psp_maths::vcos(value[lane]);
                     break;
                 }
             }
@@ -1538,37 +1569,25 @@ struct alignas(16) AllegrexContext {
 
     // VMMUL: d[a][b] = sum over c of s[b][c] * t[a][c], each sum from 0 in the
     // order of c (as the generated loops did, so the rounding is the same).
-    // With NEON, four b at a time.
     template <std::uint32_t DestinationRegister, std::uint32_t SourceRegister, std::uint32_t TargetRegister,
               std::uint32_t Side>
     PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vmmul_ct() noexcept {
         static_assert(Side >= 1u && Side <= 4u);
-        // s by c then b (its transpose as read), so that one c is one vector over b.
-        alignas(16) float s_by_c[16]{};
-        [&]<std::size_t... K>(std::index_sequence<K...>) {
-            ((s_by_c[(K % Side) * 4u + (K / Side)] =
-                  vfpu[vfpu_matrix_index(SourceRegister, Side, static_cast<std::uint32_t>(K / Side),
-                                         static_cast<std::uint32_t>(K % Side))]), ...);
-        }(std::make_index_sequence<Side * Side>{});
-        alignas(16) float t[16]{};
-        alignas(16) float d[16]{};
-        read_vfpu_matrix_ct<TargetRegister, Side>(t);
-#if defined(__ARM_NEON)
-        for (std::uint32_t a = 0; a < Side; ++a) {
-            float32x4_t sum = vdupq_n_f32(0.0f);
-            for (std::uint32_t c = 0; c < Side; ++c)
-                sum = vaddq_f32(sum, vmulq_n_f32(vld1q_f32(s_by_c + c * 4u), t[a * 4u + c]));
-            vst1q_f32(d + a * 4u, sum);
-        }
-#else
-        for (std::uint32_t a = 0; a < Side; ++a) {
-            for (std::uint32_t b = 0; b < Side; ++b) {
-                float sum = 0.0f;
-                for (std::uint32_t c = 0; c < Side; ++c) sum += s_by_c[c * 4u + b] * t[a * 4u + c];
-                d[a * 4u + b] = sum;
-            }
+#if defined(PSPRECOMP_VFPU_NEON)
+        if constexpr (Side >= 2u) {
+            vfpu_quads::mmul<DestinationRegister, SourceRegister, TargetRegister, Side>(vfpu.data());
+            eat_vfpu_prefixes();
+            return;
         }
 #endif
+        float source[16]{}, target[16]{}, d[16]{};
+        read_vfpu_matrix_ct<SourceRegister, Side>(source);
+        read_vfpu_matrix_ct<TargetRegister, Side>(target);
+        for (std::uint32_t a = 0; a < Side; ++a) {
+            for (std::uint32_t b = 0; b < Side; ++b) {
+                d[a * 4u + b] = psp_maths::vdot<(Side < 2u ? 2u : Side)>(source + b * 4u, target + a * 4u);
+            }
+        }
         write_vfpu_matrix_ct<DestinationRegister, Side>(d);
         eat_vfpu_prefixes();
     }
@@ -1576,26 +1595,199 @@ struct alignas(16) AllegrexContext {
     // VTFM / VHTFM (a matrix times a vector), as the generated block did it.
     // Prefixes at their defaults: straight sums and a plain write.
     template <std::uint32_t DestinationRegister, std::uint32_t MatrixRegister, std::uint32_t VectorRegister,
-              std::uint32_t ReadLength, std::uint32_t Side, std::uint32_t InputLength>
+              std::uint32_t ReadLength, std::uint32_t Side, std::uint32_t InputLength, bool Default = false>
     PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vtfm_ct() noexcept {
         static_assert(Side >= 2u && Side <= 4u && ReadLength >= 1u && ReadLength <= 4u && InputLength <= 4u);
-        if (!vfpu_prefixes_default()) [[unlikely]] {
+        if (!Default && !vfpu_prefixes_default()) [[unlikely]] {
             execute_vfpu_vtfm_prefixed(DestinationRegister, MatrixRegister, VectorRegister, ReadLength, Side, InputLength);
             return;
         }
+#if defined(PSPRECOMP_VFPU_NEON)
+        if constexpr (Side >= 3u && ReadLength >= 3u && (InputLength >= Side ? ReadLength >= Side
+                                                          : InputLength + 1u == Side && ReadLength >= InputLength)) {
+            vfpu_quads::tfm<DestinationRegister, MatrixRegister, VectorRegister, ReadLength, Side, InputLength>(vfpu.data());
+            return;
+        }
+#endif
         float matrix[16]{}, raw[4]{}, target[4]{}, result[4]{};
         read_vfpu_matrix_ct<MatrixRegister, Side>(matrix);
         read_vfpu_vector_ct<VectorRegister, ReadLength>(raw);
         for (std::uint32_t i = 0; i < 4u; ++i) target[i] = i < InputLength ? raw[i] : 0.0f;
         if (Side - 1u >= InputLength) target[Side - 1u] = 1.0f;
         for (std::uint32_t row = 0; row + 1u < Side; ++row) {
-            float sum = 0.0f;
-            for (std::uint32_t column = 0; column < Side; ++column) sum += matrix[row * 4u + column] * target[column];
-            result[row] = sum;
+            result[row] = psp_maths::vdot<Side>(matrix + row * 4u, target);
         }
-        for (std::uint32_t column = 0; column < 4u; ++column)
-            result[Side - 1u] += matrix[(Side - 1u) * 4u + column] * target[column];
+        result[Side - 1u] = psp_maths::vdot<4u>(matrix + (Side - 1u) * 4u, target);
         write_vfpu_vector_ct<DestinationRegister, Side>(result);
+    }
+
+    // ---- Forms the generated code is rewritten to (tools/vfpu_quads.py): whole quads, registers known ----
+    // Default: the prefixes are known to be at their defaults (else they are looked at first).
+
+    // LV.Q and SV.Q: four words between guest memory and a quad register, moved as one. The offset goes onto the
+    // base's host address, as corpus_abi.hpp's aot_host does it for single words.
+    template <std::uint32_t Register, class Memory>
+    PSPRECOMP_CONTEXT_FORCEINLINE void load_vfpu_quad_ct(const Memory &memory, std::uint32_t base, std::int32_t offset = 0) noexcept {
+#if defined(PSPRECOMP_VFPU_NEON) && defined(PSPRECOMP_AOT_RAM_MASK)
+        const std::uint8_t *const host = memory.ram_base() + (base & PSPRECOMP_AOT_RAM_MASK);
+        vfpu_quads::store<Register, 4u>(vfpu.data(), vreinterpretq_f32_u8(vld1q_u8(host + offset)));
+#else
+        const std::uint32_t address = base + static_cast<std::uint32_t>(offset);
+        const float value[4]{std::bit_cast<float>(memory.aot_load32(address)), std::bit_cast<float>(memory.aot_load32(address + 4u)),
+                             std::bit_cast<float>(memory.aot_load32(address + 8u)), std::bit_cast<float>(memory.aot_load32(address + 12u))};
+        write_vfpu_vector_ct<Register, 4u>(value);
+#endif
+    }
+    template <std::uint32_t Register, class Memory>
+    PSPRECOMP_CONTEXT_FORCEINLINE void store_vfpu_quad_ct(Memory &memory, std::uint32_t base, std::int32_t offset = 0) const noexcept {
+#if defined(PSPRECOMP_VFPU_NEON) && defined(PSPRECOMP_AOT_RAM_MASK)
+        std::uint8_t *const host = memory.ram_base() + (base & PSPRECOMP_AOT_RAM_MASK);
+        vst1q_u8(host + offset, vreinterpretq_u8_f32(vfpu_quads::load<Register, 4u>(vfpu.data())));
+#else
+        const std::uint32_t address = base + static_cast<std::uint32_t>(offset);
+        float value[4]{};
+        read_vfpu_vector_ct<Register, 4u>(value);
+        for (std::uint32_t i = 0; i < 4u; ++i) memory.aot_store32(address + i * 4u, std::bit_cast<std::uint32_t>(value[i]));
+#endif
+    }
+
+    // Lane by lane, default prefixes: '+', '-', '*' of two registers; ' ' (copy), 'n' (negate) and 'c' (VSAT0) of one.
+    template <char Operation, std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Length>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_lanes_ct() noexcept {
+#if defined(PSPRECOMP_VFPU_NEON)
+        const float32x4_t s = vfpu_quads::load<S, Length>(vfpu.data());
+        float32x4_t d;
+        if constexpr (Operation == '+') d = vaddq_f32(s, vfpu_quads::load<T, Length>(vfpu.data()));
+        else if constexpr (Operation == '-') d = vsubq_f32(s, vfpu_quads::load<T, Length>(vfpu.data()));
+        else if constexpr (Operation == '*') d = vmulq_f32(s, vfpu_quads::load<T, Length>(vfpu.data()));
+        else if constexpr (Operation == 'n') d = vnegq_f32(s);
+        else if constexpr (Operation == 'c') d = vfpu_quads::saturate(s);
+        else d = s;
+        vfpu_quads::store<D, Length>(vfpu.data(), d);
+#else
+        float s[4]{}, t[4]{}, d[4]{};
+        read_vfpu_vector_ct<S, Length>(s);
+        read_vfpu_vector_ct<T, Length>(t);
+        for (std::uint32_t i = 0; i < Length; ++i) {
+            if constexpr (Operation == '+') d[i] = s[i] + t[i];
+            else if constexpr (Operation == '-') d[i] = s[i] - t[i];
+            else if constexpr (Operation == '*') d[i] = s[i] * t[i];
+            else if constexpr (Operation == 'n') d[i] = -s[i];
+            else if constexpr (Operation == 'c') d[i] = s[i] <= 0.0f ? 0.0f : (s[i] > 1.0f ? 1.0f : s[i]);
+            else d[i] = s[i];
+        }
+        write_vfpu_vector_ct<D, Length>(d);
+#endif
+    }
+
+    // A register set to 0 but lane One (4: none), which is 1 (VIDT, VZERO).
+    template <std::uint32_t D, std::uint32_t Length, std::uint32_t One>
+    PSPRECOMP_CONTEXT_FORCEINLINE void set_vfpu_unit_ct() noexcept {
+#if defined(PSPRECOMP_VFPU_NEON)
+        vfpu_quads::store<D, Length>(vfpu.data(), vfpu_quads::unit<One>());
+#else
+        const float value[4]{One == 0u ? 1.0f : 0.0f, One == 1u ? 1.0f : 0.0f, One == 2u ? 1.0f : 0.0f, One == 3u ? 1.0f : 0.0f};
+        write_vfpu_vector_ct<D, Length>(value);
+#endif
+    }
+
+    // VROT in two steps, so that rotations about one angle share its sine and cosine.
+    struct Turn {
+        float sine, cosine;
+    };
+    template <std::uint32_t SourceRegister>
+    [[nodiscard]] PSPRECOMP_CONTEXT_FORCEINLINE Turn vfpu_turn_ct() const noexcept {
+        const float quarters = vfpu[vfpu_scalar_index(SourceRegister & 0x7Fu)];
+        if (psp_maths::on()) return {psp_maths::sine(quarters), psp_maths::cosine(quarters)};
+        const float angle = quarters * psp_maths::kHalfPi;
+#if defined(__vita__)
+        Turn turn;   // newlib's sincosf: the same results as its sinf and cosf (checked over 38.5 million angles)
+        __builtin_sincosf(angle, &turn.sine, &turn.cosine);
+        return turn;
+#else
+        return {std::sin(angle), std::cos(angle)};
+#endif
+    }
+    // The register written must not hold the angle (the caller checks), nor may both parts go to one lane.
+    template <std::uint32_t D, std::uint32_t SourceRegister, std::uint32_t Length, std::uint32_t Immediate, bool Default = false>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vrot_ct(const Turn &turn) noexcept {
+        constexpr std::uint32_t sine_lane = (Immediate >> 2u) & 3u, cosine_lane = Immediate & 3u;
+        static_assert(sine_lane != cosine_lane && sine_lane < Length && cosine_lane < Length);
+        if (!Default && !vfpu_prefixes_default()) [[unlikely]] {
+            execute_vfpu_vrot(D, SourceRegister, Length, Immediate);
+            return;
+        }
+        const float sine = (Immediate & 0x10u) != 0u ? std::bit_cast<float>(std::bit_cast<std::uint32_t>(turn.sine) ^ 0x80000000u)
+                                                     : turn.sine;
+#if defined(PSPRECOMP_VFPU_NEON)
+        vfpu_quads::store<D, Length>(vfpu.data(),
+            vsetq_lane_f32(turn.cosine, vsetq_lane_f32(sine, vdupq_n_f32(0.0f), sine_lane), cosine_lane));
+#else
+        float value[4]{};
+        value[sine_lane] = sine;
+        value[cosine_lane] = turn.cosine;
+        write_vfpu_vector_ct<D, Length>(value);
+#endif
+    }
+
+    // VMIDT/VMZERO/VMONE, VMMOV, VMSCL, VMAX/VMIN with the registers known.
+    template <std::uint32_t D, std::uint32_t Side, std::uint32_t Operation, bool Default = false>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_matrix_init_ct() noexcept {
+#if defined(PSPRECOMP_VFPU_NEON)
+        if (Default || vfpu_prefixes_default()) [[likely]] {
+            vfpu_quads::minit<D, Side, Operation>(vfpu.data());
+            return;
+        }
+#endif
+        execute_vfpu_matrix_init(D, Side, Operation);
+    }
+    template <std::uint32_t D, std::uint32_t S, std::uint32_t Side, bool Default = false>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vmmov_ct() noexcept {
+#if defined(PSPRECOMP_VFPU_NEON)
+        if (Default || vfpu_prefixes_default()) [[likely]] {
+            vfpu_quads::mmov<D, S, Side>(vfpu.data());
+            return;
+        }
+#endif
+        execute_vfpu_vmmov(D, S, Side);
+    }
+    template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Side, bool Default = false>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vmscl_ct() noexcept {
+#if defined(PSPRECOMP_VFPU_NEON)
+        if (Default || vfpu_prefixes_default()) [[likely]] {
+            vfpu_quads::mscl<D, S, T, Side>(vfpu.data());
+            return;
+        }
+#endif
+        execute_vfpu_vmscl(D, S, T, Side);
+    }
+    // Lane 0 to 3: every lane against that lane of T (its prefix, known to the generated code). 4: lane by lane.
+    template <std::uint32_t D, std::uint32_t S, std::uint32_t T, std::uint32_t Length, bool Maximum, std::uint32_t Lane = 4u,
+              bool Default = false>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vminmax_ct() noexcept {
+        static_assert(Lane == 4u || Lane < Length);
+        if constexpr (Lane == 4u && !Default) {
+            if (!vfpu_prefixes_default()) [[unlikely]] {
+                execute_vfpu_vminmax(D, S, T, Length, Maximum);
+                return;
+            }
+        }
+#if defined(PSPRECOMP_VFPU_NEON)
+        if constexpr (Length >= 3u) {
+            float32x4_t t;
+            if constexpr (Lane == 4u) t = vfpu_quads::load<T, Length>(vfpu.data());
+            else t = vld1q_dup_f32(vfpu.data() + vfpu_vector_lane_index(T, Length, Lane));
+            vfpu_quads::store<D, Length>(vfpu.data(), vfpu_quads::minmax<Maximum>(vfpu_quads::load<S, Length>(vfpu.data()), t));
+            return;
+        }
+#endif
+        float s[4]{}, t[4]{}, d[4]{};
+        read_vfpu_vector_ct<S, Length>(s);
+        read_vfpu_vector_ct<T, Length>(t);
+        for (std::uint32_t i = 0; i < Length; ++i)
+            d[i] = std::bit_cast<float>(vfpu_minmax_bits(std::bit_cast<std::uint32_t>(s[i]),
+                                                         std::bit_cast<std::uint32_t>(t[Lane == 4u ? i : Lane]), Maximum));
+        write_vfpu_vector_ct<D, Length>(d);
     }
 
     // The same with prefixes set (rare): the generated block's own code.
@@ -1609,22 +1801,20 @@ struct alignas(16) AllegrexContext {
         for (std::uint32_t i = 0; i < 4u; ++i) target[i] = i < input_length ? raw[i] : 0.0f;
         if (side - 1u >= input_length) target[side - 1u] = 1.0f;
         for (std::uint32_t row = 0; row + 1u < side; ++row) {
-            float sum = 0.0f;
-            for (std::uint32_t column = 0; column < side; ++column) sum += matrix[row * 4u + column] * target[column];
-            result[row] = sum;
+            result[row] = psp_maths::vdot<4u>(matrix + row * 4u, target);   // lanes from side on are 0
         }
         float final_row[4]{matrix[(side - 1u) * 4u + 0u], matrix[(side - 1u) * 4u + 1u],
                            matrix[(side - 1u) * 4u + 2u], matrix[(side - 1u) * 4u + 3u]};
         apply_vfpu_source_prefix(final_row, 4u, 0u);
         apply_vfpu_source_prefix(target, 4u, 1u);
-        for (std::uint32_t column = 0; column < 4u; ++column) result[side - 1u] += final_row[column] * target[column];
+        result[side - 1u] = psp_maths::vdot<4u>(final_row, target);
         const std::uint32_t destination_prefix = vfpu_ctrl[2];
         const std::uint32_t last_lane = side - 1u;
         vfpu_ctrl[2] = ((destination_prefix & (1u << 8u)) << last_lane) | ((destination_prefix & 3u) << (last_lane * 2u));
         write_vfpu_vector_with_destination_prefix(result, destination_register, side);
     }
 
-    void execute_vfpu_vmscl(std::uint32_t destination_matrix_register,
+    __attribute__((noinline)) void execute_vfpu_vmscl(std::uint32_t destination_matrix_register,
                             std::uint32_t source_matrix_register,
                             std::uint32_t target_scalar_register,
                             std::uint32_t side) noexcept {
@@ -1680,7 +1870,7 @@ struct alignas(16) AllegrexContext {
         eat_vfpu_prefixes();
     }
 
-    void execute_vfpu_vmmov(std::uint32_t destination_matrix_register,
+    __attribute__((noinline)) void execute_vfpu_vmmov(std::uint32_t destination_matrix_register,
                             std::uint32_t source_matrix_register,
                             std::uint32_t side) noexcept {
         if (side == 0u || side > 4u) return;
@@ -1709,13 +1899,24 @@ struct alignas(16) AllegrexContext {
         eat_vfpu_prefixes();
     }
 
-    void execute_vfpu_matrix_init(std::uint32_t destination_matrix_register,
+    __attribute__((noinline)) void execute_vfpu_matrix_init(std::uint32_t destination_matrix_register,
                                   std::uint32_t side,
                                   std::uint32_t operation) noexcept {
         if (side == 0u || side > 4u) return;
         if (operation != 3u && operation != 6u && operation != 7u) return;
 
         float matrix[16]{};
+        if (vfpu_prefixes_default()) {   // no prefix: the plain identity, zeros or ones
+            if (operation != 6u) {
+                for (std::uint32_t row = 0u; row < side; ++row) {
+                    for (std::uint32_t column = 0u; column < side; ++column) {
+                        if (operation == 7u || row == column) matrix[row * 4u + column] = 1.0f;
+                    }
+                }
+            }
+            write_vfpu_matrix(matrix, destination_matrix_register, side);
+            return;
+        }
         float previous_destination[16]{};
         read_vfpu_matrix(previous_destination, destination_matrix_register, side);
         for (std::uint32_t row = 0u; row < side; ++row) {

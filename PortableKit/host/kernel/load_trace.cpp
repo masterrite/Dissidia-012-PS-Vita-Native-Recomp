@@ -98,7 +98,7 @@ void tick(std::uint64_t emulated_us) {
         threads += part;
     }
     const double at_s = std::chrono::duration<double>(now - s.run_start).count();
-    // (%u and %llu, not %zu: the Vita's printf does not take z; graphics test 158.)
+    // %u and %llu, not %zu: the Vita's printf doesn't support z.
     ::portablekit::log_printf("[loadtrace] t=%.2fs real=%.0fms emu=%.0fms flips=%u disc=%lluKiB/%u ms0=%lluKiB pace=%.0fms audio=%d/%u |%s\n",
                 at_s, real_ms, static_cast<double>(emulated_us - s.interval_emulated_start) / 1000.0,
                 static_cast<unsigned>(s.flips), static_cast<unsigned long long>(s.disc_bytes / 1024u),

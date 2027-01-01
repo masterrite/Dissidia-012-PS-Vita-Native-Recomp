@@ -25,10 +25,6 @@
 #include <random>
 #include <vector>
 #include "psprecomp/corpus_abi.hpp"
-extern "C" int d012_fast_on = 1;
-extern "C" int d012_prefetch_on = 1;
-extern "C" int d012_fast_mask = 0;
-extern "C" unsigned int d012_anim_counts[8] = {};
 #include "d012_hot_natives.hpp"
 using namespace psprecomp;
 

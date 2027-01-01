@@ -83,6 +83,7 @@ void install_system(Runtime &runtime, const psprecomp::Elf32Image &elf, const Pr
     install_overlay_support(runtime);
 
     HleRegistrar hle(runtime);
+    kernel().add_state_part();
     register_threadman(hle);
     register_sysmem(hle);
     register_io(hle, paths.disc_image, paths.memory_stick);

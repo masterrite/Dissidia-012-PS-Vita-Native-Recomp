@@ -1,4 +1,4 @@
-// Graphics test 155: draw_prep's alpha test (the GE's 0 never, 1 always, 2-7
+// draw_prep's alpha test (the GE's 0 never, 1 always, 2-7
 // compared): kept as 0 for no test (off, "always", clear mode), 1 for
 // "never" (the renderer leaves such a draw out), 2-7 as the GE's.
 #include "gpu/draw_prep.hpp"

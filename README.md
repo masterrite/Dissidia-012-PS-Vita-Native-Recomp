@@ -14,21 +14,30 @@ This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia0
 
 - PS Vita native 960x544 resolution @ 444 MHz
 
-- 30 fps in most cases
+- 30 fps in at least 90% of the frames
 
 - PSP save, cheat, and mod support
 	+ cheats are bundled
+	+ unlock Aerith assist cheat; keep on to have her at all times
 
 - In-game port settings menu (hold SELECT)
-	+ cheats, game settings, display settings, dev settings
+	+ save state (new), cheats, game settings, display settings
 
 - Vertical camera (from Dissidia012-pc)
 
-- 4x MSAA outside battles (new)
+- 4x MSAA
+	+ dynamically drops to 2x MSAA in heavy battle scenes (new)
 
-- Change opponent costume in free battles (new)
+- Change opponent costume in free battles
 
-- Part of the game code rewritten for optimization on vita (new)
+- Part of the game code rewritten for optimization on vita
+
+- Partially rewritten renderer pipeline (new)
+
+- PSP maths used in replays recorded on PSP/PSP bubbles/Adrenaline (new)
+
+- More detailed character shadows (new)
+	+ original shadows were dark circles and ovals; new ones are less detailed top-down projection copies of the character; basically you now control two characters at once lol
 
 ### Bug fixes of original game
 
@@ -40,17 +49,13 @@ This project is based on [Dissidia012-pc](https://github.com/VCKing101/Dissidia0
 
 - Identical costumes in free fights
 
-### Dev features
+### PSP maths
 
-- **Tap left half of the screen**: Logging screen
+PSP has its own vector unit for math calculations, which does not follow standard math rules. Thus, the same replay battle will play differently on a PSP from a PC or a PS Vita port. This is also why some replays play differently on emulators like PPSSPP (personal experience).
 
-- **Tap top right corner**: CPU profiler
+This recompilation adds the ability to detect replays recorded on a PSP hardware, including those from the PSP bubble and Adrenaline version. Upon detection, the port will use original PSP maths for playback. Replays recorded in this port, or the original PC port, will not be affected.
 
-- **Tap bottom right corner**: GPU profiler
-
-- **Tap bottom left corner**: Memory snapshot
-
-Because of the dev features, please refrain from tapping corners as they WILL negatively affect gameplay experience.
+In other words, PSP-recorded replays now play correctly in this port. Replays recorded in this port *cannot* be played correctly on PSP hardware.
 
 ### Performance
 
@@ -63,8 +68,10 @@ plugin was installed during the run and costs about 2 ms per frame, so the game 
 |---|---|---|---|---|
 | World map (Mirage Tower, build 228) | 21.3 | 22.9 | 24.0 | 26.7 |
 | World map (Mirage Tower, build 296) | 25.2 | 26.6 | 28.1 | 30.8 |
+| World map (Mirage Tower, build 390) | 29.0 | 29.9 | 30.0 | 30.2 |
 | Battle replay (Replay 17, heavy effects, build 228) | 18.8 | 22.4 | 27.4 | 31.0 |
 | Battle replay (Replay 17, heavy effects, build 296) | 17.4 | 23.0 | 29.2 | 31.7 |
+| Battle replay (Replay 17, heavy effects, build 390) | 26.1 | 29.4 | 30.0 | 31.3 |
 
 The game core's work per frame on the world map fell from 15.6-16.5 M cycles (builds 279-284) to 14.7 M (build 296), and the world map's median rose from 24.0 fps (build 228) to 28.1 fps. Mirage Tower has four enemies on the map, and is the heaviest area. Earlier builds saw FPS drops in other areas when moving through the forest, but when Mirage Tower moved up to 20+, those areas reached a stable 30 FPS. Onrac also has four enemies in the area, though these enemies are scattered, unlike Mirage Tower, where they can be concentrated in the same frame.
 

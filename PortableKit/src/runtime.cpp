@@ -23,10 +23,6 @@
 #include <unordered_map>
 #include <vector>
 
-// The PS Vita build's counters (PortableKit/host/bench/pmu.cpp), absent elsewhere.
-extern "C" [[gnu::weak]] void d012_pmu_begin(unsigned int slot, unsigned int address);
-extern "C" [[gnu::weak]] void d012_pmu_end(unsigned int slot);
-
 namespace psprecomp {
 
 // See Runtime::invoke_chained_direct(). Diagnostics deliberately make this
@@ -55,28 +51,12 @@ void count_activity(std::atomic<std::uint64_t> &count) noexcept {
 
 // Marks an HLE call in progress for Runtime::activity(), until it returns or
 // throws.
-// PSPRECOMP_HLE_TIMES: the time spent inside each HLE function, by function
-// (emulation thread only), for Runtime::take_hle_times().
-bool g_hle_times = false;
-std::unordered_map<const Runtime::HleFunction *, std::pair<std::uint64_t, std::uint64_t>> g_hle_time;
-
 struct HleActivity {
-    explicit HleActivity(const Runtime::HleFunction *function) noexcept : function_(function) {
+    explicit HleActivity(const Runtime::HleFunction *function) noexcept {
         count_activity(g_activity_hle_calls);
         g_activity_hle_function.store(function, std::memory_order_relaxed);
-        if (g_hle_times) started_ = std::chrono::steady_clock::now();
     }
-    ~HleActivity() {
-        g_activity_hle_function.store(nullptr, std::memory_order_relaxed);
-        if (g_hle_times) {
-            auto &entry = g_hle_time[function_];
-            entry.first += static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started_).count());
-            ++entry.second;
-        }
-    }
-    const Runtime::HleFunction *function_;
-    std::chrono::steady_clock::time_point started_{};
+    ~HleActivity() { g_activity_hle_function.store(nullptr, std::memory_order_relaxed); }
     HleActivity(const HleActivity &) = delete;
     HleActivity &operator=(const HleActivity &) = delete;
 };
@@ -207,12 +187,13 @@ Runtime::Runtime(std::uint32_t ram_size)
     // On since the difftest over every unit with a jump table passed (test
     // 202); PSPRECOMP_NO_TAIL_CHAIN, or the setting, turns it off.
     g_corpus_process.tail_chain_off = std::getenv("PSPRECOMP_NO_TAIL_CHAIN") != nullptr;
+    if (const char *text = std::getenv("PSPRECOMP_PSP_MATHS"); text != nullptr) g_corpus_process.psp_maths = *text != '0';
+    attach();
     // Most commercial PSP titles use a few hundred import stubs. Seed a small
     // binding table so first use of a late-numbered import does not reallocate
     // in the middle of guest execution; larger profiles can still grow it.
     import_bindings_.resize(256u, nullptr);
     hle_histogram_enabled_ = std::getenv("PSPRECOMP_HLE_HISTOGRAM") != nullptr;
-    g_hle_times = std::getenv("PSPRECOMP_HLE_TIMES") != nullptr;
     // PSPRECOMP_HLE_FIRST_CALLS: one line the first time each HLE function is
     // called, with the caller, so a run shows which system calls a game
     // reached and in what order.
@@ -302,56 +283,14 @@ bool Runtime::account_dispatch_work(AllegrexContext &ctx, bool allow_preemption)
     return run_starvation_boundary(ctx);
 }
 
-namespace {
-// The dispatcher's entries (Runtime::take_dispatch_counts): relaxed counters,
-// a few cycles each, and a direct-mapped table of the addresses entered.
-struct DispatchTally {
-    static constexpr std::size_t kSlots = 1024u;
-    std::atomic<std::uint64_t> entries{0u};
-    std::atomic<std::uint64_t> returns{0u};
-    std::array<std::atomic<std::uint32_t>, kSlots> pc{};
-    std::array<std::atomic<std::uint32_t>, kSlots> count{};
-};
-DispatchTally &dispatch_tally() {
-    static DispatchTally tally;
-    return tally;
-}
-inline void tally_dispatch(std::uint32_t pc, bool is_return) {
-    DispatchTally &t = dispatch_tally();
-    t.entries.fetch_add(1u, std::memory_order_relaxed);
-    if (is_return) t.returns.fetch_add(1u, std::memory_order_relaxed);
-    const std::size_t slot = (pc >> 2u) & (DispatchTally::kSlots - 1u);
-    if (t.pc[slot].load(std::memory_order_relaxed) == pc) {
-        t.count[slot].fetch_add(1u, std::memory_order_relaxed);
-    } else if (t.count[slot].load(std::memory_order_relaxed) == 0u) {
-        t.pc[slot].store(pc, std::memory_order_relaxed);
-        t.count[slot].store(1u, std::memory_order_relaxed);
-    }
-    // (a slot taken by another address keeps it until the next report)
-}
-} // namespace
-
 bool Runtime::tail_chain() { return !g_corpus_process.tail_chain_off; }
 void Runtime::set_tail_chain(bool on) { g_corpus_process.tail_chain_off = !on; }
-
-Runtime::DispatchCounts Runtime::take_dispatch_counts() {
-    DispatchTally &t = dispatch_tally();
-    DispatchCounts counts;
-    counts.entries = t.entries.exchange(0u, std::memory_order_relaxed);
-    counts.returns = t.returns.exchange(0u, std::memory_order_relaxed);
-    for (std::size_t slot = 0; slot < DispatchTally::kSlots; ++slot) {
-        const std::uint32_t n = t.count[slot].exchange(0u, std::memory_order_relaxed);
-        if (n != 0u) counts.top.emplace_back(t.pc[slot].load(std::memory_order_relaxed), n);
-    }
-    std::sort(counts.top.begin(), counts.top.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
-    if (counts.top.size() > 12u) counts.top.resize(12u);
-    return counts;
+bool Runtime::psp_maths() { return g_corpus_process.psp_maths; }
+void Runtime::set_psp_maths(bool on) {
+    if (std::getenv("PSPRECOMP_PSP_MATHS") == nullptr) g_corpus_process.psp_maths = on;
 }
 
 bool Runtime::invoke_chained_call(AllegrexContext &ctx, GuestMemory::AotFastView *shared_aot_mem) {
-    // (an entry not made straight from a generated caller: counted with the
-    // dispatch loop's in [dispatch])
-    tally_dispatch(ctx.pc, ctx.pc == ctx.gpr[31]);
 #if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
     count_pc(ctx.pc);
 #endif
@@ -391,8 +330,8 @@ bool Runtime::invoke_chained_call(AllegrexContext &ctx, GuestMemory::AotFastView
         if (function == nullptr) return false;
     }
 
-    const std::uint32_t target_pc = ctx.pc;
-    const std::uint32_t native_depth = chain_depth_;
+    [[maybe_unused]] const std::uint32_t target_pc = ctx.pc;
+    [[maybe_unused]] const std::uint32_t native_depth = chain_depth_;
     // Always guard execution-context ownership. Even a clean generated unit can
     // reach a nested direct chain whose scheduler boundary switches PSP thread.
     // guarded every native chain frame; accidentally weakened
@@ -410,14 +349,10 @@ bool Runtime::invoke_chained_call(AllegrexContext &ctx, GuestMemory::AotFastView
         explicit DepthGuard(std::uint32_t &value) : depth(value) { ++depth; }
         ~DepthGuard() { --depth; }
     } guard(chain_depth_);
-    {
-        // (As the direct chain does: the hot-function sampler reads it.)
-        const FunctionMark mark(*this, target_pc);
-        if (entry_function != nullptr && shared_aot_mem != nullptr) {
-            entry_function(*this, ctx, 0u, *shared_aot_mem);
-        } else {
-            function(*this, ctx);
-        }
+    if (entry_function != nullptr && shared_aot_mem != nullptr) {
+        entry_function(*this, ctx, 0u, *shared_aot_mem);
+    } else {
+        function(*this, ctx);
     }
 #if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
     if (g_post_chained_call_hook != nullptr)
@@ -446,8 +381,8 @@ bool Runtime::invoke_chained_unit(AllegrexContext &ctx, std::uint32_t unit_index
     RecompiledFunction function = generated_units_[unit_index];
     if (function == nullptr) return false;
 
-    const std::uint32_t target_pc = ctx.pc;
-    const std::uint32_t native_depth = chain_depth_;
+    [[maybe_unused]] const std::uint32_t target_pc = ctx.pc;
+    [[maybe_unused]] const std::uint32_t native_depth = chain_depth_;
     const std::uint64_t caller_generation = g_runtime_thread_switch_generation_fast;
 #if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
     if (g_pre_chained_call_hook != nullptr)
@@ -738,14 +673,6 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
     stopped_ = false;
     stop_reason_.clear();
     cpu_.pc = entry;
-    // The profiler's chain below this loop (0 unless the loop is ever nested);
-    // put back when it ends.
-    const std::uint32_t profile_base = profile_depth_.load(std::memory_order_relaxed);
-    struct ProfileBase {
-        Runtime &runtime;
-        std::uint32_t base;
-        ~ProfileBase() { runtime.profile_depth_.store(base, std::memory_order_relaxed); }
-    } const restore_profile_base{*this, profile_base};
     load_counted_pcs();
     const bool profile_dispatch = std::getenv("PSPRECOMP_PROFILE_DISPATCH") != nullptr;
     const auto parse_environment_u64 = [](const char *name, std::uint64_t fallback = 0u) {
@@ -823,10 +750,7 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
                 }
             } else {
                 g_runtime_dispatch_pc = before;
-            current_function_ = before;
-            profile_enter(profile_base, before);
                 count_pc(before);
-                tally_dispatch(before, before == cpu_.gpr[31]);
                 if (g_pre_dispatch_hook != nullptr)
                     g_pre_dispatch_hook(*this, cpu_, before, dispatch_thread_uid);
                 try {
@@ -913,10 +837,7 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
                 }
             } else {
                 g_runtime_dispatch_pc = before;
-            current_function_ = before;
-            profile_enter(profile_base, before);
                 count_pc(before);
-                tally_dispatch(before, before == cpu_.gpr[31]);
                 if (g_pre_dispatch_hook != nullptr)
                     g_pre_dispatch_hook(*this, cpu_, before, dispatch_thread_uid);
                 try {
@@ -971,7 +892,6 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
     for (std::uint64_t dispatch = 0; dispatch < max_dispatches && !stopped_; ++dispatch) {
         if (profile_dispatch) ++dispatch_counts[cpu_.pc];
         const std::uint32_t before = cpu_.pc;
-        tally_dispatch(before, before == cpu_.gpr[31]);
         chain_context_invalidated_ = false;
         RecompiledFunction function = lookup_function(before);
         if (function == nullptr && g_missing_function_hook != nullptr &&
@@ -986,8 +906,6 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
             }
         } else {
             g_runtime_dispatch_pc = before;
-            current_function_ = before;
-            profile_enter(profile_base, before);
             count_pc(before);
             DispatchSnapshot current_snapshot{};
             current_snapshot.pc = before;
@@ -1679,14 +1597,6 @@ void Runtime::invoke_import(std::string_view library, std::uint32_t nid, Allegre
     if (!stopped_ && g_post_import_hook != nullptr) g_post_import_hook(*this, ctx);
 }
 
-std::vector<Runtime::HleTime> Runtime::take_hle_times() const {
-    std::vector<HleTime> out;
-    for (const auto &[function, spent] : g_hle_time) out.push_back(HleTime{hle_function_name(function), spent.first, spent.second});
-    g_hle_time.clear();
-    std::sort(out.begin(), out.end(), [](const HleTime &a, const HleTime &b) { return a.microseconds > b.microseconds; });
-    return out;
-}
-
 Runtime::Activity Runtime::activity() noexcept {
     return Activity{g_activity_hle_function.load(std::memory_order_relaxed),
                     g_activity_hle_calls.load(std::memory_order_relaxed),
@@ -1766,12 +1676,6 @@ struct RuntimeCorpusHost {
                 if (!runtime.run_interpreter_fallback(ctx))
                     runtime.stop("No recompiled entry at " + hex32(pc) +
                                  ": this corpus labels real entry points only, and the interpreter is off");
-            },
-            [](std::uint32_t slot, std::uint32_t address) {
-                if (d012_pmu_begin != nullptr) d012_pmu_begin(slot, address);
-            },
-            [](std::uint32_t slot) {
-                if (d012_pmu_end != nullptr) d012_pmu_end(slot);
             },
         };
         return api;

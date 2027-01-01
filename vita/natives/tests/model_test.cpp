@@ -8,7 +8,7 @@
 // positive and NaN, times negative, zero, -0, positive and NaN, flags with and without 0x1000, a null object.
 // Compared: the call logs, v0, pc, sp, s0-s8, f20-f31 and the memory window except the dead frame.
 // Usage: model_test [cases] [seed] [which]; which: 1 0x089B263C, 2 0x089BD534, 3 0x089BD344, 4 0x089B9150,
-// 5 0x089B86C4, 6 0x089B7F8C alone, 7 0x089B7DF0 alone, 8 0x089B83AC, 9 0x089B81B4, 10 0x089B2974, 11 0x089B2974's timing, 12 0x089B2CCC, 13 0x089B1994 split (D012_FAST_MASK=15: the hand-written evaluation). Built by model_test.sh against the local generated code.
+// 5 0x089B86C4, 6 0x089B7F8C alone, 7 0x089B7DF0 alone, 8 0x089B83AC, 9 0x089B81B4. Built by model_test.sh against the local generated code.
 #include "fast_prelude.h"
 #include <atomic>
 #include <chrono>
@@ -23,15 +23,6 @@
 namespace d012 {
 std::atomic<bool> g_natives_on{true};
 }
-static double g_time_generated = 0.0, g_time_native = 0.0;
-namespace psprecomp { void recomp_unit_8284(CorpusRuntime &, AllegrexContext &); }
-namespace d012 {
-}
-extern "C" int d012_fast_on = 1;
-extern "C" int d012_prefetch_on = 1;
-extern "C" int d012_fast_mask = 0;   // (mode 13: D012_FAST_MASK)
-extern "C" unsigned int d012_anim_counts[8] = {};
-extern "C" unsigned int d012_split_counts[6] = {};
 #include "d012_native_model.hpp"
 #include "d012_native_089B1994.hpp"
 using namespace psprecomp;
@@ -148,7 +139,7 @@ void stub(CorpusRuntime &, AllegrexContext &ctx) {
 bool run(State &s, bool native, int which) {
     TestRuntime rt(s.ram());
     g_state = &s;
-    s.ctx.pc = which == 13 ? 0x089B1994u : which == 12 ? 0x089B2CCCu : which == 10 ? 0x089B2974u : which == 9 ? 0x089B81B4u : which == 8 ? 0x089B83ACu : which == 7 ? 0x089B7DF0u : which == 6 ? 0x089B7F8Cu : which == 5 ? 0x089B86C4u : which == 4 ? 0x089B9150u : which == 3 ? 0x089BD344u : which == 2 ? 0x089BD534u : 0x089B263Cu;
+    s.ctx.pc = which == 9 ? 0x089B81B4u : which == 8 ? 0x089B83ACu : which == 7 ? 0x089B7DF0u : which == 6 ? 0x089B7F8Cu : which == 5 ? 0x089B86C4u : which == 4 ? 0x089B9150u : which == 3 ? 0x089BD344u : which == 2 ? 0x089BD534u : 0x089B263Cu;
     if (native) {
         AotFastView view = rt.memory().aot_fast_view();
         if (which == 6 || which == 7) {   // the helpers alone: f0 as they return it
@@ -158,10 +149,7 @@ bool run(State &s, bool native, int which) {
             s.ctx.pc = s.ctx.gpr[31];
             return true;
         }
-        const bool ok = which == 13  ? d012::native_089B1994(rt, s.ctx, view)
-                        : which == 12 ? d012::native_089B2CCC(rt, s.ctx, view)
-                        : which == 10 ? d012::native_089B2974(rt, s.ctx, view)
-                        : which == 9 ? d012::native_089B81B4(rt, s.ctx, view)
+        const bool ok = which == 9 ? d012::native_089B81B4(rt, s.ctx, view)
                         : which == 8 ? d012::native_089B83AC(rt, s.ctx, view)
                         : which == 5 ? d012::native_089B86C4(rt, s.ctx, view)
                         : which == 4 ? d012::native_089B9150(rt, s.ctx, view)
@@ -182,27 +170,20 @@ float pick(std::mt19937 &r, std::initializer_list<float> v) { return v.begin()[r
 }  // namespace
 
 int main(int argc, char **argv) {
-    d012::g_model_anim_on = true;   // (the headers' weak switches are off by default)
-    d012::g_model_draw_on = true;
-    d012::g_anim_split_on = true;
     const int cases = argc > 1 ? std::atoi(argv[1]) : 20000;
     const int which = argc > 3 ? std::atoi(argv[3]) : 1;
-    if (const char *m = std::getenv("D012_FAST_MASK")) d012_fast_mask = std::atoi(m);
-    if (std::getenv("D012_SPLIT_SOLO")) d012::split::g_solo = true;
-    if (const char *sp = std::getenv("D012_SPIN")) d012::split::g_spin_micros = std::atoi(sp);
     std::mt19937 r(argc > 2 ? std::atoi(argv[2]) : 1);
     static State a, b;
     {
         TestRuntime rt(a.ram());
 #include "model_units_register.inc"
     }
-    if (which != 13) g_functions[0x089B1994u] = stub;
+    g_functions[0x089B1994u] = stub;
     if (which != 2) g_functions[0x089BD534u] = stub;
     if (which != 3) g_functions[0x089BD344u] = stub;
     g_functions[0x089BCF88u] = stub;
     for (std::uint32_t f : {0x08935828u, 0x089B0FE0u, 0x089B10D4u, 0x089BA46Cu, 0x089B0C0Cu, 0x089B16D0u, 0x089B15F4u}) g_functions[f] = stub;
     if (which != 9) g_functions[0x089B81B4u] = stub;
-    if (which == 13) g_functions[0x089B9150u] = stub;
     if (which != 8) g_functions[0x089B83ACu] = stub;
     if (which != 5) g_functions[0x089B86C4u] = stub;
     // 0x089BD344's jump table (0x089D26A8, 40 entries), as the game has it
@@ -215,374 +196,6 @@ int main(int argc, char **argv) {
     for (int k = 0; k < cases; ++k) {
         a.clear();
         for (int i = 0; i < 40; ++i) a.w32(0x089D26A8u + 4 * i, 0x089B0000u | kTargets[i]);
-        if (which == 14) {   // timing: 0x089B1994 by hand, split on and off, one call repeated (T_NO3, a fixed shape)
-            static std::vector<std::uint8_t> page;
-            if (page.empty()) {
-                FILE *f = std::fopen(OUT_DIR "/const_page.bin", "rb");
-                page.resize(0x1000);
-                if (f == nullptr || std::fread(page.data(), 1, 0x1000, f) != 0x1000) { std::printf("no const_page.bin\n"); return 1; }
-                std::fclose(f);
-            }
-            std::memcpy(a.at(0x089D2000u), page.data(), 0x1000);
-            const auto to_half = [](float x) {
-                const std::uint32_t b = std::bit_cast<std::uint32_t>(x);
-                const std::uint32_t sign = (b >> 16u) & 0x8000u;
-                const int e = int((b >> 23u) & 0xFFu) - 112;
-                if ((b & 0x7FFFFFFFu) == 0u || e <= 0) return std::uint16_t(sign);
-                if (e >= 31) return std::uint16_t(sign | 0x7C00u);
-                return std::uint16_t(sign | (std::uint32_t(e) << 10u) | ((b >> 13u) & 0x3FFu));
-            };
-            const std::uint32_t object = kObject, bones_at = 0x09010000u, state = 0x09030000u, records = 0x09031000u,
-                                cursors = 0x09032000u, keys0 = 0x09040000u;
-            const std::uint32_t bones = 60u;
-            const std::uint32_t count = 56u;
-            a.w32(object + 12, bones_at), a.w16(object + 32, std::uint16_t(bones)), a.w32(object + 48, r() % 4 ? 4u : 0u);
-            for (std::uint32_t x = bones_at; x < bones_at + 64 * 256; x += 4) a.w32(x, r() % 3 ? 0u : r());
-            for (std::uint32_t b = 0; b < 64; ++b) {
-                a.w32(bones_at + 256 * b + 196, r() % 4 ? 0u : 1u);
-                a.w32(bones_at + 256 * b + 200, r() & 0x001F001Fu);
-                for (int k = 1; k < 4; ++k) a.wf(bones_at + 256 * b + 204 + 4 * k, float(r() % 1000) / 1000.0f);
-            }
-            const bool calls = r() % 10 == 0;
-            const std::uint32_t kinds[] = {72, 75, 76, 77, 78, 100, 70, 73, 74, 75, 76};
-            for (std::uint32_t ch = 0; ch < count; ++ch) {
-                const std::uint32_t keys = keys0 + ch * 0x200u;
-                const bool half = r() % 6 != 0;
-                const std::uint32_t kc = r() % 6u, comps = 3u + r() % 2u;
-                const std::uint32_t tp = r() % 8u;
-                std::uint32_t type = tp < 2u ? 4u : tp == 2u ? 1u : tp < 5u ? 0u : tp == 5u ? 2u : tp == 6u ? 3u : r() % 16u;
-                if (std::getenv("T_TYPES") && type > 4u) type = r() % 5u;
-                if (std::getenv("T_NO3") && (type == 3u || type > 4u)) type = r() % 2u ? 0u : 4u;
-                if (const char *only = std::getenv("T_ONLY")) type = std::uint32_t(std::atoi(only));
-                const std::uint32_t words = comps * (type == 2u ? 3u : type == 3u ? 5u : 1u);
-                const std::uint32_t stride = half ? (words * 4u + 4u) / 2u : words * 4u + 4u;
-                float time = float(r() % 100) / 1000.0f;
-                for (std::uint32_t q = 0; q < kc + 2u && q * stride < 0x200u - stride; ++q) {
-                    if (r() % 6) time += float(r() % 300) / 1000.0f;
-                    for (std::uint32_t w = 0; w <= words; ++w) {
-                        const float v = w == 0 ? time : float(int(r() % 2001) - 1000) / 1000.0f;
-                        if (half) a.w16(keys + q * stride + 2 * w, r() % 60 == 0 ? std::uint16_t(r()) : to_half(v));
-                        else a.wf(keys + q * stride + 4 * w, v);
-                    }
-                }
-                const std::uint32_t rec = records + 16u * ch;
-                for (int i = 0; i < 16; i += 4) a.w32(rec + i, r());
-                a.w32(rec + 4, keys);
-                a.w16(rec + 8, std::uint16_t((half ? 0x80u : 0u) | (comps - 1u) << 8 | type));
-                a.w16(rec + 10, std::uint16_t(kc));
-                *a.at(rec + 12) = std::uint8_t(comps);
-                *a.at(rec + 13) = std::uint8_t(kinds[r() % 11]);
-                if (const char *kd = std::getenv("T_KIND")) *a.at(rec + 13) = std::uint8_t(std::atoi(kd));
-                const std::uint32_t index = r() % 12 == 0 ? bones + r() % 4 : r() % (r() % 2 ? bones : std::min(bones, 6u));
-                a.w16(rec + 14, std::uint16_t(index));
-                a.w16(rec + 2, std::uint16_t((a.r32(rec) >> 16) & ~1u) | (calls && r() % 8 == 0 ? 0u : 1u));
-                a.w16(cursors + 2 * ch, std::uint16_t((r() % (kc + 1)) * stride));
-            }
-            a.w32(state + 4, records), a.w32(state + 8, cursors), a.w16(state + 12, std::uint16_t(count));
-            a.w16(state + 14, std::uint16_t(r() % 2)), a.wf(state + 16, 0.0f), a.wf(state + 20, 2.0f);
-            a.wf(state + 24, 1.0f), a.wf(state + 28, float(r() % 2000) / 1000.0f);
-            a.w32(kControl, 0u);
-            AllegrexContext &c = a.ctx;
-            c = AllegrexContext{};
-            for (int i = 1; i < 32; ++i) c.gpr[i] = r();
-            for (int i = 0; i < 32; ++i) c.fpr[i] = float(int(r() % 2000) - 1000) / 100.0f;
-            for (std::size_t i = 0; i < c.vfpu.size(); ++i) c.vfpu[i] = float(int(r() % 2000) - 1000) / 256.0f;
-            c.vfpu_ctrl[0] = 0xE4u, c.vfpu_ctrl[1] = 0xE4u, c.vfpu_ctrl[2] = 0u, c.vfpu_ctrl[3] = r() & 0x3Fu;
-            c.gpr[4] = object, c.gpr[5] = state;
-            c.gpr[6] = 2u | (r() % 3 == 0 ? 1u : 0u) | (r() % 4 == 0 ? 0x1000u : 0u);
-            c.gpr[7] = r() % 3 == 0 ? 1u : 0u;
-            c.fpr[12] = float(r() % 100) / 1000.0f;
-            c.fpr[13] = pick(r, {1.0f, 1.0f, 1.0f, 0.5f, 0.25f, 0.0f, 1.5f});
-            c.gpr[29] = kStack, c.gpr[31] = kReturn;
-            c.gpr[6] = 2u;   // (no time step: every call the same)
-            c.gpr[7] = 0u;
-            for (std::uint32_t ch = 0; ch < count; ++ch) {   // (one bone a channel, a few with two; no calls out)
-                const std::uint32_t rec = records + 16u * ch;
-                a.w16(rec + 14, std::uint16_t(ch < 50u ? ch : ch - 50u));
-                a.w16(rec + 2, std::uint16_t(a.r32(rec) >> 16) | 1u);
-            }
-            TestRuntime rt(a.ram());
-            g_state = &a;
-            auto view = rt.memory().aot_fast_view();
-            const AllegrexContext start = c;
-            d012::g_natives_on = true;
-            const int rounds = 20000;
-            double t[2]{};
-            for (int pass = 0; pass < 4; ++pass) {
-                const bool on = pass % 2 == 1;
-                d012::g_anim_split_on = on;
-                const auto t0 = std::chrono::steady_clock::now();
-                for (int n = 0; n < rounds; ++n) { c = start; d012::native_089B1994(rt, c, view); }
-                t[on] += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / rounds;
-            }
-            std::printf("0x089B1994 by hand, %u channels, a call: split off %.2f us, on %.2f us (worker groups %u, jobs %u)\n", count,
-                        t[0] / 2, t[1] / 2, d012::split::pool().worker_groups.load(), d012::split::pool().jobs.load());
-            return 0;
-        }
-        if (which == 13) {   // 0x089B1994 with its channels shared with the worker (split) against the generated
-            static std::vector<std::uint8_t> page;
-            if (page.empty()) {
-                FILE *f = std::fopen(OUT_DIR "/const_page.bin", "rb");
-                page.resize(0x1000);
-                if (f == nullptr || std::fread(page.data(), 1, 0x1000, f) != 0x1000) { std::printf("no const_page.bin\n"); return 1; }
-                std::fclose(f);
-            }
-            std::memcpy(a.at(0x089D2000u), page.data(), 0x1000);
-            const auto to_half = [](float x) {
-                const std::uint32_t b = std::bit_cast<std::uint32_t>(x);
-                const std::uint32_t sign = (b >> 16u) & 0x8000u;
-                const int e = int((b >> 23u) & 0xFFu) - 112;
-                if ((b & 0x7FFFFFFFu) == 0u || e <= 0) return std::uint16_t(sign);
-                if (e >= 31) return std::uint16_t(sign | 0x7C00u);
-                return std::uint16_t(sign | (std::uint32_t(e) << 10u) | ((b >> 13u) & 0x3FFu));
-            };
-            const std::uint32_t object = kObject, bones_at = 0x09010000u, state = 0x09030000u, records = 0x09031000u,
-                                cursors = 0x09032000u, keys0 = 0x09040000u;
-            const std::uint32_t bones = 4u + r() % 60u;
-            const std::uint32_t count = std::uint32_t(pick(r, {8, 12, 16, 24, 40, 64, 100, 3}));
-            a.w32(object + 12, bones_at), a.w16(object + 32, std::uint16_t(bones)), a.w32(object + 48, r() % 4 ? 4u : 0u);
-            for (std::uint32_t x = bones_at; x < bones_at + 64 * 256; x += 4) a.w32(x, r() % 3 ? 0u : r());
-            for (std::uint32_t b = 0; b < 64; ++b) {
-                a.w32(bones_at + 256 * b + 196, r() % 4 ? 0u : 1u);
-                a.w32(bones_at + 256 * b + 200, r() & 0x001F001Fu);
-                for (int k = 1; k < 4; ++k) a.wf(bones_at + 256 * b + 204 + 4 * k, float(r() % 1000) / 1000.0f);
-            }
-            const bool calls = r() % 10 == 0;
-            const std::uint32_t kinds[] = {72, 75, 76, 77, 78, 100, 70, 73, 74, 75, 76};
-            for (std::uint32_t ch = 0; ch < count; ++ch) {
-                const std::uint32_t keys = keys0 + ch * 0x200u;
-                const bool half = r() % 6 != 0;
-                const std::uint32_t kc = r() % 6u, comps = 3u + r() % 2u;
-                const std::uint32_t tp = r() % 8u;
-                std::uint32_t type = tp < 2u ? 4u : tp == 2u ? 1u : tp < 5u ? 0u : tp == 5u ? 2u : tp == 6u ? 3u : r() % 16u;
-                if (std::getenv("T_TYPES") && type > 4u) type = r() % 5u;
-                if (std::getenv("T_NO3") && (type == 3u || type > 4u)) type = r() % 2u ? 0u : 4u;
-                if (const char *only = std::getenv("T_ONLY")) type = std::uint32_t(std::atoi(only));
-                const std::uint32_t words = comps * (type == 2u ? 3u : type == 3u ? 5u : 1u);
-                const std::uint32_t stride = half ? (words * 4u + 4u) / 2u : words * 4u + 4u;
-                float time = float(r() % 100) / 1000.0f;
-                for (std::uint32_t q = 0; q < kc + 2u && q * stride < 0x200u - stride; ++q) {
-                    if (r() % 6) time += float(r() % 300) / 1000.0f;
-                    for (std::uint32_t w = 0; w <= words; ++w) {
-                        const float v = w == 0 ? time : float(int(r() % 2001) - 1000) / 1000.0f;
-                        if (half) a.w16(keys + q * stride + 2 * w, r() % 60 == 0 ? std::uint16_t(r()) : to_half(v));
-                        else a.wf(keys + q * stride + 4 * w, v);
-                    }
-                }
-                const std::uint32_t rec = records + 16u * ch;
-                for (int i = 0; i < 16; i += 4) a.w32(rec + i, r());
-                a.w32(rec + 4, keys);
-                a.w16(rec + 8, std::uint16_t((half ? 0x80u : 0u) | (comps - 1u) << 8 | type));
-                a.w16(rec + 10, std::uint16_t(kc));
-                *a.at(rec + 12) = std::uint8_t(comps);
-                *a.at(rec + 13) = std::uint8_t(kinds[r() % 11]);
-                if (const char *kd = std::getenv("T_KIND")) *a.at(rec + 13) = std::uint8_t(std::atoi(kd));
-                const std::uint32_t index = r() % 12 == 0 ? bones + r() % 4 : r() % (r() % 2 ? bones : std::min(bones, 6u));
-                a.w16(rec + 14, std::uint16_t(index));
-                a.w16(rec + 2, std::uint16_t((a.r32(rec) >> 16) & ~1u) | (calls && r() % 8 == 0 ? 0u : 1u));
-                a.w16(cursors + 2 * ch, std::uint16_t((r() % (kc + 1)) * stride));
-            }
-            a.w32(state + 4, records), a.w32(state + 8, cursors), a.w16(state + 12, std::uint16_t(count));
-            a.w16(state + 14, std::uint16_t(r() % 2)), a.wf(state + 16, 0.0f), a.wf(state + 20, 2.0f);
-            a.wf(state + 24, 1.0f), a.wf(state + 28, float(r() % 2000) / 1000.0f);
-            a.w32(kControl, 0u);
-            AllegrexContext &c = a.ctx;
-            c = AllegrexContext{};
-            for (int i = 1; i < 32; ++i) c.gpr[i] = r();
-            for (int i = 0; i < 32; ++i) c.fpr[i] = float(int(r() % 2000) - 1000) / 100.0f;
-            for (std::size_t i = 0; i < c.vfpu.size(); ++i) c.vfpu[i] = float(int(r() % 2000) - 1000) / 256.0f;
-            c.vfpu_ctrl[0] = 0xE4u, c.vfpu_ctrl[1] = 0xE4u, c.vfpu_ctrl[2] = 0u, c.vfpu_ctrl[3] = r() & 0x3Fu;
-            c.gpr[4] = object, c.gpr[5] = state;
-            c.gpr[6] = 2u | (r() % 3 == 0 ? 1u : 0u) | (r() % 4 == 0 ? 0x1000u : 0u);
-            c.gpr[7] = r() % 3 == 0 ? 1u : 0u;
-            c.fpr[12] = float(r() % 100) / 1000.0f;
-            c.fpr[13] = pick(r, {1.0f, 1.0f, 1.0f, 0.5f, 0.25f, 0.0f, 1.5f});
-            c.gpr[29] = kStack, c.gpr[31] = kReturn;
-            b.copy_from(a);
-            d012::g_natives_on = false;
-            const bool ok_a = run(a, false, 13);
-            d012::g_natives_on = true;
-            const std::uint32_t jobs_before = d012::split::pool().jobs.load();
-            const bool ok_b = run(b, true, 13);
-            const bool was_split = d012::split::pool().jobs.load() != jobs_before;
-            const auto feq = [](float x, float y) {
-                return std::bit_cast<std::uint32_t>(x) == std::bit_cast<std::uint32_t>(y) || (std::isnan(x) && std::isnan(y));
-            };
-            bool same = ok_a && ok_b && a.calls == b.calls && a.ctx.gpr[2] == b.ctx.gpr[2] && a.ctx.gpr[3] == b.ctx.gpr[3] &&
-                        a.ctx.pc == b.ctx.pc && a.ctx.gpr[29] == b.ctx.gpr[29];
-            for (int i : {16, 17, 18, 19, 20, 21, 22, 23, 30}) same = same && a.ctx.gpr[i] == b.ctx.gpr[i];
-            for (int i = 20; i < 32; ++i) same = same && feq(a.ctx.fpr[i], b.ctx.fpr[i]);
-            bool vf = true;   // (compared only when not split: scratch the split leaves as the game thread's last channel)
-            if (!was_split) {
-                for (std::size_t i = 0; i < a.ctx.vfpu.size(); ++i) vf = vf && feq(a.ctx.vfpu[i], b.ctx.vfpu[i]);
-            }
-            bool mem = true;
-            std::uint32_t first = 0;
-            for (const auto &p : State::kPages)
-                for (std::uint32_t x = p[0]; x < p[0] + p[1]; x += 4) {
-                    if (x >= kStack - 0x1000u && x < kStack) continue;
-                    if (!feq(std::bit_cast<float>(a.r32(x)), std::bit_cast<float>(b.r32(x)))) { mem = false; first = x; break; }
-                }
-            if (was_split) ++blends; else ++singles;
-            if (!(same && vf && mem)) {
-                if (differ < 8)
-                    std::printf("case %d differs: ok %d/%d same %d vfpu %d mem %d (first %08X: %08X %08X) split %d count %u\n", k, ok_a,
-                                ok_b, same, vf, mem, first, mem ? 0u : a.r32(first), mem ? 0u : b.r32(first), was_split, count);
-                if (differ < 2) {
-                    int shown = 0;
-                    for (std::uint32_t x = kWindow; x < kWindow + kWindowSize && shown < 12; x += 4)
-                        if (!feq(std::bit_cast<float>(a.r32(x)), std::bit_cast<float>(b.r32(x)))) {
-                            std::printf("  %08X: %08X %08X\n", x, a.r32(x), b.r32(x));
-                            ++shown;
-                        }
-                    for (std::uint32_t ch = 0; ch < count; ++ch)
-                        std::printf("  ch %u bone %u kind %u flag %u fmt %04X\n", ch, a.r32(records + 16 * ch + 12) >> 16,
-                                    *a.at(records + 16 * ch + 13), a.r32(records + 16 * ch) >> 16 & 1u, a.r32(records + 16 * ch + 8) & 0xFFFFu);
-                    std::printf("  mode %u flags %X bones %u\n", c.gpr[7], c.gpr[6], bones);
-                }
-                if (differ < 3) {
-                    for (const auto &cl : a.calls) std::printf("  generated calls %08X a0-a3 %08X %08X %08X %08X f12 %a f13 %a sp %08X ra %08X\n", cl.target, cl.a0, cl.a1, cl.a2, cl.a3, cl.f12, cl.f13, cl.sp, cl.ra);
-                    for (const auto &cl : b.calls) std::printf("  native calls    %08X a0-a3 %08X %08X %08X %08X f12 %a f13 %a sp %08X ra %08X\n", cl.target, cl.a0, cl.a1, cl.a2, cl.a3, cl.f12, cl.f13, cl.sp, cl.ra);
-                }
-                ++differ;
-            }
-            continue;
-        }
-        if (which == 12) {   // 0x089B2CCC: whether a bone is another's ancestor
-            const std::uint32_t object = kObject, bones = 0x09010000u;
-            a.w32(object + 12, bones);
-            for (std::uint32_t i = 0; i < 16; ++i) {   // parents before children (the chains end), the root marker, high bits
-                const std::uint32_t parent = i == 0 || r() % 6 == 0 ? 0xFFFu : r() % i;
-                a.w16(bones + 256 * i + 64, std::uint16_t(parent | (r() % 4 == 0 ? (r() & 0xF000u) : 0u)));
-            }
-            AllegrexContext &c = a.ctx;
-            c = AllegrexContext{};
-            for (int i = 1; i < 32; ++i) c.gpr[i] = r();
-            c.gpr[4] = object;
-            c.gpr[5] = r() % 16;
-            c.gpr[6] = r() % 10 == 0 ? 0xFFFu + (r() % 2) : r() % 16;
-            c.gpr[29] = kStack, c.gpr[31] = kReturn;
-            b.copy_from(a);
-            d012::g_natives_on = false;
-            const bool ok_a = run(a, false, 12);
-            d012::g_natives_on = true;
-            const bool ok_b = run(b, true, 12);
-            bool same = ok_a && ok_b && a.ctx.gpr[2] == b.ctx.gpr[2] && a.ctx.pc == b.ctx.pc && a.ctx.gpr[29] == b.ctx.gpr[29];
-            for (int i : {16, 17, 18, 19, 20, 21, 22, 23, 30}) same = same && a.ctx.gpr[i] == b.ctx.gpr[i];
-            bool mem = true;
-            for (const auto &p : State::kPages)
-                for (std::uint32_t x = p[0]; x < p[0] + p[1]; x += 4) {
-                    if (x >= kStack - 0x1000u && x < kStack) continue;
-                    if (a.r32(x) != b.r32(x)) { mem = false; break; }
-                }
-            if (a.ctx.gpr[2]) ++blends; else ++singles;
-            if (!(same && mem)) {
-                if (differ < 8)
-                    std::printf("case %d differs: ok %d/%d same %d mem %d v0 %u/%u from %u to %u\n", k, ok_a, ok_b, same, mem,
-                                a.ctx.gpr[2], b.ctx.gpr[2], c.gpr[5], c.gpr[6]);
-                ++differ;
-            }
-            continue;
-        }
-        if (which == 11) {   // timing: 0x089B2974 generated (its unit called directly) and native, one 12-bone skeleton
-            const std::uint32_t object = kObject, bones = 0x09010000u;
-            a.w32(object + 12, bones), a.w32(object + 48, 0u), a.w16(object + 32, 12);
-            for (std::uint32_t x = bones; x < bones + 14 * 256; x += 4) a.wf(x, float(int(r() % 2000) - 1000) / 512.0f);
-            for (std::uint32_t i = 0; i < 13; ++i) {
-                a.w16(bones + 256 * i + 64, std::uint16_t(i == 0 ? -1 : int(r() % i)));
-                a.w16(bones + 256 * i + 66, std::uint16_t(r() & 0x21u));
-            }
-            for (int i = 0; i < 64; i += 4) a.wf(0x089D2650u + i, (i % 20) == 0 ? 1.0f : 0.0f);
-            AllegrexContext &c = a.ctx;
-            c = AllegrexContext{};
-            c.vfpu_ctrl[0] = 0xE4u, c.vfpu_ctrl[1] = 0xE4u, c.vfpu_ctrl[2] = 0u;
-            c.gpr[4] = object, c.gpr[29] = kStack, c.gpr[31] = kReturn, c.pc = 0x089B2974u;
-            TestRuntime rt(a.ram());
-            g_state = &a;
-            auto view = rt.memory().aot_fast_view();
-            const AllegrexContext start = c;
-            constexpr int kRounds = 200000;
-            const auto t0 = std::chrono::steady_clock::now();
-            for (int n = 0; n < kRounds; ++n) { c = start; psprecomp::recomp_unit_8284(rt, c); }
-            const auto t1 = std::chrono::steady_clock::now();
-            for (int n = 0; n < kRounds; ++n) { c = start; d012::native_089B2974(rt, c, view); }
-            const auto t2 = std::chrono::steady_clock::now();
-            std::printf("0x089B2974, 12 bones, a call: generated %.3f us, native %.3f us\n",
-                        std::chrono::duration<double, std::micro>(t1 - t0).count() / kRounds,
-                        std::chrono::duration<double, std::micro>(t2 - t1).count() / kRounds);
-            return 0;
-        }
-        if (which == 10) {   // 0x089B2974: the skeleton's bone matrices
-            const std::uint32_t object = kObject, bones = 0x09010000u, given = 0x09030000u;
-            const auto rnd = [&] {
-                return r() % 200 == 0 ? pick(r, {std::nanf(""), INFINITY, -0.0f, 1e-30f}) : float(int(r() % 2000) - 1000) / 512.0f;
-            };
-            const std::uint32_t count = std::uint32_t(pick(r, {0, 1, 2, 3, 5, 8, 12, -1}));
-            a.w32(object + 12, bones);
-            a.w32(object + 48, r());
-            a.w16(object + 32, std::uint16_t(count));
-            for (int i = 0; i < 64; i += 4) a.wf(object + 144 + i, rnd()), a.wf(0x089D2650u + i, (i % 20) == 0 ? 1.0f : 0.0f);
-            for (std::uint32_t x = bones; x < bones + 14 * 256; x += 4) a.wf(x, rnd());
-            for (int i = 0; i < 256; i += 4) a.wf(given + i, rnd());
-            for (std::uint32_t i = 0; i < 13; ++i) {
-                const std::uint32_t bone = bones + 256 * i;
-                const int parent = r() % 5 == 0 ? -1 - int(r() % 3) : (i == 0 ? -1 : int(r() % i));
-                a.w16(bone + 64, std::uint16_t(parent));
-                a.w16(bone + 66, std::uint16_t(r() & (r() % 2 ? 0x33u : 0xFFFFu)));
-                a.w32(bone + 48, given + 64 * (r() % 3));
-                if (r() % 3 == 0) {   // a unit quaternion
-                    const float q[4] = {0.5f, -0.5f, 0.5f, 0.5f};
-                    for (int c = 0; c < 4; ++c) a.wf(bone + 96 + 4 * c, q[c]);
-                }
-            }
-            a.w32(kControl, 0u);
-            AllegrexContext &c = a.ctx;
-            c = AllegrexContext{};
-            for (int i = 1; i < 32; ++i) c.gpr[i] = r();
-            for (int i = 0; i < 32; ++i) c.fpr[i] = float(int(r() % 2000) - 1000) / 100.0f;
-            for (std::size_t i = 0; i < c.vfpu.size(); ++i) c.vfpu[i] = rnd();
-            c.vfpu_ctrl[0] = 0xE4u, c.vfpu_ctrl[1] = 0xE4u, c.vfpu_ctrl[2] = 0u, c.vfpu_ctrl[3] = r() & 0x3Fu;
-            c.gpr[4] = r() % 40 == 0 ? 0u : object;
-            c.gpr[29] = kStack, c.gpr[31] = kReturn;
-            b.copy_from(a);
-            d012::g_natives_on = false;
-            const auto t0 = std::chrono::steady_clock::now();
-            const bool ok_a = run(a, false, 10);
-            const auto t1 = std::chrono::steady_clock::now();
-            d012::g_natives_on = true;
-            const bool ok_b = run(b, true, 10);
-            const auto t2 = std::chrono::steady_clock::now();
-            g_time_generated += std::chrono::duration<double>(t1 - t0).count();
-            g_time_native += std::chrono::duration<double>(t2 - t1).count();
-            const auto feq = [](float x, float y) {
-                return std::bit_cast<std::uint32_t>(x) == std::bit_cast<std::uint32_t>(y) || (std::isnan(x) && std::isnan(y));
-            };
-            bool same = ok_a && ok_b && a.ctx.gpr[2] == b.ctx.gpr[2] && a.ctx.pc == b.ctx.pc && a.ctx.gpr[29] == b.ctx.gpr[29];
-            for (int i : {16, 17, 18, 19, 20, 21, 22, 23, 30}) same = same && a.ctx.gpr[i] == b.ctx.gpr[i];
-            for (int i = 20; i < 32; ++i) same = same && feq(a.ctx.fpr[i], b.ctx.fpr[i]);
-            bool vf = true;
-            for (std::size_t i = 0; i < a.ctx.vfpu.size(); ++i) vf = vf && feq(a.ctx.vfpu[i], b.ctx.vfpu[i]);
-            for (int i = 0; i < 4; ++i) vf = vf && a.ctx.vfpu_ctrl[i] == b.ctx.vfpu_ctrl[i];
-            bool mem = true;
-            std::uint32_t first = 0;
-            for (const auto &p : State::kPages)
-                for (std::uint32_t x = p[0]; x < p[0] + p[1]; x += 4) {
-                    if (x >= kStack - 0x1000u && x < kStack) continue;
-                    if (!feq(std::bit_cast<float>(a.r32(x)), std::bit_cast<float>(b.r32(x)))) { mem = false; first = x; break; }
-                }
-            if (int(count) > 0 && c.gpr[4]) ++blends; else ++singles;
-            if (!(same && vf && mem)) {
-                if (differ < 8) {
-                    std::printf("case %d differs: ok %d/%d s/f %d vfpu %d mem %d (first %08X: %08X %08X) v0 %08X/%08X count %d\n", k,
-                                ok_a, ok_b, same, vf, mem, first, mem ? 0u : a.r32(first), mem ? 0u : b.r32(first), a.ctx.gpr[2],
-                                b.ctx.gpr[2], int(count));
-                    for (std::size_t i = 0; i < 128; ++i)
-                        if (!feq(a.ctx.vfpu[i], b.ctx.vfpu[i])) { std::printf("  vfpu %zu: %a %a\n", i, a.ctx.vfpu[i], b.ctx.vfpu[i]); break; }
-                }
-                ++differ;
-            }
-            continue;
-        }
         if (which == 9) {   // 0x089B81B4: a value into a material color by kind
             static const std::uint8_t kTable[] = {44,1,48,1,56,0,56,1,56,0,56,0,56,0};
             for (int i = 0; i < 14; ++i) *a.at(0x089D21E0u + 2 * 130 + i) = kTable[i];
@@ -1084,15 +697,7 @@ int main(int argc, char **argv) {
             ++differ;
         }
     }
-    if (which == 13)
-        std::printf("0x089B1994 split, cases %d: differ %d; split %d, not %d; groups taken by the worker %u of the jobs %u (fast mask %d)\n",
-                    cases, differ, blends, singles, d012::split::pool().worker_groups.load(), d012::split::pool().jobs.load(), d012_fast_mask);
-    else if (which == 12)
-        std::printf("0x089B2CCC, cases %d: differ %d; ancestor %d, not %d\n", cases, differ, blends, singles);
-    else if (which == 10)
-        std::printf("0x089B2974, cases %d: differ %d; with bones %d, without %d; time generated %.1f ms, native %.1f ms\n", cases,
-                    differ, blends, singles, g_time_generated * 1e3, g_time_native * 1e3);
-    else if (which == 9)
+    if (which == 9)
         std::printf("0x089B81B4, cases %d: differ %d; with calls %d, without %d\n", cases, differ, blends, singles);
     else if (which == 8)
         std::printf("0x089B83AC, cases %d: differ %d; with calls %d, without %d\n", cases, differ, blends, singles);

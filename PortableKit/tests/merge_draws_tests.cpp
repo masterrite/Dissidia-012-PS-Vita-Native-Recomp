@@ -1,4 +1,4 @@
-// Test 135: a model list's draws merged in the list reader: consecutive
+// Merging a model list's draws in the list reader: consecutive
 // GPU-vertex triangle lists or strips in a called list, with the same state,
 // vertex format and stride, whose vertices go on where the last one's ended,
 // handed on as one indexed triangle list (the same triangles, the same
@@ -96,9 +96,7 @@ int main() {
         ge.execute(memory, kList, 0u, done);
         return seen;
     };
-    (void)merge_counts_take();
     const std::vector<Seen> merged = run(Between::Nothing, true);
-    const MergeCounts mc = merge_counts_take();
     std::vector<std::uint16_t> expect(64u);
     std::vector<std::uint16_t> want;
     for (std::uint32_t k = 0; k < 3u; ++k) {
@@ -116,14 +114,13 @@ int main() {
                   merged[1].raw == memory.raw_pointer(kOther, 36u) && merged[1].indices.empty(),
               "the second: the caller's own draw, after it");
     }
-    check(mc.draws_in == 3u && mc.draws_out == 1u, "counted: three in, one out");
     check(run(Between::Nothing, false).size() == 4u, "merging off: four draws, as before");
     const std::vector<Seen> bone = run(Between::Bone, true);
     check(bone.size() == 3u && bone[0].raw_count == 8u && bone[1].raw_count == 4u,
           "a bone write between: the two before merged, the one after on its own");
     check(run(Between::Gap, true).size() == 3u, "vertices not going on: not merged");
     check(run(Between::State, true).size() == 3u, "a state change between: not merged");
-    // The review's three (test 135): a sink that throws, the resident limit,
+    // Three cases from review: a sink that throws, the resident limit,
     // and a port marker between two draws.
     {
         set_merge_draws(true);

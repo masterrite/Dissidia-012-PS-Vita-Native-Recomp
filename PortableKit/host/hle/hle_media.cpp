@@ -10,12 +10,9 @@
 #include "cheats/cheats.hpp"
 #endif
 #include "gpu/soft_raster.hpp"
-#include "bench/pmu.hpp"  // (all platforms: on_game_flip is empty but on the Vita)
 #if defined(__vita__)
 #include "gpu/gxm_renderer.hpp"
 #include "gpu/draw_geometry_loan.hpp"
-#include "portablekit/benchmark_switches.hpp"
-#include "bench/timed_tests.hpp"
 #include <cstdlib>
 #include <cstring>
 #endif
@@ -39,6 +36,7 @@
 #include "input/bindings.hpp"
 #include "settings/settings.hpp"
 #include "gpu/ge_state.hpp"
+#include "state/save_state.hpp"
 #include "perf/frame_stats.hpp"
 
 #include <algorithm>
@@ -65,13 +63,10 @@
 namespace portablekit {
 namespace {
 
-// <prefix>_TRACE_PACING=N prints the calls that pace a game's frames -- the
-// flip, the vblank waits, the controller reads and the vcount -- with the
-// emulated time, the vblank count, how far into the vblank period the call
-// came and the calling thread, N lines of them (3000 when N is not a
-// number), from vblank <prefix>_TRACE_PACING_FROM on (0 by default). It is
-// what a question like "how many vblanks does this game's frame take, and
-// which call waits them" is answered with.
+// <prefix>_TRACE_PACING=N prints the calls that pace the game's frames (the flip, vblank waits, controller
+// reads, vcount) with the emulated time, the vblank count, how far into the vblank period the call came and
+// the calling thread: N lines (3000 when N is not a number), from vblank <prefix>_TRACE_PACING_FROM on (0 by
+// default).
 void trace_pacing(const char *call, std::int64_t value = -1) {
     static const long limit = [] {
         const char *text = portablekit::env("TRACE_PACING");
@@ -154,11 +149,8 @@ MediaState &media() {
     return state;
 }
 
-// Runs a display list: the GE state machine produces draw calls for the
-// renderer and raises the guest's signal/finish callbacks in interrupt context.
-// A GE block transfer, row by row. A source in a framebuffer the renderer drew
-// is written back to guest memory first: the game copies the last frame of a
-// hunt this way and textures the quest reward screen's background from it.
+// A GE block transfer, row by row. A source in a framebuffer the renderer drew is written back to guest
+// memory first: the game copies a hunt's last frame this way and textures the quest reward screen with it.
 void block_transfer(Runtime &rt, const gpu::BlockTransfer &transfer) {
     psprecomp::GuestMemory &memory = rt.memory();
     const std::size_t row_bytes = static_cast<std::size_t>(transfer.width) * transfer.bytes_per_pixel;
@@ -178,7 +170,7 @@ void block_transfer(Runtime &rt, const gpu::BlockTransfer &transfer) {
         std::memmove(destination, source, row_bytes);
     }
 #if defined(__vita__)
-    if (gpu::gxm::available()) gpu::gxm::block_transfer(transfer);
+    if (gpu::gxm::available()) gpu::gxm::block_transfer(transfer, memory);
 #endif
 }
 
@@ -225,6 +217,8 @@ std::uint32_t execute_ge_list(Runtime &rt, std::uint32_t pc, std::uint32_t stall
         media().ge.set_draw_sink([&memory](const gpu::DrawCall &call) { gpu::gxm::submit(call, memory); });
     }
     if (!tl_ge_reader)
+#else
+    if (gpu::soft::active()) media().ge.set_draw_sink([&memory = rt.memory()](gpu::DrawCall &call) { gpu::soft::submit(call, memory); });
 #endif
     media().ge.set_transfer_sink([&rt](const gpu::BlockTransfer &transfer) { block_transfer(rt, transfer); });
     finished = false;
@@ -249,16 +243,11 @@ std::uint32_t execute_ge_list(Runtime &rt, std::uint32_t pc, std::uint32_t stall
 #if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
 // ---- The renderer on a core of its own -------------------------------------
 //
-// On a PSP the GE draws a display list while the CPU goes on with the game:
-// the game hands it a list (sceGeListEnQueue) and later waits for it
-// (sceGeListSync / sceGeDrawSync) before it touches what the list reads or
-// shows the picture. Dissidia hands over the frame's list just after a flip
-// and waits for it just before the next, so a whole frame of the game's code
-// runs while the list is drawn. Here the lists and the flips go to a thread
-// on the Vita's second core in the order the game gave them, and the game's
-// thread waits only where the game itself waits for the GE. The signal and
-// finish interrupts the lists raise reach the game when it next waits or
-// hands over a list (Dissidia waits right after each list in any case).
+// On a PSP the GE draws a display list while the CPU goes on: the game hands it a list (sceGeListEnQueue)
+// and later waits for it (sceGeListSync / sceGeDrawSync). Dissidia hands over the frame's list just after a
+// flip and waits just before the next, so a whole frame of game code runs while the list is drawn. Here the
+// lists and flips go, in order, to a thread on the Vita's second core, and the game waits only where it
+// waits for the GE. Signal and finish interrupts reach the game when it next waits or hands over a list.
 struct GeWorker {
     struct Job {
         bool flip{};
@@ -266,7 +255,6 @@ struct GeWorker {
         GeCallback callback{};       // its callbacks, as they were when it was handed over
         bool has_callback{};
         std::uint32_t framebuffer{};  // flip == true: the guest's framebuffer
-        std::uint64_t pad_us{};       // when the pad was read for the picture this flip shows
     };
     struct Signal {
         GeCallback callback;
@@ -290,54 +278,39 @@ GeWorker &ge_worker() {
     return *worker;
 }
 
-std::uint64_t vita_now_us() { return gpu::gxm::clock_us(); }
-
-// When the game read the pad for the frame being built, and for the one
-// before (whose list the next flip shows).
-std::uint64_t g_frame_pad_us = 0u, g_previous_frame_pad_us = 0u;
-bool g_pad_read_this_frame = false;
-
 // ---- From the reading thread to the drawing one ----------------------------
 //
-// A ring of items in the order the lists made them: draws (a copy of the
-// GE's state for each, with its bones), block transfers, flips, the lists'
-// signals, and the end of each job. A job counts as done (sceGeListSync,
-// the list's finish signal) only when the drawing thread has reached its
-// end, so nothing the game rewrites afterwards is still to be read.
+// A ring of items in list order: draws (a copy of the GE state for each, with its bones), block transfers,
+// flips, the lists' signals, and the end of each job. A job counts as done (sceGeListSync, the finish signal)
+// only when the drawing thread has reached its end, so nothing the game rewrites afterwards is still unread.
 struct PipeItem {
     // DrawLite: a draw made with the same state as the draw before it (equal
     // DrawCall::state_version): only what a prim changes is filled in.
     enum class Kind : std::uint8_t { Draw, DrawLite, Transfer, Flip, Signal, Done } kind{};
-    // DrawLite: its own fields are in `fields`, next to the kind, rather than
-    // in call (gpu::DrawFields, test 94).
+    // DrawLite: its own fields are in `fields`, next to the kind, rather than in call (gpu::DrawFields).
     gpu::DrawFields fields;
-    // Draw: the pieces of call's state the reader wrote (gpu::send_state, test
-    // 89); the rest is what the drawer already has.
+    // Draw: which pieces of call's state the reader wrote (gpu::send_state); the drawer already has the rest.
     std::uint64_t pieces{};
-    // Draw or DrawLite: the repeated draws after it, drawn with the same state
-    // (test 96, the renderer's new design, part 1: the pipe carries a draw and
-    // the draws that repeat its state as one item, not one item a draw). A
-    // follower is what the renderer reads of a repeated GPU-vertex draw that
-    // has no indices and no bones: its vertices, their count and size, its
-    // primitive (gpu::gxm never reads its addresses or prim count).
+    // Draw or DrawLite: the draws after it that repeat its state, carried in the same item instead of one item
+    // per draw. A follower holds what the renderer needs from a repeated GPU-vertex draw with no indices and no
+    // bones: its vertices, their count and stride, and its primitive (gpu::gxm never reads its addresses or
+    // prim count).
     struct Follower {
         const std::uint8_t *raw_vertices;
         std::uint32_t raw_count;
         std::uint16_t raw_stride;
         gpu::PrimitiveType primitive;
     };
-    static constexpr std::uint32_t kFollowers = 32u;  // (16 up to test 111: fewer items to hand over)
+    static constexpr std::uint32_t kFollowers = 32u;  // more per item means fewer items to hand over
     std::uint32_t followers{};
     Follower follow[kFollowers]{};
     gpu::DrawCall call;
     std::array<float, 96> bones{};
     gpu::BlockTransfer transfer{};
     std::uint32_t framebuffer{};
-    std::uint64_t pad_us{};
     GeWorker::Signal signal{};
     std::uint32_t list{};
     bool finished{};
-    std::uint64_t start_us{};
 };
 
 struct GePipe {
@@ -350,13 +323,9 @@ struct GePipe {
     std::unique_ptr<PipeItem[]> slots{new PipeItem[kSlots]};
     std::mutex mutex;
     std::condition_variable ready, space;
-    // Each on a cache line of its own (test 96): until then the four shared
-    // one, and with every draw the reader wrote head and read tail while the
-    // drawer wrote tail and read head, so the line crossed between the two
-    // cores several times a draw (in test 95's battles, handing a draw over
-    // was 39% of the list reader's busy time). The gaps are wider than a
-    // cache line (32 bytes on the Cortex-A9), whatever the allocation's
-    // alignment.
+    // Each index on its own cache line. When they shared one, the line bounced between the two cores several
+    // times per draw (in battles, handing draws over was 39% of the list reader's busy time). The gaps are
+    // wider than a Cortex-A9 cache line (32 bytes) regardless of the allocation's alignment.
     char gap0[64]{};
     std::atomic<std::uint32_t> head{0u};  // written by the reader
     char gap1[64]{};
@@ -368,27 +337,14 @@ struct GePipe {
     char gap4[64]{};
 };
 
-// Test 96: each side's copy of the other's index, read again only when it
-// says the ring is full (the reader) or empty (the drawer); fresh at every
-// item when switched off (gpu::gxm::pipe_index_cache). Reader thread only:
+// Each side keeps a copy of the other's index and only re-reads it when the copy says the ring is full (the
+// reader) or empty (the drawer). Reader thread only:
 std::uint32_t g_tail_seen = 0u;
 
 GePipe &ge_pipe() {
     static GePipe *pipe = new GePipe;  // never destroyed, as the worker
     return *pipe;
 }
-
-// Time the reader spends waiting for room in the ring (the drawer behind),
-// apart from its work (gpu::gxm::note_reader_blocked).
-struct ReaderBlocked {
-    std::uint64_t start{vita_now_us()};
-    gpu::ReaderStage before{static_cast<gpu::ReaderStage>(gpu::g_reader_stage.load(std::memory_order_relaxed))};
-    ReaderBlocked() { gpu::reader_stage(gpu::ReaderStage::Waiting); }
-    ~ReaderBlocked() {
-        gpu::gxm::note_reader_blocked(vita_now_us() - start);
-        gpu::reader_stage(before);
-    }
-};
 
 // The next free slot (waits while the ring is full); publish() hands it over.
 void publish(bool urgent = false);
@@ -397,9 +353,6 @@ void publish(bool urgent = false);
 // join it as followers (ge_pipe_draw) until anything else comes (reader
 // thread only). Every new item, and the reader stopping, hand it over.
 PipeItem *g_open = nullptr;
-// The list reader's frames (at its flips): test 104's contention test drops
-// its odd ones' draws.
-std::uint32_t g_reader_frames = 0u;
 void ge_pipe_close() {
     if (g_open == nullptr) return;
     g_open = nullptr;
@@ -412,9 +365,8 @@ PipeItem &pipe_slot() {
     const std::uint32_t h = p.head.load(std::memory_order_relaxed);
     // (Slots before the tail seen are free: the acquire that read it orders
     // the drawer's last use of them before this one.)
-    if (h - g_tail_seen != GePipe::kSlots && gpu::gxm::pipe_index_cache()) return p.slots[h % GePipe::kSlots];
+    if (h - g_tail_seen != GePipe::kSlots) return p.slots[h % GePipe::kSlots];
     while (h - (g_tail_seen = p.tail.load(std::memory_order_acquire)) == GePipe::kSlots) {
-        const ReaderBlocked blocked;
         std::unique_lock lock(p.mutex);
         p.reader_waiting.store(true, std::memory_order_seq_cst);
         p.space.wait_for(lock, std::chrono::milliseconds(2), [&] {
@@ -425,13 +377,9 @@ PipeItem &pipe_slot() {
     return p.slots[h % GePipe::kSlots];
 }
 
-// Hands the slot over. A drawer that has caught up and sleeps is woken for
-// an item the game may be waiting on (a flip, a signal, a transfer, the end of
-// a list) or once a few dozen draws are waiting, not for every draw: waking it
-// for each one (a lock, a notify and a thread switch, thousands of times a
-// frame) took the reader most of a frame whenever the drawer kept up (the
-// drawing-off test of test 68). Draws left over are taken within the
-// drawer's 2 ms timed wait at the latest.
+// Hands the slot over. A sleeping drawer is woken for an item the game may wait on (a flip, a signal, a
+// transfer, a list's end) or once a few dozen draws are waiting, not for every draw: waking it per draw took
+// the reader most of a frame. Leftover draws are picked up within the drawer's 2 ms timed wait.
 constexpr std::uint32_t kWakeEveryDraws = 32u;
 std::uint32_t g_published_since_wake = 0u;  // reader thread only
 void publish(bool urgent) {
@@ -440,7 +388,6 @@ void publish(bool urgent) {
     ++g_published_since_wake;
     if (p.drawer_waiting.load(std::memory_order_seq_cst) && (urgent || g_published_since_wake >= kWakeEveryDraws)) {
         g_published_since_wake = 0u;
-        gpu::gxm::note_drawer_wake();
         std::lock_guard lock(p.mutex);
         p.ready.notify_one();
     }
@@ -467,10 +414,6 @@ template <typename T> void trim_capacity(std::vector<T> &v, std::size_t next) {
 }
 
 void ge_pipe_draw(gpu::DrawCall &call) {
-    // (Test 104's contention test, its phase D: on the list reader's odd
-    // frames the lists are read and their draws go nowhere. What the drawing
-    // thread holds stays what was last sent.)
-    if (gpu::gxm::cpu_work() == 3u && (g_reader_frames & 1u) != 0u) return;
     // A repeated draw (the state of the draw before, so the drawer has it)
     // follows the open item if the renderer needs nothing of it but its
     // vertices: GPU vertices, no indices, no bones.
@@ -503,10 +446,8 @@ void ge_pipe_draw(gpu::DrawCall &call) {
     }
     // The GE's bones change with the next draw: the draw keeps its own, as
     // many as its vertices weigh (1-8 of 8; 48 bytes each).
-    // (Only a skinned draw's: the reader gives every GPU-vertex draw a bones
-    // pointer, but both renderers read bones only when the vertex type has
-    // weights. Until test 96 every draw copied at least one, 48 bytes and a
-    // cache line more for the drawer to fetch.)
+    // Only for skinned draws: the reader gives every GPU-vertex draw a bones pointer, but both renderers only
+    // read bones when the vertex type has weights.
     if (call.bone_matrices != nullptr && ((call.vertex_type >> 9u) & 3u) != 0u) {
         const std::size_t bones = ((call.vertex_type >> 14u) & 7u) + 1u;
         std::memcpy(item.bones.data(), call.bone_matrices, bones * 12u * sizeof(float));
@@ -516,9 +457,8 @@ void ge_pipe_draw(gpu::DrawCall &call) {
         item.fields.bone_matrices = nullptr;  // (not skinned: no bones read)
     }
     // Held for the repeated draws that may follow (handed over by the next
-    // item, or when the reader stops); at once with the switch off.
-    if (gpu::gxm::grouped_draws()) g_open = &item;
-    else publish();
+    // item, or when the reader stops).
+    g_open = &item;
 }
 
 void ge_pipe_transfer(const gpu::BlockTransfer &transfer) {
@@ -535,32 +475,27 @@ void ge_pipe_signal(const GeWorker::Signal &signal) {
     publish(true);
 }
 
-void ge_pipe_flip(std::uint32_t framebuffer, std::uint64_t pad_us, std::uint64_t start_us) {
-    ++g_reader_frames;
+void ge_pipe_flip(std::uint32_t framebuffer) {
     g_sent_valid = false;
     g_sent_state.valid = false;
     PipeItem &item = pipe_slot();
     item.kind = PipeItem::Kind::Flip;
     item.framebuffer = framebuffer;
-    item.pad_us = pad_us;
-    item.start_us = start_us;
     publish(true);
 }
 
-void ge_pipe_done(std::uint32_t list, bool finished, std::uint64_t start_us) {
+void ge_pipe_done(std::uint32_t list, bool finished) {
     g_sent_valid = false;
     g_sent_state.valid = false;
     PipeItem &item = pipe_slot();
     item.kind = PipeItem::Kind::Done;
     item.list = list;
     item.finished = finished;
-    item.start_us = start_us;
     publish(true);
 }
 
 // The end of a job: the game may go on.
-void job_drawn(GeWorker &w, std::uint64_t start_us) {
-    gpu::gxm::note_worker_busy(vita_now_us() - start_us);
+void job_drawn(GeWorker &w) {
     {
         std::lock_guard guard(w.mutex);
         if (w.busy != 0u) --w.busy;
@@ -580,9 +515,8 @@ void renderer_out_of_memory(const char *thread, gpu::DrawCall &call) {
     std::vector<std::uint16_t>().swap(call.indices);
 }
 
-// An item's followers (test 96): each drawn as the repeated draw it was, with
-// the state the item left in `current`. A follower has no indices and no
-// bones; current's indices (the item's own) are emptied first.
+// An item's followers: each is drawn as the repeated draw it was, with the state the item left in `current`.
+// Followers have no indices or bones, so current's indices (the item's own) are cleared first.
 void draw_followers(const PipeItem &item, gpu::DrawCall &current, const psprecomp::GuestMemory &memory) {
     if (item.followers == 0u) return;
     current.indices.clear();
@@ -596,8 +530,6 @@ void draw_followers(const PipeItem &item, gpu::DrawCall &current, const psprecom
         current.primitive = f.primitive;
         gpu::gxm::submit_repeat(current, memory);
     }
-    gpu::gxm::note_handoff_bytes(item.followers * sizeof(PipeItem::Follower));
-    gpu::gxm::note_followers(item.followers);
 }
 
 void *ge_drawer_main(void *) {
@@ -615,14 +547,12 @@ void *ge_drawer_main(void *) {
     // the one before, so the DrawLite items that lean on it are dropped too,
     // until the next full draw.
     bool current_valid = true;
-    // The head seen (test 96): items before it are published, the acquire that
-    // read it ordering the reader's writes to them first. Read again only when
-    // the drawer reaches it (or at every item with the switch off).
+    // The last head seen. Items before it are published (the acquire that read it orders the reader's writes to
+    // them first). Re-read only when the drawer catches up to it.
     std::uint32_t head_seen = t;
     for (;;) {
-        if (head_seen == t || !gpu::gxm::pipe_index_cache()) head_seen = p.head.load(std::memory_order_acquire);
+        if (head_seen == t) head_seen = p.head.load(std::memory_order_acquire);
         if (head_seen == t) {
-            gpu::gxm::set_stage(gpu::gxm::Stage::Idle);
             std::unique_lock lock(p.mutex);
             p.drawer_waiting.store(true, std::memory_order_seq_cst);
             p.ready.wait_for(lock, std::chrono::milliseconds(2),
@@ -630,22 +560,9 @@ void *ge_drawer_main(void *) {
             p.drawer_waiting.store(false, std::memory_order_relaxed);
             continue;
         }
-        gpu::gxm::set_stage(gpu::gxm::Stage::Queue);
         PipeItem &item = p.slots[t % GePipe::kSlots];
-        // (Test 66's geometry loan, measured: it changed nothing, and is gone:
-        // a slot no longer holds a draw's whole state, test 89.)
         switch (item.kind) {
         case PipeItem::Kind::Draw:
-            // (Test 104's contention test, its phase C: every draw of the
-            // drawing thread's odd frames dropped here. It changes only at a
-            // flip, and the list reader sends a frame's first draw whole, so
-            // the frame after is drawn right.)
-            if (gpu::gxm::cpu_work() == 2u && gpu::gxm::odd_frame()) break;
-            gpu::gxm::set_stage(gpu::gxm::Stage::Handoff);
-            gpu::gxm::note_handoff_bytes(64u + static_cast<std::size_t>(__builtin_popcountll(item.pieces)) *
-                                                   gpu::StateDelta::kPiece +
-                                         item.call.vertices.size() * sizeof(gpu::Vertex) +
-                                         item.call.indices.size() * sizeof(std::uint16_t));
             try {
                 // Its state's changed pieces into the drawer's, and its geometry
                 // (gpu::take_state): the rest of the state is the draw before's.
@@ -658,11 +575,8 @@ void *ge_drawer_main(void *) {
             }
             break;
         case PipeItem::Kind::DrawLite: try {
-            if (!current_valid || (gpu::gxm::cpu_work() == 2u && gpu::gxm::odd_frame())) break;
-            gpu::gxm::set_stage(gpu::gxm::Stage::Handoff);
+            if (!current_valid) break;
             gpu::DrawCall &c = item.call;
-            gpu::gxm::note_handoff_bytes(64u + c.vertices.size() * sizeof(gpu::Vertex) +
-                                         c.indices.size() * sizeof(std::uint16_t));
             gpu::give_draw_fields(current, item.fields);
             // The geometry changes hands; the slot keeps current's old buffers
             // for the reader to overwrite.
@@ -680,7 +594,6 @@ void *ge_drawer_main(void *) {
         // flip's job_drawn must run whatever happens: without it w.busy never
         // falls and the game waits in ge_worker_wait() for good.
         case PipeItem::Kind::Transfer:
-            gpu::gxm::set_stage(gpu::gxm::Stage::List);
             try {
                 block_transfer(*w.rt, item.transfer);
             } catch (const std::bad_alloc &) {
@@ -689,11 +602,11 @@ void *ge_drawer_main(void *) {
             break;
         case PipeItem::Kind::Flip:
             try {
-                gpu::gxm::flip(item.framebuffer, item.pad_us);
+                gpu::gxm::flip(item.framebuffer);
             } catch (const std::bad_alloc &) {
                 std::cout << "[ge] drawer out of memory on a flip" << std::endl;
             }
-            job_drawn(w, item.start_us);
+            job_drawn(w);
             break;
         case PipeItem::Kind::Signal: try {
             std::lock_guard guard(w.mutex);
@@ -709,19 +622,17 @@ void *ge_drawer_main(void *) {
                 if (const auto found = media().ge_lists.find(item.list); found != media().ge_lists.end())
                     found->second.done = item.finished;
             }
-            job_drawn(w, item.start_us);
+            job_drawn(w);
             break;
         }
-        gpu::gxm::set_stage(gpu::gxm::Stage::Recycle);
         // A drawn slot gives back any sizeable vertex or index memory. Each of
         // the 2,048 slots otherwise kept the largest draw that ever passed
         // through it: in long battles that grew to the whole 200 MiB heap
-        // (test 56: the list reader, then the game, out of memory).
+        // (the list reader, then the game, ran out of memory).
         if (item.kind == PipeItem::Kind::Draw || item.kind == PipeItem::Kind::DrawLite) {
             if (item.call.vertices.capacity() > kSlotKeepVertices) std::vector<gpu::Vertex>().swap(item.call.vertices);
             if (item.call.indices.capacity() > kSlotKeepIndices) std::vector<std::uint16_t>().swap(item.call.indices);
         }
-        gpu::gxm::set_stage(gpu::gxm::Stage::Queue);
         ++t;
         p.tail.store(t, std::memory_order_seq_cst);
         if (p.reader_waiting.load(std::memory_order_seq_cst) &&
@@ -733,10 +644,10 @@ void *ge_drawer_main(void *) {
     return nullptr;
 }
 
-void ge_worker_run_job(GeWorker &w, const GeWorker::Job &job, std::uint64_t start_us) {
+void ge_worker_run_job(GeWorker &w, const GeWorker::Job &job) {
     Runtime &rt = *w.rt;
     if (job.flip) {
-        ge_pipe_flip(job.framebuffer, job.pad_us, start_us);
+        ge_pipe_flip(job.framebuffer);
         media().ge.set_raw_vertices(gpu::gxm::gpu_vertices());
         return;
     }
@@ -763,7 +674,7 @@ void ge_worker_run_job(GeWorker &w, const GeWorker::Job &job, std::uint64_t star
             if (!finished) found->second.done = false;
         }
     }
-    ge_pipe_done(job.list, known ? finished : true, start_us);
+    ge_pipe_done(job.list, known ? finished : true);
 }
 
 void *ge_worker_main(void *) {
@@ -775,27 +686,20 @@ void *ge_worker_main(void *) {
         GeWorker::Job job;
         {
             std::unique_lock lock(w.mutex);
-            if (w.jobs.empty()) gpu::gxm::set_reader_busy(false);
             w.wake.wait(lock, [&w] { return !w.jobs.empty(); });
             job = w.jobs.front();
             w.jobs.pop_front();
             ++w.busy;
         }
-        gpu::gxm::set_reader_busy(true);
-        const std::uint64_t start_us = vita_now_us();
-        struct JobTime {
-            std::uint64_t start;
-            ~JobTime() { gpu::gxm::note_reader_job(vita_now_us() - start); }
-        } const job_time{start_us};
         try {
-            ge_worker_run_job(w, job, start_us);
+            ge_worker_run_job(w, job);
         } catch (const std::bad_alloc &) {
             static unsigned said = 0u;
             if (said++ < 8u)
                 std::cout << "[ge] list reader out of memory in list " << psprecomp::hex32(job.list)
                           << "; the rest of the list is dropped" << std::endl;
             // The game waits on this list: it ends here.
-            if (!job.flip) ge_pipe_done(job.list, true, start_us);
+            if (!job.flip) ge_pipe_done(job.list, true);
         }
     }
     return nullptr;
@@ -862,7 +766,7 @@ bool ge_list_finished(GeWorker &w, std::uint32_t list) {
     return false;
 }
 
-// As ge_worker_wait, for at most `limit`: false when the list is not finished by then (test 218).
+// Like ge_worker_wait, but for at most `limit`; false if the list isn't finished by then.
 bool ge_worker_wait_for(std::uint32_t list, std::chrono::milliseconds limit) {
     GeWorker &w = ge_worker();
     if (!w.started) return true;
@@ -872,10 +776,7 @@ bool ge_worker_wait_for(std::uint32_t list, std::chrono::milliseconds limit) {
         std::unique_lock lock(w.mutex);
         finished = w.idle.wait_for(lock, limit, [&w, list] { return ge_list_finished(w, list); });
     }
-    const perf::Clock::duration waited = perf::Clock::now() - start;
-    perf::add_render_time(waited);
-    gpu::gxm::note_game_wait(
-        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(waited).count()));
+    perf::add_render_time(perf::Clock::now() - start);
     return finished;
 }
 
@@ -887,19 +788,10 @@ void ge_worker_wait(std::uint32_t list = 0u) {
         std::unique_lock lock(w.mutex);
         w.idle.wait(lock, [&w, list] { return ge_list_finished(w, list); });
     }
-    const perf::Clock::duration waited = perf::Clock::now() - start;
-    perf::add_render_time(waited);
-    gpu::gxm::note_game_wait(
-        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(waited).count()));
+    perf::add_render_time(perf::Clock::now() - start);
     deliver_ge_signals();
 }
 
-void note_pad_read() {
-    if (!g_pad_read_this_frame) {
-        g_pad_read_this_frame = true;
-        g_frame_pad_us = vita_now_us();
-    }
-}
 #endif
 
 void run_ge_list(Runtime &rt, std::uint32_t id) {
@@ -932,15 +824,11 @@ void run_ge_list(Runtime &rt, std::uint32_t id) {
 }
 
 
-// The emulated time of the vblank the frame being flipped started from. A
-// game at 30 frames a second starts a frame every other vblank, when its
-// vblank handler has counted two since the last one; the flip comes when the
-// frame's code has run, and on a slower machine that is often after the
-// vblank between, so the latest vblank is not the frame's own. Frames are
-// kept on a grid of the game's frame (GameProfile::frame_vblanks) from the
-// one before: the latest start on that grid not after the latest vblank. A
-// flip that comes before a whole step, or two steps late, starts the grid
-// again at its latest vblank.
+// The emulated time of the vblank the flipped frame started from. A 30 fps game starts a frame every other
+// vblank; on a slower machine the flip often comes after the vblank in between, so the latest vblank is not
+// the frame's own. Frames are kept on a grid of GameProfile::frame_vblanks from the one before: the latest
+// grid start not after the latest vblank. A flip before a whole step, or two steps late, restarts the grid
+// at its latest vblank.
 std::uint64_t frame_start_us(std::uint64_t latest_vblank_us) {
     static std::uint64_t previous = 0u;
     static bool known = false;
@@ -961,21 +849,14 @@ void present_frame(Runtime &rt) {
     // Overlays are swapped between frames; re-check before drawing the next one.
     revalidate_overlays(rt);
 #if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
-    vita::note_flip();
     {
-        // The list drawn since the last flip was built in the frame before
-        // this one: its pad read is the one the picture answers.
-        const std::uint64_t pad_us = g_previous_frame_pad_us;
-        g_previous_frame_pad_us = g_pad_read_this_frame ? g_frame_pad_us : 0u;
-        g_pad_read_this_frame = false;
         if (ge_threaded()) {
             GeWorker::Job job;
             job.flip = true;
             job.framebuffer = media().display.framebuffer;
-            job.pad_us = pad_us;
             ge_worker_post(rt, job);
         } else {
-            gpu::gxm::flip(media().display.framebuffer, pad_us);
+            gpu::gxm::flip(media().display.framebuffer);
             media().ge.set_raw_vertices(gpu::gxm::gpu_vertices());
         }
         // Between frames: the place to change where the renderer runs.
@@ -1007,16 +888,11 @@ std::uint32_t &sampled_extra() {
 }
 
 #if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
-// SELECT held for most of a second opens the Settings page: Cheats (the
-// cheat file's cheats, on and off), then the switches that vita_platform.cpp
-// and the port register (kept in ux0:data/D012/vita_settings.ini) on three
-// pages by their keys: Game, Display and system, Developer (with the
-// measurements).
-// The game waits while it is up. Enter turns the row under the cursor on or
-// off, back goes up a page and closes the menu from the top one.
-// Opened only from the game's own pad reads (may_open): the latch is sampled
-// at vblank, inside whatever system call is waiting then, and the menu held
-// that call (and with it the whole game) without ever reaching the screen.
+// SELECT held for most of a second opens the Settings page: Cheats, then the switches vita_platform.cpp and
+// the port register (kept in ux0:data/D012/vita_settings.ini), on two pages: Game, Display and system.
+// The game waits while it is up. Enter toggles the row under the cursor; back goes up a page and
+// closes from the top. Opened only from the game's own pad reads (may_open): opening it from a vblank sample
+// held whatever call was waiting then without ever reaching the screen.
 
 // Shows a list and waits for its answer: a row, or -1 for back (also when
 // the list never reaches the screen: the game is given back after a second
@@ -1068,16 +944,14 @@ void vita_cheats_page() {
 }
 
 // Which page a toggle is on, by its key.
-enum class Page { game, display, developer };
+enum class Page { game, display };
 Page page_of(const std::string &key) {
     if (key.rfind("camera.", 0) == 0 || key.rfind("game.", 0) == 0 || key == "system.cross_confirms") return Page::game;
-    if (key.rfind("render.", 0) == 0 || key.rfind("system.", 0) == 0) return Page::display;
-    return Page::developer;
+    return Page::display;
 }
 
-// One page of toggles; the developer page also has the measurements, which
-// close the menu (true) when chosen.
-bool vita_toggle_page(const std::string &title, Page page) {
+// One page of toggles.
+void vita_toggle_page(const std::string &title, Page page) {
     namespace settings = vita::settings;
     int cursor = 0;
     for (;;) {
@@ -1085,28 +959,6 @@ bool vita_toggle_page(const std::string &title, Page page) {
         for (settings::Toggle &t : settings::toggles())
             if (page_of(t.key) == page) toggles.push_back(std::move(t));
         std::vector<vita::ListRow> rows;
-        // The developer page's measurements come first.
-        int actions = 0;
-        if (page == Page::developer) {
-            const bool counting = stall_watchdog::counting_build();
-            const std::vector<std::pair<std::string, std::string>> measure = {
-                {"Record CPU profile (30 s)", "Keep playing; do not open this menu for 30 s"},
-                {"Record GPU profile (40 s)", "In a heavy scene; keep playing for 40 s"},
-            };
-            for (const auto &[name, help] : measure) {
-                vita::ListRow row;
-                row.title = name;
-                row.detail = help;
-                rows.push_back(std::move(row));
-            }
-            if (counting) {
-                vita::ListRow row;
-                row.title = "Count guest instructions (30 s)";
-                row.detail = "Counts what the game runs here";
-                rows.push_back(std::move(row));
-            }
-            actions = static_cast<int>(rows.size());
-        }
         for (const settings::Toggle &t : toggles) {
             vita::ListRow row;
             // An option of another toggle: indented under it.
@@ -1115,34 +967,121 @@ bool vita_toggle_page(const std::string &title, Page page) {
             row.detail = indent + t.help;
             rows.push_back(std::move(row));
         }
-        if (rows.empty()) {
-            vita::ListRow row;
-            row.title = "Nothing here yet";
-            row.selectable = false;
-            rows.push_back(std::move(row));
-        }
         const int answer = vita_menu_list(title, std::move(rows), cursor);
-        if (answer < 0) return false;
+        if (answer < 0 || static_cast<std::size_t>(answer) >= toggles.size()) return;
         cursor = answer;
-        if (answer < actions) {
-            if (answer == 0) portablekit::bench::request_cpu_profile_here();
-            else if (answer == 1) gpu::gxm::request_gpu_profile();
-            else stall_watchdog::count_instructions("counted here", 30u);
-            return true;
-        }
-        const std::size_t chosen = static_cast<std::size_t>(answer - actions);
-        if (chosen >= toggles.size()) return false;
+        const std::size_t chosen = static_cast<std::size_t>(answer);
         settings::set(toggles[chosen].key, !toggles[chosen].get());
     }
+}
+
+// Four save states (state/save_state.hpp), as the PSP's save screen shows saves. True when one is to be saved or loaded,
+// which happens once the menu has closed.
+bool vita_states_page() {
+    int cursor = 0;
+    for (;;) {
+        std::vector<vita::ListRow> rows(static_cast<std::size_t>(save_state::kSlots));
+        std::vector<save_state::Info> states;
+        for (int slot = 0; slot < save_state::kSlots; ++slot) {
+            vita::ListRow &row = rows[static_cast<std::size_t>(slot)];
+            const save_state::Info &state = states.emplace_back(save_state::info(slot));
+            row.title = "Slot " + std::to_string(slot + 1);
+            if (!state.exists) {
+                row.lines = {"Empty"};
+                continue;
+            }
+            if (state.when != 0) {
+                const std::time_t when = static_cast<std::time_t>(state.when);
+                std::tm tm{};
+                localtime_r(&when, &tm);
+                char day[40], hour[40];
+                std::strftime(day, sizeof day, "%d %B %Y", &tm);
+                std::strftime(hour, sizeof hour, "%H:%M", &tm);
+                row.lines = {day, hour};
+            }
+            if (!state.usable) row.lines.push_back("From another version");
+            constexpr int kW = save_state::kPictureWidth, kH = save_state::kPictureHeight;
+            if (state.picture.empty()) continue;
+            row.icon_w = kW;
+            row.icon_h = kH;
+            row.icon_big = state.picture;
+            row.icon_small.resize(static_cast<std::size_t>(kW / 2) * (kH / 2));
+            for (int y = 0; y < kH / 2; ++y)
+                for (int x = 0; x < kW / 2; ++x)
+                    row.icon_small[static_cast<std::size_t>(y) * (kW / 2) + x] = state.picture[static_cast<std::size_t>(2 * y) * kW + 2 * x];
+        }
+        const int slot = vita_menu_list("Save states", std::move(rows), cursor);
+        if (slot < 0) return false;
+        cursor = slot;
+        const save_state::Info &state = states[static_cast<std::size_t>(slot)];
+        if (!state.exists) {
+            save_state::ask(save_state::Action::Save, slot);
+            return true;
+        }
+        std::vector<vita::ListRow> choices(3);
+        choices[0].title = "Load";
+        choices[0].detail = state.usable ? "The game goes on from here; what you have not saved is lost" : "Made by another version of the port";
+        choices[0].selectable = state.usable;
+        choices[1].title = "Save";
+        choices[1].detail = "Replaces the state in this slot";
+        choices[2].title = "Delete";
+        const int choice = vita_menu_list("Slot " + std::to_string(slot + 1), std::move(choices), state.usable ? 0 : 1);
+        if (choice == 2) (void)save_state::erase(slot);
+        if (choice != 0 && choice != 1) continue;
+        save_state::ask(choice == 0 ? save_state::Action::Load : save_state::Action::Save, slot);
+        return true;
+    }
+}
+
+// The game's last picture, a tenth of its size, for a state.
+std::vector<std::uint32_t> state_picture() {
+    constexpr unsigned kW = save_state::kPictureWidth, kH = save_state::kPictureHeight, kFromW = 960u, kFromH = 544u;
+    const std::uint32_t *from = nullptr;
+    unsigned stride = 0u;
+    std::vector<std::uint32_t> made;
+    if (!gpu::gxm::last_picture(from, stride)) return made;
+    made.resize(static_cast<std::size_t>(kW) * kH);
+    for (unsigned y = 0; y < kH; ++y)
+        for (unsigned x = 0; x < kW; ++x) {
+            // Three by three of the pixels it stands for.
+            unsigned r = 0u, g = 0u, b = 0u;
+            for (unsigned i = 0; i < 9u; ++i) {
+                const std::uint32_t p = from[static_cast<std::size_t>(y * kFromH / kH + i / 3u) * stride + x * kFromW / kW + i % 3u];
+                r += p & 0xFFu, g += (p >> 8u) & 0xFFu, b += (p >> 16u) & 0xFFu;
+            }
+            made[static_cast<std::size_t>(y) * kW + x] = 0xFF000000u | b / 9u << 16u | g / 9u << 8u | r / 9u;
+        }
+    return made;
+}
+
+// The game's buttons after a menu or a message: none until all of them are let go.
+bool g_pad_muted = false;
+
+save_state::Screen states_screen() {
+    save_state::Screen screen;
+    screen.picture = state_picture;
+    screen.working = [](const std::string &text) {
+        stall_watchdog::note_menu(!text.empty());
+        if (text.empty()) vita::close_dialog();
+        else vita::open_notice(text);
+        g_pad_muted = true;
+    };
+    screen.failed = [](const std::string &why) {
+        stall_watchdog::note_menu(true);
+        vita::open_dialog(why, false, true);
+        while (vita::take_dialog_answer() == -1) std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        stall_watchdog::note_menu(false);
+        g_pad_muted = true;
+    };
+    return screen;
 }
 
 void vita_settings_menu(vita::Pad &pad, bool may_open) {
     constexpr std::uint32_t kSelect = 0x000001u;
     static std::chrono::steady_clock::time_point since{};
-    static bool held = false, muted = false;
-    // After the menu the game gets no button until all of them are let go.
-    if (muted) {
-        if (pad.buttons == 0u) muted = false;
+    static bool held = false;
+    if (g_pad_muted) {
+        if (pad.buttons == 0u) g_pad_muted = false;
         pad.buttons = 0u;
         return;
     }
@@ -1163,25 +1102,26 @@ void vita_settings_menu(vita::Pad &pad, bool may_open) {
     int cursor = 0;
     for (;;) {
         std::vector<vita::ListRow> rows(4);
-        rows[0].title = "Cheats";
-        rows[0].detail = "Turn the cheat file's cheats on and off";
-        rows[1].title = "Game";
-        rows[1].detail = "Camera, costumes, buttons";
-        rows[2].title = "Display and system";
-        rows[2].detail = "Anti-aliasing, clocks";
-        rows[3].title = "Developer";
-        rows[3].detail = "Measurements, and engine switches for comparing";
+        rows[0].title = "Save states";
+        rows[0].detail = "Save the game where it is, and go back there";
+        rows[1].title = "Cheats";
+        rows[1].detail = "Turn the cheat file's cheats on and off";
+        rows[2].title = "Game";
+        rows[2].detail = "Camera, costumes, buttons";
+        rows[3].title = "Display and system";
+        rows[3].detail = "Anti-aliasing, bloom, clocks";
         const int answer = vita_menu_list("Settings", std::move(rows), cursor);
         if (answer < 0) break;
         cursor = answer;
-        if (answer == 0) vita_cheats_page();
-        else if (answer == 1) vita_toggle_page("Settings - Game", Page::game);
-        else if (answer == 2) vita_toggle_page("Settings - Display and system", Page::display);
-        else if (vita_toggle_page("Settings - Developer", Page::developer)) break;
+        if (answer == 0) {
+            if (vita_states_page()) break;
+        } else if (answer == 1) vita_cheats_page();
+        else if (answer == 2) vita_toggle_page("Settings - Game", Page::game);
+        else vita_toggle_page("Settings - Display and system", Page::display);
     }
     vita::close_dialog();
     stall_watchdog::note_menu(false);
-    muted = true;
+    g_pad_muted = true;
     pad.buttons = 0u;
 }
 #endif
@@ -1192,7 +1132,6 @@ CtrlSample sample_ctrl(bool from_game = true) {
     {
         vita::Pad pad = vita::read_pad();
         vita_settings_menu(pad, from_game);
-        note_pad_read();
         sample.buttons = pad.buttons;
         stall_watchdog::note_pad(sample.buttons);
         fast_loading::note_buttons(sample.buttons != 0u);
@@ -1321,9 +1260,29 @@ void register_display_ctrl(HleRegistrar &hle) {
         media().display.buffer_width = arg(ctx, 1);
         media().display.pixel_format = arg(ctx, 2);
         trace_pacing("sceDisplaySetFrameBuf");
-        portablekit::pmu::on_game_flip();  // (test 212: the performance counters, with d012_pmu.skprx)
         stall_watchdog::note_frame();
         present_frame(rt);
+        save_state::frame_shown();
+#if !defined(__vita__)
+        save_state::test_frame(rt);
+#endif
+#if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
+        // (Not before the menu has left the screen: a state has the game's picture.)
+        const bool state_asked = save_state::asked() && !vita::dialog_is_open();
+        if (state_asked) ge_worker_wait();
+#else
+        const bool state_asked = save_state::asked();
+#endif
+        if (state_asked) {
+            // The game's thread as it goes on once this call is over.
+            AllegrexContext after = ctx;
+            after.set_gpr(2, 0u);
+            after.pc = ctx.gpr[31];
+            if (save_state::at_frame(rt, after)) {
+                ctx = after;
+                return;
+            }
+        }
         kernel().finish(ctx, 0u);
     });
 
@@ -1345,13 +1304,9 @@ void register_display_ctrl(HleRegistrar &hle) {
             std::cout << "[pad] sceCtrlSetSamplingMode " << media().ctrl_mode << "\n";
         kernel().finish(ctx, previous);
     });
-    // Reading the controller buffer returns the samples taken since the last
-    // read, and waits for the next one only when there are none. The PSP
-    // samples the pad once a vblank into a ring the read drains, so a game
-    // that reads once a frame, after a vblank has passed, is not held up by
-    // it: Purun's main loop reads it straight after the flip, and waiting
-    // there cost it a vblank a frame. <prefix>_CTRL_READ_WAITS=1 always
-    // waits for the next vblank, as the framework did before.
+    // Reading the controller buffer returns the samples taken since the last read and waits for the next only
+    // when there are none. The PSP samples the pad into a ring once a vblank, so a game reading once a frame
+    // after a vblank is not held up. <prefix>_CTRL_READ_WAITS=1 always waits for the next vblank.
     hle.add("sceCtrl", "sceCtrlReadBufferPositive", [](Runtime &rt, AllegrexContext &ctx) {
         const std::uint32_t count = std::clamp<std::uint32_t>(arg(ctx, 1), 1u, 64u);
         const std::uint32_t unread = take_ctrl_samples(count);
@@ -1376,12 +1331,8 @@ void register_display_ctrl(HleRegistrar &hle) {
     hle.add("sceCtrl", "sceCtrlPeekLatch", [](Runtime &rt, AllegrexContext &ctx) {
         kernel().finish(ctx, read_latch(rt.memory(), arg(ctx, 0)));
     });
-    // Reading the latch returns the edges gathered since the last read and
-    // starts gathering again; unlike reading the buffer it never waits.
-    // Waiting here cost Purun, which reads the latch once a frame after the
-    // buffer, a second vblank a frame (20 frames a second where its loop
-    // allows 60). <prefix>_CTRL_READ_WAITS=1 waits for the next vblank, as
-    // the framework did before.
+    // Reading the latch returns the edges gathered since the last read and starts gathering again; it never
+    // waits. <prefix>_CTRL_READ_WAITS=1 waits for the next vblank.
     hle.add("sceCtrl", "sceCtrlReadLatch", [](Runtime &rt, AllegrexContext &ctx) {
         const std::uint32_t samples = read_latch(rt.memory(), arg(ctx, 0));
         trace_pacing("sceCtrlReadLatch", samples);
@@ -1410,12 +1361,9 @@ void register_vblank_waits(HleRegistrar &hle) {
         kernel().block(ctx, wait, 0u);
     };
     hle.add("sceDisplay", "sceDisplayWaitVblankStart", wait_for_vblank);
-    // The CB forms also run the thread's notified callbacks first, as every
-    // other *CB wait does: the kernel runs callbacks only there. A game whose
-    // only such wait is this one, once a frame on its main thread, otherwise
-    // never sees its callbacks: one waited for good on its asynchronous-seek
-    // callback after sceIoLseekAsync. <prefix>_NO_VBLANK_CALLBACKS=1 waits
-    // without running them, as before.
+    // The CB forms run the thread's notified callbacks first, as every *CB wait does (the kernel runs callbacks
+    // only there); a game whose only such wait is this one would otherwise never see them.
+    // <prefix>_NO_VBLANK_CALLBACKS=1 waits without running them.
     static const bool no_vblank_callbacks = portablekit::env("NO_VBLANK_CALLBACKS") != nullptr;
     hle.add("sceDisplay", "sceDisplayWaitVblankStartCB", [wait_for_vblank](Runtime &rt, AllegrexContext &ctx) {
         if (!no_vblank_callbacks) (void)kernel().deliver_callbacks();
@@ -1499,12 +1447,6 @@ void register_ge(HleRegistrar &hle) {
         kernel().finish(ctx, 0u);
     });
     const auto enqueue = [](Runtime &rt, AllegrexContext &ctx) {
-#if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
-        // The loop A/B's setting, applied here on the game's own thread
-        // (generated code reads it at every jump within a loop); the phase is
-        // timed from the flip after this.
-        portablekit::bench::apply_game_thread_requests(rt);
-#endif
         const std::uint32_t id = media().next_ge_list++;
         GeList list{};
         list.pc = arg(ctx, 0) & 0x0FFFFFFFu;
@@ -1553,10 +1495,9 @@ void register_ge(HleRegistrar &hle) {
 #if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
         // Mode 0 waits for the list; mode 1 only asks.
         if (ge_threaded() && arg(ctx, 1) == 0u) {
-            // A wait past 20 ms is a stall (a normal frame waits at most ~11 ms): the rest of it is
-            // the kernel's, so the game's other threads run meanwhile -- the audio thread, whose
-            // output ran dry while the game thread blocked here (test 217: 334 ms, 186 ms of
-            // silence). The result is the same as waiting here (test 218).
+            // A wait over 20 ms is a stall (a normal frame waits at most ~11 ms). The rest of it goes to the
+            // kernel so the game's other threads can run meanwhile, notably the audio thread, whose output
+            // ran dry while the game thread blocked here. The result is the same as waiting here.
             const std::uint32_t list = arg(ctx, 0);
             if (!ge_worker_wait_for(list, std::chrono::milliseconds(20))) {
                 const perf::Clock::time_point start = perf::Clock::now();
@@ -1564,10 +1505,7 @@ void register_ge(HleRegistrar &hle) {
                     GeWorker &w = ge_worker();
                     std::unique_lock lock(w.mutex);
                     if (!ge_list_finished(w, list)) return std::nullopt;
-                    const perf::Clock::duration waited = perf::Clock::now() - start;
-                    perf::add_render_time(waited);
-                    gpu::gxm::note_game_wait(static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(waited).count()));
+                    perf::add_render_time(perf::Clock::now() - start);
                     const auto found = media().ge_lists.find(list);
                     return found == media().ge_lists.end() || found->second.done ? 0u : 2u;
                 });
@@ -2014,7 +1952,34 @@ void show_cpu_picture_in_vram(Runtime &rt, std::uint32_t address, std::uint32_t 
 void stop_presenting() {
 }
 
+namespace {
+// Save states: the display, the pad's settings, the GE and its lists, the sound channels.
+void add_media_state() {
+    save_state::Part part{"media", 0x10000u + static_cast<std::uint32_t>(sizeof(gpu::TextureState) + sizeof(gpu::LightingState)), {}};
+    part.run = [](save_state::Archive &a) {
+        MediaState &m = media();
+        a(m.display, m.ctrl_cycle, m.ctrl_mode, ctrl_read_waiting(), m.ge_callbacks, m.next_ge_callback, m.ge_lists, m.next_ge_list, m.audio,
+          m.output2_channel);
+        m.ge.archive(a);
+        if (!a.reading()) return;
+        for (AudioChannel &channel : m.audio) channel.cursor = 0u;
+#if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
+        g_sent_valid = false;
+        g_sent_state.valid = false;
+        gpu::gxm::guest_memory_replaced();
+#endif
+    };
+    save_state::add(std::move(part));
+    audio::add_sas_state();
+#if defined(__vita__) && !defined(PORTABLEKIT_HAS_RENDERER)
+    save_state::set_folder("ux0:data/D012/states");
+    save_state::set_screen(states_screen());
+#endif
+}
+} // namespace
+
 void register_media(HleRegistrar &hle) {
+    add_media_state();
     initialize_renderer();
     register_display_ctrl(hle);
     register_vblank_waits(hle);

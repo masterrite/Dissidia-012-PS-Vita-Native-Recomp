@@ -21,8 +21,8 @@ void revalidate_overlays(psprecomp::Runtime &runtime);
 // The guest loaded code: a slot whose image matched no corpus is searched
 // again at the next call into it.
 void forget_unmatched_overlays();
-// Test 133: how many overlay installs there have been; the renderer drops its
-// resident vertices when it changes (a new fight, a new stage: new models).
+// How many overlay installs there have been. The renderer drops its resident vertices when this changes (a
+// new fight or stage means new models).
 [[nodiscard]] std::uint32_t overlay_generation() noexcept;
 
 // True when [address, address + size) overlaps an overlay's header or code
@@ -43,8 +43,9 @@ using CodeMissHook = bool (*)(psprecomp::Runtime &, psprecomp::AllegrexContext &
 void set_code_miss_hook(CodeMissHook hook);
 
 // Told each time an overlay corpus is installed (its name, as in "[overlay] installed <name>", and its slot), on
-// the thread that installed it. The port uses it to say which overlay the renderer holds HUD draws in.
-using OverlayInstalledHook = void (*)(const std::string &name, std::uint32_t slot);
+// the thread that installed it. The port uses it to say which overlay the renderer holds HUD draws in, and to put
+// right what the game leaves behind when it changes overlay.
+using OverlayInstalledHook = void (*)(psprecomp::Runtime &runtime, const std::string &name, std::uint32_t slot);
 void set_overlay_installed_hook(OverlayInstalledHook hook);
 
 } // namespace portablekit

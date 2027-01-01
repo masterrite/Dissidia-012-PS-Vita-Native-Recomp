@@ -1,4 +1,4 @@
-// Test 136: the texture decoder's speedups (unswizzling straight from the
+// The texture decoder's speedups (unswizzling straight from the
 // game's memory, no fill where every texel is written, the 5- and 6-bit
 // channels by table) change no texel: decode_texture against a reference
 // written here with the original formulas and unswizzling, for every format,
@@ -129,7 +129,7 @@ int main() {
         }
         check(same, "every 16-bit value of each 16-bit format: the original formulas' colours");
     }
-    // Test 150: the GPU's own 16-bit formats read the PSP's texels as they are.
+    // The GPU's own 16-bit formats read the PSP's texels as they are.
     // Every 16-bit value read as U5U6U5_BGR, U1U5U5U5_ABGR and U4U4U4U4_ABGR
     // (red in the low bits, each field scaled to 0-255) against decode_texture:
     // the same colour within one step of 255 (the GPU scales a field exactly,
@@ -166,7 +166,7 @@ int main() {
         }
         check(same, "every 16-bit value: the GPU's U5U6U5_BGR, U1U5U5U5_ABGR and U4U4U4U4_ABGR read it as decoded");
     }
-    // Test 152: copy_rows16 against decode_texture for a 512 x 512 texture in
+    // copy_rows16 against decode_texture for a 512 x 512 texture in
     // rows of 480 texels (each row reading on into the next), and in rows of
     // 512, each 16-bit format, random texels: each copied texel read as the GPU
     // reads its 16-bit format, the same colour as decoded (within 1/255).
@@ -211,7 +211,7 @@ int main() {
             }
         check(same, "copy_rows16: 512 x 512 in rows of 480 and of 512, each 16-bit format, as decode_texture decodes it");
     }
-    // Test 154: the two rectangles (texels with alpha; with alpha and colour)
+    // The two rectangles (texels with alpha; with alpha and colour)
     // from copy_rows16 and from paletted_boxes, against those of the texels
     // decode_texture gives, for textures transparent outside a rectangle of
     // their own, with colourless texels inside.

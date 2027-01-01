@@ -1,12 +1,11 @@
-// Swing bones by hand (plan.md's first rewrite, 0x0880EA20's subtree; REWRITE_0880EA20.md says what it does).
+// Swing bones by hand: 0x0880EA20 and its subtree. REWRITE_0880EA20.md describes what it does.
 //
-// Test 286: 0x0880CAB4 first, the bone's aim (the subtree's largest callee: 17% of its instructions on the
-// host), to measure what a rewrite gains before the rest is written. Everything as the generated code does
-// it (the VFPU through d012_vfpu_local.hpp, the FPU's mul.s through psprecomp_mul_s), but the vectors the
-// game's helpers pass through the stack stay in locals: what the function writes into its own frame, below
-// the caller's stack pointer, is dead at the return and is not written. Checked with difftest --state on
-// test 285's captures (vita/natives/tests/swing_test.sh).
+// Everything is computed the way the generated code does it (VFPU through d012_vfpu_local.hpp, FPU mul.s
+// through psprecomp_mul_s), but vectors the game's helpers pass through the stack stay in locals. What the
+// function writes into its own frame, below the caller's stack pointer, is dead at return and isn't written.
 #pragma once
+#include "d012_natives_switch.hpp"
+
 
 #include "d012_native_model.hpp"
 #include "d012_vfpu_local.hpp"
@@ -19,14 +18,43 @@
 
 namespace d012 {
 
-// "Hand-written: swing bones" (d012_camera.cpp holds the real one; weak, on, for the difftest, whose side
-// without the rewrite simply has no hook).
-[[gnu::weak]] std::atomic<bool> g_swing_on{true};
-
 namespace swing {
 
-using model::Mem;
 using vf::File;
+
+// Guest memory, addressed like the generated code does.
+struct Mem {
+    std::uint8_t *ram;
+    [[gnu::always_inline]] std::uint8_t *at(std::uint32_t b, std::int32_t o) const { return psprecomp::aot_host(ram, b) + o; }
+    [[nodiscard]] std::uint32_t u8(std::uint32_t b, std::int32_t o) const { return *at(b, o); }
+    [[nodiscard]] std::uint32_t u16(std::uint32_t b, std::int32_t o) const {
+        std::uint16_t v;
+        std::memcpy(&v, at(b, o), 2u);
+        return v;
+    }
+    [[nodiscard]] std::int32_t s16(std::uint32_t b, std::int32_t o) const { return static_cast<std::int16_t>(u16(b, o)); }
+    [[nodiscard]] std::uint32_t u32(std::uint32_t b, std::int32_t o) const {
+        std::uint32_t v;
+        std::memcpy(&v, at(b, o), 4u);
+        return v;
+    }
+    [[nodiscard]] float f32(std::uint32_t b, std::int32_t o) const {
+        float v;
+        std::memcpy(&v, at(b, o), 4u);
+        return v;
+    }
+    void w8(std::uint32_t b, std::int32_t o, std::uint32_t v) const { *at(b, o) = static_cast<std::uint8_t>(v); }
+    void w16(std::uint32_t b, std::int32_t o, std::uint32_t v) const {
+        const auto h = static_cast<std::uint16_t>(v);
+        std::memcpy(at(b, o), &h, 2u);
+    }
+    void w32(std::uint32_t b, std::int32_t o, std::uint32_t v) const { std::memcpy(at(b, o), &v, 4u); }
+    void wf(std::uint32_t b, std::int32_t o, float v) const { std::memcpy(at(b, o), &v, 4u); }
+    void read(std::uint32_t address, std::uint8_t *to, std::uint32_t bytes) const { std::memcpy(to, at(address, 0), bytes); }
+    void write(std::uint32_t address, const std::uint8_t *from, std::uint32_t bytes) const {
+        std::memcpy(at(address, 0), from, bytes);
+    }
+};
 
 [[gnu::always_inline]] inline void load4(const Mem &m, std::uint32_t at, float *v) {
     for (int i = 0; i < 4; ++i) v[i] = m.f32(at, 4 * i);
@@ -51,20 +79,20 @@ using vf::File;
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A3BC8: out = a's xyz normalized (a zero vector stays zero; each lane clamped to [-1, 1]), w kept.
+// 0x089A3BC8: out = a's xyz normalized (a zero vector stays zero, each lane clamped to [-1, 1]), w kept.
 [[gnu::always_inline]] inline void normalize3(File &shared, float *out, const float *a) {
     vf::File &f = shared;
     vf::put<0u, 4u>(f, a);
     vf::vdot<1u, 0u, 0u, 3u>(f);
     vf::s<33u>(f) = 0.0f;
     vf::vcmp<1u, 1u, 1u, 8u>(f);
-    vf::s<1u>(f) = 1.0f / std::sqrt(vf::s<1u>(f));
+    vf::s<1u>(f) = psprecomp::psp_maths::vrsq(vf::s<1u>(f));
     vf::vcmov<1u, 33u, 1u, 0u, false>(f);
     vf::vscl<0u, 0u, 1u, 3u, 0x83Fu>(f);
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A3F68: out = the 3x3 of the matrix at m3 (three rows of four) times v's xyz; out's w is C000's w.
+// 0x089A3F68: out = the 3x3 part of the matrix at m3 (three rows of four) times v's xyz; out's w is C000's w.
 [[gnu::always_inline]] inline void transform3(File &shared, float *out, const float *m3, const float *v) {
     vf::File &f = shared;
     vf::put<4u, 4u>(f, m3);
@@ -76,7 +104,7 @@ using vf::File;
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A3F40: out = the 4x4 at m4 times v.
+// 0x089A3F40: out = the 4x4 matrix at m4 times v.
 [[gnu::always_inline]] inline void transform4(File &shared, float *out, const float *m4, const float *v) {
     vf::File &f = shared;
     vf::put<4u, 4u>(f, m4);
@@ -88,7 +116,7 @@ using vf::File;
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A3FB8: out = a * b (4x4; out may be a or b).
+// 0x089A3FB8: out = a * b, 4x4 (out may be a or b).
 [[gnu::always_inline]] inline void multiply4(File &shared, float *out, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<4u, 4u>(f, a);
@@ -106,7 +134,7 @@ using vf::File;
     vf::get<3u, 4u>(f, out + 12);
 }
 
-// 0x089A3B30: out = a x b (xyz; C000's w kept, S300 zeroed first).
+// 0x089A3B30: out = a x b over xyz (C000's w kept, S300 zeroed first).
 [[gnu::always_inline]] inline void cross(File &shared, float *out, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<1u, 4u>(f, a);
@@ -116,13 +144,13 @@ using vf::File;
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A47A4 / 0x089A46DC: sin and cos of radians, through S000 and S200.
+// 0x089A47A4 / 0x089A46DC: sin and cos of an angle in radians, via S000 and S200.
 [[gnu::always_inline]] inline float sine(File &shared, float x) {
     vf::File &f = shared;
     vf::s<0u>(f) = x;
     vf::s<32u>(f) = std::bit_cast<float>(0x3F22F983u);
     vf::s<0u>(f) = vf::s<0u>(f) * vf::s<32u>(f);
-    vf::s<0u>(f) = std::sin(vf::s<0u>(f) * 1.57079632679489661923f);
+    vf::s<0u>(f) = psprecomp::psp_maths::vsin(vf::s<0u>(f));
     return vf::s<0u>(f);
 }
 [[gnu::always_inline]] inline float cosine(File &shared, float x) {
@@ -130,7 +158,7 @@ using vf::File;
     vf::s<0u>(f) = x;
     vf::s<32u>(f) = std::bit_cast<float>(0x3F22F983u);
     vf::s<0u>(f) = vf::s<0u>(f) * vf::s<32u>(f);
-    vf::s<0u>(f) = std::cos(vf::s<0u>(f) * 1.57079632679489661923f);
+    vf::s<0u>(f) = psprecomp::psp_maths::vcos(vf::s<0u>(f));
     return vf::s<0u>(f);
 }
 
@@ -156,7 +184,7 @@ using vf::File;
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A3B50: whether a and b are equal in all four lanes (vcmp.q EQ, the "all" bit).
+// 0x089A3B50: are a and b equal in all four lanes (vcmp.q EQ, the "all" bit).
 [[gnu::always_inline]] inline bool equal4(File &shared, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<0u, 4u>(f, a);
@@ -165,7 +193,7 @@ using vf::File;
     return ((f.cc >> 5u) & 1u) != 0u;
 }
 
-// 0x089A3C18: the distance between a and b (xyz).
+// 0x089A3C18: distance between a and b over xyz.
 [[gnu::always_inline]] inline float distance(File &shared, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<0u, 4u>(f, a);
@@ -176,11 +204,11 @@ using vf::File;
     for (int i = 0; i < 3; ++i) d[i] = x[i] - y[i];
     vf::put<0u, 3u>(f, d);
     vf::vdot<1u, 0u, 0u, 3u>(f);
-    vf::s<1u>(f) = std::fabs(std::sqrt(vf::s<1u>(f)));
+    vf::s<1u>(f) = psprecomp::psp_maths::vsqrt(vf::s<1u>(f));
     return vf::s<1u>(f);
 }
 
-// 0x089A3B10: the dot product of a and b (xyz), through S000.
+// 0x089A3B10: dot product of a and b over xyz, via S000.
 [[gnu::always_inline]] inline float dot3(File &shared, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<1u, 4u>(f, a);
@@ -189,8 +217,8 @@ using vf::File;
     return vf::s<0u>(f);
 }
 
-// 0x0880BF5C: where x falls along the segment a-b, as a fraction of it in [0, 1] (0 when x is a, 1 when x is
-// b, 0 for a segment of length 0). *condition: the FPU's condition bit, unchanged on the first two returns.
+// 0x0880BF5C: where x falls along segment a-b, as a fraction in [0, 1] (0 at a, 1 at b, 0 for a zero-length
+// segment). *condition gets the FPU condition bit; the first two returns leave it unchanged.
 inline float along(File &shared, const float *a, const float *b, const float *x, bool *condition) {
     vf::File &f = shared;
     if (equal4(f, x, a)) return 0.0f;
@@ -208,7 +236,7 @@ inline float along(File &shared, const float *a, const float *b, const float *x,
     return *condition ? r : 1.0f;
 }
 
-// The length constraint 0x0880EA20 repeats: node at its length from the parent, w 1.
+// The length constraint 0x0880EA20 applies repeatedly: put the node at its length from the parent, w = 1.
 [[gnu::always_inline]] inline void constrain(File &f, float *pos, const float *par, float length) {
     float d[4];
     sub4(f, d, pos, par);
@@ -220,27 +248,27 @@ inline float along(File &shared, const float *a, const float *b, const float *x,
 
 inline float angle(File &f, const Mem &m, const float *a, const float *b, bool *condition);
 
-// The VFPU sequence 0x0880D370, 0x0880CEB4 and 0x0880BEC0 inline: v normalized (xyz saturated to [-1, 1],
-// w kept), its length out.
+// The VFPU sequence that 0x0880D370, 0x0880CEB4 and 0x0880BEC0 inline: normalize v (xyz clamped to [-1, 1],
+// w kept) and return its length.
 [[gnu::always_inline]] inline float normalize_measured(File &f, float *v) {
     vf::put<0u, 4u>(f, v);
     vf::vdot<1u, 0u, 0u, 3u>(f);
     vf::s<33u>(f) = 0.0f;
     vf::vcmp<1u, 0u, 1u, 8u>(f);
-    vf::s<1u>(f) = std::fabs(std::sqrt(vf::s<1u>(f)));
+    vf::s<1u>(f) = psprecomp::psp_maths::vsqrt(vf::s<1u>(f));
     const float length = vf::s<1u>(f);
-    vf::s<1u>(f) = 1.0f / vf::s<1u>(f);
+    vf::s<1u>(f) = psprecomp::psp_maths::vrcp(vf::s<1u>(f));
     vf::vcmov<1u, 33u, 1u, 0u, false>(f);
     vf::vscl<0u, 0u, 1u, 3u, 0x83Fu>(f);
     vf::get<0u, 4u>(f, v);
     return length;
 }
 
-// 0x089A47CC: sqrt (as fabs(sqrt)), through S000.
+// 0x089A47CC: sqrt, computed as fabs(sqrt), via S000.
 [[gnu::always_inline]] inline float root(File &shared, float x) {
     vf::File &f = shared;
     vf::s<0u>(f) = x;
-    vf::s<0u>(f) = std::fabs(std::sqrt(vf::s<0u>(f)));
+    vf::s<0u>(f) = psprecomp::psp_maths::vsqrt(vf::s<0u>(f));
     return vf::s<0u>(f);
 }
 
@@ -254,7 +282,7 @@ inline float angle(File &f, const Mem &m, const float *a, const float *b, bool *
 }
 
 // 0x0880CEB4: where a segment of `length` from `from` touches the sphere (`centre`, `radius`), on the side
-// of `earlier`; w 1.
+// facing `earlier`; w = 1.
 inline void tangent(File &shared, float *out, const float *from, const float *earlier, const float *centre,
                     float length, float radius, bool *condition) {
     vf::File &f = shared;
@@ -288,13 +316,13 @@ inline void tangent(File &shared, float *out, const float *from, const float *ea
     out[3] = 1.0f;
 }
 
-// 0x0880D370: the node against the character's capsules (C+24 of them at C+28, 20 bytes each: the bone id
-// at +0, the radius at +16; their centres at C+48, 16 bytes each), those whose bone is one of the node's
-// definition's two (+2, +4). For each, the closest point of the segment parent-node to the centre (and the
-// same fraction along the previous segment); where the capsule reaches it, the node is moved out: along
-// the tangent from the parent when the parent is outside the capsule, by 0x08868C14 when inside (unless
-// the node has no partner at +340, or its bend is within 90 degrees' worth of the limit), then put back
-// at its length.
+// 0x0880D370: keeps the node out of the character's body capsules. There are C+24 of them at C+28 (20 bytes
+// each: bone id at +0, radius at +16), with centres at C+48 (16 bytes each); only capsules whose bone is one
+// of the two in the node's definition (+2, +4) count. For each, it finds the closest point on the
+// parent-node segment to the centre (and the same fraction along the previous segment). If the capsule
+// reaches it, the node is pushed out: along the tangent from the parent if the parent is outside the capsule,
+// or with 0x08868C14 if it's inside (unless the node has no partner at +340, or its bend is within 90 degrees'
+// worth of the limit). Then it's put back at its length.
 inline bool body_local(File &shared, const Mem &m, std::uint32_t controller, std::uint32_t node, const float *par,
                        bool *condition) {
     vf::File &f = shared;
@@ -358,7 +386,7 @@ inline bool body_local(File &shared, const Mem &m, std::uint32_t controller, std
     return true;
 }
 
-// body_local() with the parent's position in guest memory, as 0x0880D370 takes it.
+// body_local() with the parent's position read from guest memory, the way 0x0880D370 takes it.
 inline bool body(File &f, const Mem &m, std::uint32_t controller, std::uint32_t node, std::uint32_t parent,
                  bool *condition) {
     float par[4];
@@ -366,9 +394,9 @@ inline bool body(File &f, const Mem &m, std::uint32_t controller, std::uint32_t 
     return body_local(f, m, controller, node, par, condition);
 }
 
-// 0x08867FEC: the angle between a and b (as d012_hot_natives.hpp's native_08867FEC, on the local file):
-// both normalized into its frame, their dot product, then 0, pi or the VFPU's arc cosine. Returns the
-// angle; *condition is the FPU's condition bit it leaves.
+// 0x08867FEC: the angle between a and b, like native_08867FEC in d012_hot_natives.hpp but on the local file.
+// Both are normalized into its frame, then the dot product gives 0, pi or the VFPU's arc cosine. Returns the
+// angle; *condition gets the FPU condition bit it leaves.
 inline float angle(File &shared, const Mem &m, const float *a, const float *b, bool *condition) {
     vf::File &f = shared;
     float na[4], nb[4];
@@ -377,7 +405,7 @@ inline float angle(File &shared, const Mem &m, const float *a, const float *b, b
         vf::vdot<1u, 0u, 0u, 3u>(f);
         vf::s<33u>(f) = 0.0f;
         vf::vcmp<1u, 1u, 1u, 8u>(f);
-        vf::s<1u>(f) = 1.0f / std::sqrt(vf::s<1u>(f));
+        vf::s<1u>(f) = psprecomp::psp_maths::vrsq(vf::s<1u>(f));
         vf::vcmov<1u, 33u, 1u, 0u, false>(f);
         vf::vscl<0u, 0u, 1u, 3u, 0x83Fu>(f);
         vf::get<0u, 4u>(f, to);
@@ -401,7 +429,7 @@ inline float angle(File &shared, const Mem &m, const float *a, const float *b, b
     s0 = dot;
     vf::s<32u>(f) = std::bit_cast<float>(0x3F3504F3u);  // 1/sqrt(2)
     vf::s<64u>(f) = std::bit_cast<float>(0x3FC90FDBu);  // pi/2
-    const bool small = std::fabs(s0) < vf::s<32u>(f);    // vcmp.s LT with |S000|
+    const bool small = std::fabs(s0) < vf::s<32u>(f);    // vcmp.s LT on |S000|
     f.cc = (f.cc & ~0x31u) | (small ? 0x31u : 0u);
     vf::s<96u>(f) = s0 * s0;
     {
@@ -409,12 +437,12 @@ inline float angle(File &shared, const Mem &m, const float *a, const float *b, b
         vf::s<32u>(f) = v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f);  // vsgn
     }
     if (small) {
-        s0 = std::asin(s0) * 0.63661977236758134308f;
+        s0 = psprecomp::psp_maths::vasin(s0);
     } else {
         auto &s96 = vf::s<96u>(f);
         s96 = psprecomp::vfpu_saturate_0_1(vf::vocp(s96));
-        s96 = std::fabs(std::sqrt(s96));
-        s96 = std::asin(s96) * 0.63661977236758134308f;
+        s96 = psprecomp::psp_maths::vsqrt(s96);
+        s96 = psprecomp::psp_maths::vasin(s96);
         s0 = vf::vocp(s96);
         s0 = s0 * vf::s<32u>(f);
     }
@@ -423,7 +451,7 @@ inline float angle(File &shared, const Mem &m, const float *a, const float *b, b
     return s0;
 }
 
-// 0x089A405C: out = the rigid inverse of the 4x4 at m (its 3x3 transposed; the translation -R^T t, w kept).
+// 0x089A405C: out = the rigid inverse of the 4x4 at m (3x3 transposed, translation -R^T t, w kept).
 [[gnu::always_inline]] inline void inverse_rigid(File &shared, float *out, const float *m) {
     vf::File &f = shared;
     vf::put<4u, 4u>(f, m);
@@ -443,8 +471,8 @@ inline float angle(File &shared, const Mem &m, const float *a, const float *b, b
     vf::get<0u, 4u>(f, out + 12);
 }
 
-// 0x089A40C8 (Z) / 0x089A4124 (Y): the rotation by `radians` about one axis, times the 4x4 at `by`
-// (always given here).
+// 0x089A40C8 (Z) / 0x089A4124 (Y): rotation by `radians` about one axis, times the 4x4 at `by` (always given
+// here).
 template <bool AboutY>
 inline void rotation(File &shared, float *out, float radians, const float *by) {
     vf::File &f = shared;
@@ -452,8 +480,7 @@ inline void rotation(File &shared, float *out, float radians, const float *by) {
     vf::s<36u>(f) = std::bit_cast<float>(0x3F22F983u);
     vf::s<4u>(f) = vf::s<4u>(f) * vf::s<36u>(f);
     const float x = vf::s<4u>(f);
-    constexpr float half_pi = 1.57079632679489661923f;
-    const float sine = std::sin(x * half_pi), cosine = std::cos(x * half_pi);
+    const float sine = psprecomp::psp_maths::vsin(x), cosine = psprecomp::psp_maths::vcos(x);
     const float negative = std::bit_cast<float>(std::bit_cast<std::uint32_t>(sine) ^ 0x80000000u);
     if constexpr (!AboutY) {
         const float r0[4]{cosine, sine, 0.0f, 0.0f}, r1[4]{negative, cosine, 0.0f, 0.0f};
@@ -481,7 +508,7 @@ inline void rotation(File &shared, float *out, float radians, const float *by) {
     vf::get<11u, 4u>(f, out + 12);
 }
 
-// 0x0886808C: the signed angle from a to b, negative when (a x b) points away from `up` (its angle to up over
+// 0x0886808C: signed angle from a to b, negative when a x b points away from `up` (its angle to `up` is over
 // the limit at 0x089C9468, in degrees, times 90).
 inline float signed_angle(File &shared, const Mem &m, const float *a, const float *b, const float *up, bool *condition) {
     vf::File &f = shared;
@@ -495,14 +522,14 @@ inline float signed_angle(File &shared, const Mem &m, const float *a, const floa
     return r;
 }
 
-// 0x089941C0 (fmodf) for what 0x0880C150 gives it: false (the generated code is to run) when x is not finite.
+// 0x089941C0 (fmodf) for the values 0x0880C150 passes it. Returns false, leaving it to the generated code, if x isn't finite.
 [[gnu::always_inline]] inline bool remainder_of(float x, float y, float *out) {
     if (!std::isfinite(x) || !std::isfinite(y) || y == 0.0f) return false;
     *out = std::fmod(x, y);
     return true;
 }
 
-// 0x0880C150: a clamps to whichever of lo, hi is nearer around the circle (a itself when inside).
+// 0x0880C150: clamp a to whichever of lo and hi is nearer around the circle (a itself if it's inside).
 inline bool clamp_angle(File &shared, const Mem &m, float a, float lo, float hi, float *out, bool *condition) {
     vf::File &f = shared;
     *condition = a < lo;
@@ -533,7 +560,7 @@ inline bool clamp_angle(File &shared, const Mem &m, float a, float lo, float hi,
     float to_lo, to_hi;
     if (!wrap(a - lo, &to_lo)) return false;
     if (!wrap(a - hi, &to_hi)) return false;
-    const float near_lo = std::fabs(to_lo);  // 0x089A4500, through S000
+    const float near_lo = std::fabs(to_lo);  // 0x089A4500, via S000
     vf::s<0u>(f) = std::fabs(to_hi);
     *condition = near_lo < vf::s<0u>(f);
     *out = *condition ? lo : hi;
@@ -541,8 +568,8 @@ inline bool clamp_angle(File &shared, const Mem &m, float a, float lo, float hi,
 }
 
 // 0x0880C838: keep a node inside its definition's two angle ranges (+8/+12 about Z, +16/+20 about Y) in the
-// frame of `matrix`, then at its length from the parent. False, with nothing written, where fmodf would see
-// a value that is not finite.
+// frame of `matrix`, then at its length from the parent. Returns false without writing anything if fmodf
+// would get a value that isn't finite.
 inline bool limit_local(File &shared, const Mem &m, const float *par, std::uint32_t node, const float *M,
                         bool *condition) {
     vf::File &f = shared;
@@ -598,7 +625,7 @@ inline bool limit_local(File &shared, const Mem &m, const float *par, std::uint3
     return true;
 }
 
-// limit_local() with the parent's position and the matrix in guest memory, as 0x0880C838 takes them.
+// limit_local() with the parent's position and the matrix read from guest memory, the way 0x0880C838 takes them.
 inline bool limit(File &f, const Mem &m, std::uint32_t parent_at, std::uint32_t node, std::uint32_t matrix_at,
                   bool *condition) {
     float M[16], par[4];
@@ -607,13 +634,13 @@ inline bool limit(File &f, const Mem &m, std::uint32_t parent_at, std::uint32_t 
     return limit_local(f, m, par, node, M, condition);
 }
 
-// 0x0880CAB4: aim a node's bone. `out` (a1): its 4x4, written; `node` (a2); `frame` (a3): the root's rigid
-// inverse; `parent` (t0): the parent's position; `world` (t1): the parent bone's world matrix. The rest
-// direction (0x09AF8AA0) through the parent's rotation; the direction to the node, normalized, into the
-// root's frame; the axis (their cross product, normalized) and the angle between them; Rodrigues' matrix;
-// kept at node+16; times the parent's world matrix, times node+144; its translation the parent's position
-// through `frame`. sp: 0x0880CAB4's own frame (its stack word at +60 is read: the w lane of the axis it
-// loads into the VFPU).
+// 0x0880CAB4: aim a node's bone. `out` (a1) receives its 4x4; `node` (a2); `frame` (a3) is the root's rigid
+// inverse; `parent` (t0) the parent's position; `world` (t1) the parent bone's world matrix.
+// The rest direction (0x09AF8AA0) is rotated by the parent's rotation, and the normalized direction to the node
+// is brought into the root's frame. The axis (their normalized cross product) and the angle between them give
+// a Rodrigues rotation matrix, which is stored at node+16, multiplied by the parent's world matrix and by
+// node+144, and given the parent's position (through `frame`) as its translation. `sp` is 0x0880CAB4's own
+// frame; its stack word at +60 is read, because it becomes the w lane of the axis loaded into the VFPU.
 inline void aim_local(File &shared, const Mem &m, float stale_w, float *out, std::uint32_t node, const float *Q,
                       const float *par, const float *W, bool *condition) {
     vf::File &f = shared;
@@ -627,15 +654,15 @@ inline void aim_local(File &shared, const Mem &m, float stale_w, float *out, std
     transform4(f, s6, Q, s6);
     cross(f, axis, s5, s6);
     const float theta = angle(f, m, s6, s5, condition);
-    // The axis into sp+48 (its w the frame's old word), normalized in the VFPU: sqrt then reciprocal.
+    // The axis goes to sp+48 (its w is the frame's old word) and is normalized in the VFPU: sqrt, then reciprocal.
     {
         const float a4[4]{axis[0], axis[1], axis[2], stale_w};
         vf::put<0u, 4u>(f, a4);
         vf::vdot<1u, 0u, 0u, 3u>(f);
         vf::s<33u>(f) = 0.0f;
         vf::vcmp<1u, 0u, 1u, 8u>(f);
-        vf::s<1u>(f) = std::fabs(std::sqrt(vf::s<1u>(f)));
-        vf::s<1u>(f) = 1.0f / vf::s<1u>(f);
+        vf::s<1u>(f) = psprecomp::psp_maths::vsqrt(vf::s<1u>(f));
+        vf::s<1u>(f) = psprecomp::psp_maths::vrcp(vf::s<1u>(f));
         vf::vcmov<1u, 33u, 1u, 0u, false>(f);
         vf::vscl<0u, 0u, 1u, 3u, 0x83Fu>(f);
         vf::get<0u, 4u>(f, axis);
@@ -671,7 +698,7 @@ inline void aim_local(File &shared, const Mem &m, float stale_w, float *out, std
     r[13] = 0.0f;
     r[14] = 0.0f;
     r[15] = 1.0f;
-    for (int i = 0; i < 16; ++i) m.wf(node + 16u, 4 * i, r[i]);  // 0x089A3EFC: node+16 = it
+    for (int i = 0; i < 16; ++i) m.wf(node + 16u, 4 * i, r[i]);  // 0x089A3EFC: copy it to node+16
     float extra[16];
     multiply4(f, r, r, W);
     load16(m, node + 144u, extra);
@@ -680,7 +707,7 @@ inline void aim_local(File &shared, const Mem &m, float stale_w, float *out, std
     transform4(f, out + 12, Q, par);
 }
 
-// aim_local() with its inputs and output in guest memory, as 0x0880CAB4 takes them.
+// aim_local() with inputs and output in guest memory, the way 0x0880CAB4 takes them.
 inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std::uint32_t node, std::uint32_t frame,
                 std::uint32_t parent, std::uint32_t world, bool *condition) {
     float W[16], Q[16], par[4], o[16];
@@ -691,9 +718,9 @@ inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std:
     for (int i = 0; i < 16; ++i) m.wf(out, 4 * i, o[i]);
 }
 
-// ---- 0x0880EA20 whole: the frame's loop for initialized nodes, with no runtime calls inside ----
+// ---- All of 0x0880EA20: the per-frame loop over initialized nodes, with no runtime calls inside ----
 
-// 0x08838300: the owner's frame step.
+// 0x08838300: the owner's time step for this frame.
 [[gnu::always_inline]] inline float step(const Mem &m, std::uint32_t owner) {
     const std::uint32_t a = m.u32(owner, 908) & m.u32(0x089C0000u, 32732);
     const std::uint32_t b = m.u32(owner, 904) & m.u32(0x089C0000u, 32728);
@@ -701,7 +728,7 @@ inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std:
     return psprecomp::psprecomp_mul_s(m.f32(owner, 968), m.f32(0x089D0000u, 24236));
 }
 
-// 0x089B0E78: the model's bone record by id (0 past the end or without a model; an id below -1 as given).
+// 0x089B0E78: the model's bone record by id (0 past the end or with no model; ids below -1 are used as given).
 [[gnu::always_inline]] inline std::uint32_t bone(const Mem &m, std::uint32_t model, std::uint32_t id) {
     if (model == 0u) return 0u;
     if (((id + 1u) & 0xFFFF0000u) != 0u) return id;
@@ -709,21 +736,21 @@ inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std:
     return m.u32(model, 12) + (id << 8u);
 }
 
-// 0x089B0F98, then the 12 bits 0x0880EA20 keeps.
+// 0x089B0F98, then the 12 bits 0x0880EA20 keeps of it.
 [[gnu::always_inline]] inline std::uint32_t parent_of(const Mem &m, std::uint32_t record) {
     return record == 0u ? 0u : (static_cast<std::uint32_t>(m.s16(record, 64)) & 0xFFFu);
 }
 
-// 0x089A3BF8: the length of v (xyz), through S001.
+// 0x089A3BF8: length of v over xyz, via S001.
 [[gnu::always_inline]] inline float length3(File &shared, const float *v) {
     vf::File &f = shared;
     vf::put<0u, 4u>(f, v);
     vf::vdot<1u, 0u, 0u, 3u>(f);
-    vf::s<1u>(f) = std::fabs(std::sqrt(vf::s<1u>(f)));
+    vf::s<1u>(f) = psprecomp::psp_maths::vsqrt(vf::s<1u>(f));
     return vf::s<1u>(f);
 }
 
-// 0x089A3A64: out = v * k (xyz; w as v's).
+// 0x089A3A64: out = v * k over xyz (w from v).
 [[gnu::always_inline]] inline void scale3(File &shared, float *out, const float *v, float k) {
     vf::File &f = shared;
     vf::s<1u>(f) = k;
@@ -732,7 +759,7 @@ inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std:
     vf::get<0u, 4u>(f, out);
 }
 
-// 0x089A38C4: out = a + b (xyz; w as a's).
+// 0x089A38C4: out = a + b over xyz (w from a).
 [[gnu::always_inline]] inline void add3(File &shared, float *out, const float *a, const float *b) {
     vf::File &f = shared;
     vf::put<0u, 4u>(f, a);
@@ -746,7 +773,7 @@ inline void aim(File &f, const Mem &m, std::uint32_t sp, std::uint32_t out, std:
 }
 
 
-// 0x0880C31C: C+48's vectors, each entry's offset through the root matrix times its bone's world matrix.
+// 0x0880C31C: fills C+48's vectors: each entry's offset times the root matrix times its bone's world matrix.
 inline void refresh(File &shared, const Mem &m, std::uint32_t controller, std::uint32_t owner) {
     vf::File &f = shared;
     const std::int32_t count = static_cast<std::int32_t>(m.u32(controller, 24));
@@ -765,7 +792,7 @@ inline void refresh(File &shared, const Mem &m, std::uint32_t controller, std::u
     }
 }
 
-// 0x0880C5A4: the node pulled toward its attachment points (node+339 of them).
+// 0x0880C5A4: pull the node toward its attachment points (node+339 of them).
 inline void attach(File &shared, const Mem &m, std::uint32_t controller, std::uint32_t node, std::uint32_t model,
                    std::uint32_t owner, bool *condition) {
     vf::File &f = shared;
@@ -803,7 +830,7 @@ inline void attach(File &shared, const Mem &m, std::uint32_t controller, std::ui
     }
 }
 
-// 0x089A3A84 with 0 and 1: each lane clamped (vmax with lo, then vmin with hi).
+// 0x089A3A84 with 0 and 1: clamp each lane (vmax with lo, then vmin with hi).
 [[gnu::always_inline]] inline void clamp01(File &shared, float *v) {
     vf::File &f = shared;
     vf::s<1u>(f) = 0.0f;
@@ -820,9 +847,10 @@ inline void attach(File &shared, const Mem &m, std::uint32_t controller, std::ui
     for (int i = 0; i < 4; ++i) v[i] = r[i];
 }
 
-// What 0x0880EA20 writes above its frame, kept to put back where a piece falls to the generated code.
+// Saves what 0x0880EA20 writes above its frame, so it can be put back if part of the work has to go to the
+// generated code.
 struct Undo {
-    std::uint8_t *ram;
+    const Mem *m;
     std::uint32_t at[40]{}, size[40]{};
     std::uint8_t *copy[40]{};
     std::uint8_t *buffer = nullptr;
@@ -830,7 +858,7 @@ struct Undo {
     bool keep(std::uint32_t address, std::uint32_t bytes) {
         if (count == 40u || used + bytes > capacity) return false;
         copy[count] = buffer + used;
-        std::memcpy(copy[count], psprecomp::aot_host(ram, address), bytes);
+        m->read(address, copy[count], bytes);
         at[count] = address;
         size[count] = bytes;
         used += bytes;
@@ -838,14 +866,15 @@ struct Undo {
         return true;
     }
     void restore() const {
-        for (std::uint32_t i = count; i-- > 0;) std::memcpy(psprecomp::aot_host(ram, at[i]), copy[i], size[i]);
+        for (std::uint32_t i = count; i-- > 0;) m->write(at[i], copy[i], size[i]);
     }
 };
 
-// The gust slots (C+56, C+62 of them, 24 bytes: +0 length, +4 time, +8 start, +12 target, +16 value), when the
-// wind strength (C+12) is above 0: a slot whose time has reached its length draws a new target (up to the
-// strength) and length (C+16 to C+20) from the game's rand (0x09AF8B00: 214013, 2531011); its value eases from
-// start to target over the length; its time advances by the frame step.
+// Wind gusts, when the wind strength (C+12) is above 0. The slots are at C+56, C+62 of them, 24 bytes each:
+// +0 length, +4 time, +8 start, +12 target, +16 value. A slot whose time has reached its length picks a new
+// target (up to the strength) and length (between C+16 and C+20) with the game's rand (state at 0x09AF8B00,
+// multiplier 214013, increment 2531011). The value eases from start to target over the length, and the time
+// advances by the frame step.
 inline void gusts(const Mem &m, std::uint32_t controller, std::uint32_t owner) {
     using psprecomp::psprecomp_mul_s;
     if (m.f32(controller, 12) <= 0.0f) return;
@@ -874,7 +903,9 @@ inline void gusts(const Mem &m, std::uint32_t controller, std::uint32_t owner) {
     }
 }
 
-// 0 where the whole of 0x0880EA20 can run here, else why not: a running frame, not the first frame, every node initialized, no local rotation to rebuild, no stiffness, no drift helper, a bone for each.
+// Returns 0 if all of 0x0880EA20 can run here, otherwise a reason code. Needs: time running, not the first
+// frame, every node initialized, no local rotation to rebuild, no stiffness, no drift helper, a bone for each
+// node.
 inline unsigned not_covered(const Mem &m, std::uint32_t controller, std::uint32_t model, std::uint32_t owner) {
     if (!(step(m, owner) > 0.0f)) return 3u;  // paused
     const std::int32_t n = static_cast<std::int32_t>(m.u32(controller, 32));
@@ -901,9 +932,9 @@ inline unsigned not_covered(const Mem &m, std::uint32_t controller, std::uint32_
     return 0u;
 }
 
-// 0x0880EA20 for the frames not_covered() admits (0). `frame`: where its stack frame would be (sp - 1184), used as
-// the game uses it (scratch below the caller's sp). False, with everything above the frame as it was, where
-// a piece is not covered here (a capsule reaching a node; fmodf on a value that is not finite).
+// 0x0880EA20 for frames that not_covered() accepts. `frame` is where its stack frame would be (sp - 1184), used
+// the way the game uses it, as scratch below the caller's sp. Returns false, with everything above the frame
+// restored, if it hits a case it doesn't handle (a capsule reaching a node, or fmodf on a non-finite value).
 inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t controller, std::uint32_t model,
                    std::uint32_t owner, std::uint32_t frame, std::uint32_t *v0, std::uint32_t *v1,
                    unsigned *why) {
@@ -917,14 +948,14 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
     bool condition = false;
     float dt = step(m, owner) / 60.0f;
     if (m.u8(controller, 60) != 0u) dt = 0.0f;
-    psprecomp::aot_at_store8(psprecomp::aot_host(m.ram, controller), 60, 0u);
+    m.w8(controller, 60, 0u);
     refresh(f, m, controller, owner);
     float root[16], inverse[16];
     load16(m, owner + 816u, root);
     inverse_rigid(f, inverse, root);
-    // What the generated code stages in its frame (the parent's position at +352, the parent-relative
-    // matrix at +64, the root's inverse at +256, the aimed matrix at +0) stays in locals here; only the
-    // stack word 0x0880CAB4 reads (frame - 68) is read from the guest stack.
+    // What the generated code puts in its frame (parent's position at +352, parent-relative matrix at +64,
+    // root's inverse at +256, aimed matrix at +0) stays in locals here. Only the stack word 0x0880CAB4 reads
+    // (frame - 68) comes from the guest stack.
     const float stale_w = m.f32(frame - 128u, 60);
     const std::int32_t slots = static_cast<std::int8_t>(m.u8(controller, 62));
     if (!(m.f32(controller, 12) <= 0.0f) && slots > 0) {
@@ -932,7 +963,7 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
         if (!undo.keep(0x09AF8B00u, 4u)) return false;
     }
     gusts(m, controller, owner);
-    // (The bones' world matrices are written one node at a time: kept just before.)
+    // Bone world matrices are written one node at a time and saved just before.
     for (std::int32_t i = 0; i < n; ++i) {
         const std::uint32_t node = nodes + 368u * static_cast<std::uint32_t>(i);
         const std::uint32_t definition = m.u32(node, 344);
@@ -954,7 +985,7 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
         multiply4(f, local, PW, local);
         multiply4(f, local, root, local);
         if (m.u8(controller, 61) != 0u) {
-            // The first frame: the node at its length along its rest direction from the parent.
+            // First frame: place the node at its length along its rest direction from the parent.
             float t[4]{m.f32(node, 352), 0.0f, 0.0f, 1.0f}, rest[16], at[4];
             load16(m, node + 16u, rest);
             transform3(f, t, PW, t);
@@ -966,12 +997,12 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
             store4(m, node + 240u, par);
         }
         if (m.u8(node, 336) == 0u) {
-            // Not yet initialized: the node settles toward its rest position over a few frames
-            // (+356: 0 placed at once, 1 turned by at most +360 a frame toward it, 2 arrived).
+            // Not initialized yet: the node settles toward its rest position over a few frames
+            // (+356: 0 = place at once, 1 = turn by at most +360 a frame toward it, 2 = arrived).
             float W[16], M[16], target[4], rest[4], toward[4], now[4], at[4], a[4];
             const float placed[4]{m.f32(node, 352), 0.0f, 0.0f, 1.0f};
             load16(m, own + 128u, W);
-            *v1 = std::bit_cast<std::uint32_t>(W[12]);  // 0x089A3EFC's last word read
+            *v1 = std::bit_cast<std::uint32_t>(W[12]);  // last word 0x089A3EFC read
             load4(m, 0x09AF8AA0u, a);
             multiply4(f, M, root, W);
             transform4(f, target, M, a);
@@ -991,7 +1022,7 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
                     store4(m, node, rest);
                     m.w16(node, 356, 2u);
                 } else {
-                    // Turned by +360 about now x toward (Rodrigues), put back at its length, aimed.
+                    // Turn by +360 about (now x toward) with Rodrigues, put it back at its length, aim it.
                     using psprecomp::psprecomp_mul_s;
                     const float step_angle = m.f32(node, 360);
                     float axis[4];
@@ -1025,7 +1056,7 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
             const float zero[4]{};
             store4(m, node + 256u, zero);
             store4(m, node + 240u, par);
-            psprecomp::aot_at_store8(psprecomp::aot_host(m.ram, node), 336, 1u);
+            m.w8(node, 336, 1u);
             *v0 = node + 240u;
             continue;
         }
@@ -1126,18 +1157,18 @@ inline bool update(File &shared, const Mem &m, Undo &undo, std::uint32_t control
         *v0 = node + 240u;
         *v1 = std::bit_cast<std::uint32_t>(aimed[13]);
     }
-    psprecomp::aot_at_store8(psprecomp::aot_host(m.ram, controller), 61, 0u);
+    m.w8(controller, 61, 0u);
     return true;
 }
 
 } // namespace swing
 
-// 0x0880CAB4 entered at its start: aim(), then the registers as the generated code leaves the ones its
-// callers can see (v0 = out + 48 from 0x089A3F40, v1 = word 12 of the matrix 0x089A3EFC copied, +0), the VFPU
-// and the FPU condition as it leaves them.
+// 0x0880CAB4, entered at its start: aim(), then the registers callers can see, set the way the generated code
+// leaves them (v0 = out + 48 from 0x089A3F40, v1 = word 12 of the matrix 0x089A3EFC copied, which is +0), plus
+// the VFPU and FPU condition.
 inline bool native_0880CAB4(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_swing_on.load(std::memory_order_relaxed) || !ctx.vfpu_prefixes_default()) return false;
-    const model::Mem m{memory.ram_base()};
+    if (!natives_on() || !ctx.vfpu_prefixes_default()) return false;
+    const swing::Mem m{memory.ram_base()};
     vf::File f;
     f.load(ctx);
     const std::uint32_t out = ctx.gpr[5];
@@ -1146,16 +1177,16 @@ inline bool native_0880CAB4(psprecomp::AllegrexContext &ctx, psprecomp::AotFastV
     f.store(ctx);
     ctx.set_fpu_condition(condition);
     ctx.gpr[2] = out + 48u;
-    ctx.gpr[3] = 0u;  // (word 12 of Rodrigues' matrix: +0)
+    ctx.gpr[3] = 0u;  // word 12 of the Rodrigues matrix, always +0
     ctx.pc = ctx.gpr[31];
     return true;
 }
 
-// 0x0880D370 entered at its start: body() on the local file; when a capsule reaches the node, the generated
-// code (nothing written yet: the VFPU and the registers as they were).
+// 0x0880D370, entered at its start: body() on the local file. If a capsule reaches the node, it declines
+// before writing anything and the generated code runs.
 inline bool native_0880D370(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_swing_on.load(std::memory_order_relaxed) || !ctx.vfpu_prefixes_default()) return false;
-    const model::Mem m{memory.ram_base()};
+    if (!natives_on() || !ctx.vfpu_prefixes_default()) return false;
+    const swing::Mem m{memory.ram_base()};
     vf::File f;
     f.load(ctx);
     bool condition = ctx.fpu_condition();
@@ -1166,10 +1197,10 @@ inline bool native_0880D370(psprecomp::AllegrexContext &ctx, psprecomp::AotFastV
     return true;
 }
 
-// 0x0880C838 entered at its start (a1: the parent's position, a2: the node, a3: the matrix).
+// 0x0880C838, entered at its start (a1 = parent's position, a2 = node, a3 = matrix).
 inline bool native_0880C838(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_swing_on.load(std::memory_order_relaxed) || !ctx.vfpu_prefixes_default()) return false;
-    const model::Mem m{memory.ram_base()};
+    if (!natives_on() || !ctx.vfpu_prefixes_default()) return false;
+    const swing::Mem m{memory.ram_base()};
     vf::File f;
     f.load(ctx);
     bool condition = ctx.fpu_condition();
@@ -1181,21 +1212,24 @@ inline bool native_0880C838(psprecomp::AllegrexContext &ctx, psprecomp::AotFastV
     return true;
 }
 
-// 0x0880EA20 entered at its start: the whole subtree here (swing::update) for the frames swing::not_covered()
-// admits; the generated code for the rest, and where update() hands back (everything it wrote put back).
+// 0x0880EA20, entered at its start. Runs the whole subtree here (swing::update) for frames that
+// swing::not_covered() accepts. Otherwise, or when update() gives up (with everything it wrote put back), the
+// generated code runs.
 inline bool native_0880EA20_whole(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_swing_on.load(std::memory_order_relaxed) || !ctx.vfpu_prefixes_default()) return false;
-    const model::Mem m{memory.ram_base()};
-    if (swing::not_covered(m, ctx.gpr[4], ctx.gpr[5], ctx.gpr[6]) != 0u) return false;
+    using namespace swing;
+    if (!natives_on() || !ctx.vfpu_prefixes_default()) return false;
+    const Mem m{memory.ram_base()};
+    const std::uint32_t controller = ctx.gpr[4], model = ctx.gpr[5], owner = ctx.gpr[6];
+    if (not_covered(m, controller, model, owner) != 0u) return false;
     static thread_local std::uint8_t kept[16384];
-    swing::Undo undo{memory.ram_base()};
+    Undo undo{&m};
     undo.buffer = kept;
     undo.capacity = sizeof kept;
     vf::File f;
     f.load(ctx);
     std::uint32_t v0 = 0u, v1 = 0u;
     unsigned why = 9u;
-    if (!swing::update(f, m, undo, ctx.gpr[4], ctx.gpr[5], ctx.gpr[6], ctx.gpr[29] - 1184u, &v0, &v1, &why)) {
+    if (!update(f, m, undo, controller, model, owner, ctx.gpr[29] - 1184u, &v0, &v1, &why)) {
         undo.restore();
         return false;
     }

@@ -529,6 +529,10 @@ void live_entry(CorpusRuntime &corpus, AllegrexContext &ctx) {
     const auto found = h.by_address.find(ctx.pc);
     if (found == h.by_address.end()) fatal("no override at " + hex(ctx.pc));
     Registered &reg = h.overrides[found->second];
+    if (reg.o.applies != nullptr && reg.original != nullptr && !reg.o.applies(rt, ctx)) {
+        reg.original(rt, ctx);
+        return;
+    }
     ++reg.calls;
     if (h.verify && reg.verified < h.verify_limit) {
         ++reg.verified;

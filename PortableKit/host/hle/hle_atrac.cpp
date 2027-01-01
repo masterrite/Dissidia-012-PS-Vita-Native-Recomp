@@ -11,12 +11,11 @@
 // sample the encoder was given. The decoded stream starts earlier, by the
 // encoder delay recorded in the `fact` chunk plus the decoder's own delay, and
 // loop points in the `smpl` chunk are counted including the encoder delay.
-// (Host audio tracks, files of the host's own played in place of a track,
-// were taken out in graphics test 169: nothing in this port used them.)
 #include "../profile.hpp"
 #include "hle_common.hpp"
 
 #include "audio/atrac_decoder.hpp"
+#include "state/save_state.hpp"
 
 #include "psprecomp/common.hpp"
 
@@ -72,8 +71,6 @@ bool trace_atrac() {
     return enabled;
 }
 
-// The start, for the logging of the first 45 s (graphics tests 162-163).
-const auto g_atrac_start = std::chrono::steady_clock::now();
 
 void trace(const std::string &line) {
     if (trace_atrac()) std::cerr << "[atrac] " << line << "\n";
@@ -286,41 +283,6 @@ bool frame_bytes(const psprecomp::GuestMemory &memory, const AtracContext &conte
 // used by one side at a time; a frame decoded ahead is the one the decoder
 // would have produced next, so what the game gets is unchanged.
 
-// Where each frame the game asks for comes from, reported every 5 seconds
-// ("[atrac] ..."): decoded ahead and ready, decoded on the game thread (and how
-// long that took there), warm-up frames after a seek, and how long the game
-// waited for a frame being decoded ahead. All on the game thread, under the
-// lock: plain counters.
-struct AheadTally {
-    std::uint64_t from_ahead{}, on_game_thread{}, warm_ups{};
-    double game_thread_ms{}, waited_ms{};
-    std::string_view waited_most;  // the call that waited longest in the period
-    double waited_most_ms{};
-    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
-};
-AheadTally &ahead_tally() {
-    static AheadTally tally;
-    return tally;
-}
-void report_ahead_tally() {
-    AheadTally &t = ahead_tally();
-    const auto now = std::chrono::steady_clock::now();
-    const double seconds = std::chrono::duration<double>(now - t.since).count();
-    if (seconds < 5.0) return;
-    const std::uint64_t frames = t.from_ahead + t.on_game_thread;
-    if (frames != 0u || t.waited_ms > 0.0) {
-        char line[400];
-        std::snprintf(line, sizeof line,
-                      "[atrac] %.1f s: %llu frames decoded ahead and ready, %llu decoded on the game thread (%.2f ms there "
-                      "a second), %llu warm-up frames after seeks; the game waited %.2f ms a second for decoding ahead%s%s",
-                      seconds, static_cast<unsigned long long>(t.from_ahead), static_cast<unsigned long long>(t.on_game_thread),
-                      t.game_thread_ms / seconds, static_cast<unsigned long long>(t.warm_ups), t.waited_ms / seconds,
-                      t.waited_most.empty() ? "" : ", most in ", std::string(t.waited_most).c_str());
-        std::cout << line << std::endl;
-    }
-    t = AheadTally{};
-    t.since = now;
-}
 
 struct AheadWork {
     AtracContext *context;
@@ -351,13 +313,9 @@ void ahead_worker() {
 #if defined(__vita__)
     if (sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_SYSTEM) < 0)
         sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
-    // Just below the SAS mixer (0x60) on the same core, above the default. The
-    // mixer is the more urgent: the game asks it for a grain three times a
-    // frame and waits if the mixing ahead is late, while a frame decoded ahead
-    // has ~46 ms. Above the mixer (0x50, tests 191-193) the decoding pushed it
-    // aside: in battle the game waited 3.3-5.0 ms a frame in __sceSasCoreWithMix
-    // against 0.96 before (ATRAC itself 1.75 -> 0.15). At the default priority
-    // (test 190) decoding ahead was often late.
+    // Just below the SAS mixer (0x60) on the same core, above the default: the mixer is more urgent (the game asks
+    // it for a grain three times a frame and waits if it is behind), while a frame decoded ahead has about 46 ms
+    // to spare.
     const int priority = sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x61);
     std::cout << "[atrac] decoding ahead on the system core, priority 0x61 (just below the SAS mixer)"
               << (priority < 0 ? " refused" : "") << std::endl;
@@ -405,25 +363,19 @@ void request_ahead(const psprecomp::GuestMemory &memory, AtracContext &context, 
     l.work.notify_one();
 }
 
-// Every ATRAC function goes through this: the lock, and no decoding ahead
-// while it runs.
-// The calls that never touch what decoding ahead uses (a context's decoder,
-// its frame decoded ahead, next_frame, cached; checked through their helpers
-// for test 192): they take the lock, which the worker holds only to pick up
-// work and hand back a frame, but do not wait for a frame being decoded. In
-// test 191's log the game waited 13-42 ms a second for decoding ahead, mostly
-// in the calls it makes right after each sceAtracDecodeData, while the next
-// frame was decoding.
+// Every ATRAC function goes through this: the lock, and no decoding ahead while it runs. These calls never
+// touch what decoding ahead uses (a context's decoder, its frame decoded ahead, next_frame, cached), so they
+// take the lock (which the worker holds only to pick up work and hand back a frame) but do not wait for a
+// frame being decoded.
 bool needs_decoder(std::string_view name) {
     static const std::string_view kWithoutDecoder[] = {
         "sceAtracGetStreamDataInfo",   "sceAtracGetRemainFrame",       "sceAtracGetNextSample",
         "sceAtracGetNextDecodePosition", "sceAtracGetSoundSample",      "sceAtracGetLoopStatus",
         "sceAtracGetBitrate",          "sceAtracGetSecondBufferInfo",  "sceAtracGetBufferInfoForResetting",
         "sceAtracGetInternalErrorInfo",
-        // (test 193: store_added writes the stream buffer's fields only, which
-        // the worker does not touch while it decodes -- it copied its frame's
-        // bytes before letting go of the lock -- and reads ahead_frame and
-        // next_frame under the lock, where the worker changes them)
+        // store_added only writes the stream buffer's fields, which the worker doesn't touch while decoding (it
+        // copies its frame's bytes before releasing the lock), and it reads ahead_frame and next_frame under
+        // the lock, where the worker changes them.
         "sceAtracAddStreamData"};
     for (const std::string_view without : kWithoutDecoder)
         if (name == without) return false;
@@ -432,30 +384,19 @@ bool needs_decoder(std::string_view name) {
 
 struct LockedRegistrar {
     HleRegistrar &hle;
-    static HleFunction locked(HleFunction function, bool wait_for_decoder = true, std::string_view name = {}) {
-        return [function = std::move(function), wait_for_decoder, name](Runtime &rt, AllegrexContext &ctx) {
+    static HleFunction locked(HleFunction function, bool wait_for_decoder = true) {
+        return [function = std::move(function), wait_for_decoder](Runtime &rt, AllegrexContext &ctx) {
             AtracLock &l = atrac_lock();
             std::unique_lock lock(l.mutex);
-            if (wait_for_decoder && l.busy) {
-                const auto waited = std::chrono::steady_clock::now();
-                l.idle.wait(lock, [&] { return !l.busy; });
-                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waited).count();
-                AheadTally &t = ahead_tally();
-                t.waited_ms += ms;
-                if (ms > t.waited_most_ms) {
-                    t.waited_most_ms = ms;
-                    t.waited_most = name;
-                }
-            }
+            if (wait_for_decoder && l.busy) l.idle.wait(lock, [&] { return !l.busy; });
             function(rt, ctx);
-            report_ahead_tally();
         };
     }
     void add(std::string_view library, std::string_view name, HleFunction function) {
-        hle.add(library, name, locked(std::move(function), needs_decoder(name), name));
+        hle.add(library, name, locked(std::move(function), needs_decoder(name)));
     }
     bool try_add(std::string_view library, std::string_view name, HleFunction function) {
-        return hle.try_add(library, name, locked(std::move(function), needs_decoder(name), name));
+        return hle.try_add(library, name, locked(std::move(function), needs_decoder(name)));
     }
 };
 
@@ -466,7 +407,6 @@ bool load_frame(const psprecomp::GuestMemory &memory, AtracContext &context, std
     context.cached.assign(frame_samples * 2u, 0);
     if (frame == context.ahead_frame) {
         // Decoded ahead: the decoder is already past it.
-        ++ahead_tally().from_ahead;
         context.cached.swap(context.ahead);
         context.ahead_frame = -1;
         context.cached_frame = frame;
@@ -476,29 +416,9 @@ bool load_frame(const psprecomp::GuestMemory &memory, AtracContext &context, std
     context.ahead_frame = -1;
     std::vector<std::uint8_t> bytes;
     const auto decode = [&](std::int64_t index) {
-        // (Graphics test 163: in the first 45 s, a frame that fails says why,
-        // at most 20 times: its bytes not in the game's buffer, or the decoder
-        // giving no samples for them.)
-        const auto why = [&](const char *reason) {
-            static unsigned said = 0u;
-            if (std::chrono::steady_clock::now() - g_atrac_start < std::chrono::seconds(45) && said++ < 20u)
-                std::cerr << "[atrac] frame " << index << " of a " << (track.codec == audio::AtracCodec::Atrac3 ? "ATRAC3" : "ATRAC3plus")
-                          << " track (" << track.channels << " channels, frames of " << track.block_align << " bytes): "
-                          << reason << "\n";
-        };
-        if (!frame_bytes(memory, context, index, bytes)) {
-            why("its bytes are not in the game's buffer");
-            return false;
-        }
-        if (context.decoder.decode(bytes, context.cached.data()) == 0u) {
-            why("the decoder gave no samples for it");
-            return false;
-        }
-        return true;
+        return frame_bytes(memory, context, index, bytes) && context.decoder.decode(bytes, context.cached.data()) != 0u;
     };
-    const auto decoding = std::chrono::steady_clock::now();
     if (frame != context.next_frame) {
-        ahead_tally().warm_ups += static_cast<std::uint64_t>(frame - std::max<std::int64_t>(frame - 2, 0));
         // A frame's output depends on the ones before it: after a seek, two
         // frames of warm-up make the decoder's state, and so its output,
         // identical to decoding straight through.
@@ -507,9 +427,6 @@ bool load_frame(const psprecomp::GuestMemory &memory, AtracContext &context, std
             (void)decode(warm_up);
     }
     const bool decoded = decode(frame);
-    ++ahead_tally().on_game_thread;
-    ahead_tally().game_thread_ms +=
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decoding).count();
     if (!decoded) std::fill(context.cached.begin(), context.cached.end(), std::int16_t{0});
     context.next_frame = frame + 1;
     context.cached_frame = frame;
@@ -580,18 +497,11 @@ std::int32_t remain_frames(const AtracContext &context) {
     return static_cast<std::int32_t>((delivered - from) / context.track.block_align);
 }
 
-// Where the game writes next, how much fits without overwriting a byte not
-// yet decoded or running past the ring's end, and the file offset to read it
-// from.
-//
-// The ring is whole frames: games write a frame at a time wherever they are
-// told, so there must always be room for one. Frames start where the data
-// starts in the buffer, after the header the first fill put there, and file
-// frame f lives in slot f mod the number of frames that fit. A buffer that
-// holds the whole file is then simply the file. Where a PSP puts its slots
-// has not been established; the game only writes where it is told, and
-// frames decode from the copy made when they are added, so it does not
-// change what is heard.
+// Where the game writes next, how much fits without overwriting an undecoded byte or running past the ring's
+// end, and the file offset to read from. The ring holds whole frames (games write a frame at a time where they
+// are told). Frames start after the header the first fill put there, and file frame f lives in slot f mod the
+// number of frames that fit, so a buffer holding the whole file is simply the file. Where a PSP puts its slots
+// is not known; it does not change what is heard.
 struct StreamWrite {
     std::uint32_t address{};
     std::uint32_t writable{};
@@ -1156,6 +1066,36 @@ void register_atrac_functions(LockedRegistrar hle) {
     });
 }
 
+// Save states: the tracks. The decoder is opened again and brought to the position as after a seek.
+void add_atrac_state() {
+    save_state::Part part{"music", 1u, {}};
+    part.settle = [] {
+        AtracLock &l = atrac_lock();
+        std::unique_lock lock(l.mutex);
+        l.queue.clear();
+        l.idle.wait(lock, [&l] { return !l.busy; });
+    };
+    part.run = [](save_state::Archive &a) {
+        AtracLock &l = atrac_lock();
+        const std::lock_guard lock(l.mutex);
+        for (std::unique_ptr<AtracContext> &held : contexts()) {
+            bool used = held != nullptr;
+            a(used);
+            if (a.reading()) held = used ? std::make_unique<AtracContext>() : nullptr;
+            if (!used) continue;
+            AtracContext &c = *held;
+            TrackInfo &t = c.track;
+            a(c.loaded, t.codec, t.channels, t.block_align, t.extradata, t.file_size, t.data_offset, t.data_size, t.end_sample, t.loop_start,
+              t.loop_end, t.skip, c.buffer, c.buffer_size, c.loop_num, c.position, c.streaming, c.written, c.cursor, c.wraps, c.loops_done,
+              c.stored_from, c.stored, c.codec_type, c.low_level, c.low_level_frame_bytes, c.low_level_out_channels);
+            if (!a.reading()) continue;
+            c.next_frame = -1;
+            if (c.loaded) (void)c.decoder.open(t.codec, t.channels, t.block_align, t.extradata);
+        }
+    };
+    save_state::add(std::move(part));
+}
+
 } // namespace
 
 void register_atrac(HleRegistrar &hle) {
@@ -1164,6 +1104,7 @@ void register_atrac(HleRegistrar &hle) {
         return;
     }
     register_atrac_functions(LockedRegistrar{hle});
+    add_atrac_state();
 }
 
 } // namespace portablekit

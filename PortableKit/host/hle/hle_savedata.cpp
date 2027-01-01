@@ -275,6 +275,8 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
     const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(data.size(), capacity));
     memory.copy_in(buffer, std::span<const std::uint8_t>(data.data(), count));
     memory.store32(params + param::kDataSize, count);
+    if (const auto hook = savedata::loaded_hook(); hook != nullptr)
+        hook(savedata::save_folder(state().memory_stick, files).filename().string(), loaded.by_console);
     write_cstring(memory, params + param::kTitle, loaded.contents.title, 128u);
     write_cstring(memory, params + param::kSavedataTitle, loaded.contents.savedata_title, 128u);
     write_cstring(memory, params + param::kDetail, loaded.contents.detail, 1024u);
@@ -422,6 +424,26 @@ bool name_matches(std::string_view pattern, std::string_view name) {
     return p == pattern.size();
 }
 
+// When a save was last written: its PARAM.SFO's date, which every save writes last. The folder's own date is not that: on the Vita it stays
+// as it was when the folder was made. (Dissidia 012 loads the newest save at the title, and has its title voices only until the day after.)
+std::filesystem::file_time_type saved_time(const std::filesystem::path &folder) {
+    std::error_code error;
+    const auto written = std::filesystem::last_write_time(folder / "PARAM.SFO", error);
+    return error ? std::filesystem::last_write_time(folder, error) : written;
+}
+
+std::string format_time(std::filesystem::file_time_type written) {
+    const auto system_time = std::chrono::system_clock::now() +
+                             std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                                 written - std::filesystem::file_time_type::clock::now());
+    const std::time_t time = std::chrono::system_clock::to_time_t(system_time);
+    std::tm tm{};
+    localtime_r(&time, &tm);
+    char text[32];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &tm);
+    return text;
+}
+
 // LIST: which saves of this game match the save name, up to the list's
 // capacity. Each entry is a folder mode word, three 16-byte date records
 // (created, accessed, modified) and the 20-byte save name. Only the count has
@@ -444,7 +466,7 @@ std::uint32_t do_list(psprecomp::GuestMemory &memory, std::uint32_t params) {
         const std::string save = folder.substr(game_name.size());
         if (!name_matches(pattern, save)) continue;
         if (!entry.is_directory(error)) continue;
-        found.emplace_back(save, entry.last_write_time(error));
+        found.emplace_back(save, saved_time(entry.path()));
     }
     std::sort(found.begin(), found.end());
     constexpr std::uint32_t kEntrySize = 4u + 3u * 16u + 20u;
@@ -477,6 +499,12 @@ std::uint32_t do_list(psprecomp::GuestMemory &memory, std::uint32_t params) {
         ++count;
     }
     memory.store32(list + 4u, count);
+    if (!found.empty()) {
+        const auto newest = std::max_element(found.begin(), found.end(),
+                                             [](const auto &a, const auto &b) { return a.second < b.second; });
+        std::cerr << "[savedata] newest of " << found.size() << ": " << newest->first << ", saved " << format_time(newest->second)
+                  << " (now " << format_time(std::filesystem::file_time_type::clock::now()) << ")\n";
+    }
     if (trace_savedata())
         std::cerr << "[savedata] LIST " << game_name << pattern << ": " << count << " of " << found.size()
                   << " matching saves\n";
@@ -570,18 +598,6 @@ std::vector<std::uint8_t> read_small_file(const std::filesystem::path &path) {
     return bytes;
 }
 
-std::string format_time(std::filesystem::file_time_type written) {
-    const auto system_time = std::chrono::system_clock::now() +
-                             std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                                 written - std::filesystem::file_time_type::clock::now());
-    const std::time_t time = std::chrono::system_clock::to_time_t(system_time);
-    std::tm tm{};
-    localtime_r(&time, &tm);
-    char text[32];
-    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &tm);
-    return text;
-}
-
 // The slots the request offers: the listed names for a list mode, else the
 // one save name; each with what its PARAM.SFO says when it holds a save.
 // Runs on the game's thread inside sceUtilitySavedataInitStart, so it reads
@@ -589,11 +605,8 @@ std::string format_time(std::filesystem::file_time_type written) {
 // directory (not a look-up for each of the names the game offers, which a
 // replay list has many of), each save's PARAM.SFO in one read, and on the
 // Vita the pictures not at all (the list reads a picture when its row is
-// shown). The replay list took 767 ms here. (Graphics test 153: 6,316 ms for
-// 21 saves the first time, the card busy with the game's disc reads; a save is
-// now one that the listing has and whose PARAM.SFO reads back, without a look
-// at the folder and one at PARAM.SFO before reading it: two calls to the card
-// a save, not four. The log line gives the time in each kind of call.)
+// shown). That's two calls to the card per save instead of four; it once took over 6 s for 21 saves while
+// the card was busy with disc reads. The log line gives the time spent in each kind of call.
 std::vector<Slot> request_slots(const psprecomp::GuestMemory &memory, std::uint32_t params, Asking asking) {
     const auto started = std::chrono::steady_clock::now();
     std::vector<std::string> names;
@@ -626,9 +639,8 @@ std::vector<Slot> request_slots(const psprecomp::GuestMemory &memory, std::uint3
                 present->insert(lower(it->path().filename().string()));
             listing_ms += since(at);
         }
-        // (A save: a folder the listing has whose PARAM.SFO reads back, as
-        // savedata::save_exists has it, a directory with a PARAM.SFO in it,
-        // less its two look-ups. Test 153.)
+        // A save is a listed folder whose PARAM.SFO reads back: the same as savedata::save_exists (a directory
+        // with a PARAM.SFO in it), minus its two look-ups.
         std::vector<std::uint8_t> sfo_bytes;
         if (present->contains(lower(folder.filename().string()))) {
             const auto at = Clock::now();
@@ -637,9 +649,8 @@ std::vector<Slot> request_slots(const psprecomp::GuestMemory &memory, std::uint3
         }
         slot.exists = !sfo_bytes.empty();
         if (slot.exists) {
-            std::error_code error;
             const auto at = Clock::now();
-            slot.modified = format_time(std::filesystem::last_write_time(folder, error));
+            slot.modified = format_time(saved_time(folder));
             date_ms += since(at);
             if (const auto sfo = savedata::ParamSfo::parse(sfo_bytes)) {
                 slot.title = sfo->string("SAVEDATA_TITLE").value_or("");
@@ -716,11 +727,10 @@ AskingState &asking_state() {
     return value;
 }
 
-// The slots of a request that asks the player, read beside the game (test 210): on a PSP
-// sceUtilitySavedataInitStart returns at once and the game polls while the utility works. Read on the
-// game's thread, the replay list held every game thread for 376 ms (test 209's log, at the battle
-// replay menu), the game's audio thread with them, and the music ran dry. The dialog is shown (or
-// answered) at the first status poll after the read is done, on the game's thread as before.
+// The slots of a request that asks the player, read alongside the game. On a PSP
+// sceUtilitySavedataInitStart returns at once and the game polls while the utility works. Read on the game's
+// thread, the replay list held every game thread (audio included) for 376 ms and the music ran dry. The
+// dialog is shown (or answered) at the first status poll after the read finishes, on the game's thread.
 struct SlotLoad {
     std::thread worker;
     std::atomic<bool> ready{false};
@@ -973,6 +983,10 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
 }
 
 } // namespace
+
+bool savedata_active() {
+    return state().dialog.active() || state().worker.joinable() || asking_state().active || asking_state().status != dialog_status::kNone;
+}
 
 void register_savedata(HleRegistrar &hle, const std::filesystem::path &memory_stick) {
     state().memory_stick = memory_stick;

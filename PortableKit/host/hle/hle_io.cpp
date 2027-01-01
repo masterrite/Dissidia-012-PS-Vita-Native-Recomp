@@ -8,6 +8,7 @@
 #include "kernel/fast_loading.hpp"
 #include "kernel/load_trace.hpp"
 #include "kernel/iso_image.hpp"
+#include "state/save_state.hpp"
 
 #include "psprecomp/common.hpp"
 #include "portablekit/hle_extension.hpp"
@@ -50,29 +51,14 @@ constexpr std::uint32_t kInvalidArgument = 0x80010016u;
 constexpr std::uint32_t kReadOnly = 0x8001001Eu;
 } // namespace io_error
 
-// The two UMD device commands that start and finish a read-ahead. What they
-// mean was taken from the caller in one game's executable, which is the only
-// description of them this project has:
-//
-//   start: input is four words, {0, first sector, 0, sector count}; the
-//          four-byte output is left for the driver to fill. The game keeps
-//          that word and passes it, and nothing else, to the wait below, so
-//          it is the identity of the request. The game treats a negative
-//          result as failure and retries; it never inspects the word itself.
-//   wait:  input is that word alone, and there is no output. The game tests
-//          the result with "greater than zero" and, while it is positive,
-//          asks again the next frame; at zero or below it considers the
-//          request finished and stops. So a positive result means "still
-//          outstanding", and zero means "nothing left to do". Here the
-//          image is a host file and the range was there before it was
-//          asked for, so the answer is always zero.
-//
-// Neither command names a destination for the data, and no read of the
-// sectors follows in the game that issues them, which is what a read-ahead
-// into the drive's own cache looks like rather than a transfer. **This is
-// not what blocks that game**: the framework answered zero to everything
-// before these were implemented, which the game already read as "finished",
-// and it goes to exactly the same place either way.
+// The two UMD device commands that start and finish a read-ahead, as one game's caller uses them (the only
+// description available):
+//   start: input {0, first sector, 0, sector count}; a four-byte output the driver fills, which the game
+//          passes, alone, to the wait. A negative result is a failure and the game retries.
+//   wait:  input is that word, no output. Positive means still outstanding (the game asks again next frame);
+//          zero or below means finished.
+// The image is a host file and the range is already there, so the answer is always zero. Neither command
+// names a destination and no read of the sectors follows: a read-ahead into the drive's own cache.
 constexpr std::uint32_t kDiscReadAheadStart = 0x01F300A5u;
 constexpr std::uint32_t kDiscReadAheadWait = 0x01F300A7u;
 
@@ -100,19 +86,13 @@ struct OpenFile {
     // where the image is touched.
     bool sector_units{};
     std::unique_ptr<std::fstream> host;
+    bool writes{};  // `host` was opened for writing
     // What the game reads instead of the file's bytes, if anything
     // (hle_extension::set_file_filter): size and position then count its
     // bytes, and the file's own size is kept here.
     std::shared_ptr<hle_extension::FileFilter> filter;
     std::uint64_t unfiltered_size{};
-    // Asynchronous calls (sceIo*Async): the result of the one operation in
-    // flight, kept until sceIoWaitAsync or sceIoPollAsync collects it. The
-    // operation itself has already run: the files are the host's, and a
-    // read from them is done by the time a game could look. A handle whose
-    // asynchronous open failed, or that sceIoCloseAsync closed, lives until
-    // its result is collected, and no longer.
-    // A directory's entries, read at sceIoDopen and handed out one at a time
-    // by sceIoDread.
+    // A directory's entries, read at sceIoDopen and handed out one at a time by sceIoDread.
     struct DirectoryEntry {
         std::string name;
         bool directory{};
@@ -121,6 +101,9 @@ struct OpenFile {
     };
     std::vector<DirectoryEntry> entries;
     std::size_t next_entry{};
+    // Asynchronous calls (sceIo*Async): the result of the one operation in flight, kept until sceIoWaitAsync
+    // or sceIoPollAsync collects it (the operation itself has already run). A handle whose asynchronous open
+    // failed, or that sceIoCloseAsync closed, lives until its result is collected.
     std::optional<std::int64_t> async_result;
     bool release_after_async{};
 #if defined(__vita__)
@@ -244,20 +227,11 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> parse_lbn_path(const std:
     return std::make_pair(*lba, *length);
 }
 
-// The memory stick's file for `path`. A PSP's memory stick (FAT) and Windows
-// match names in any case, and games rely on it: Dissidia 012 asks whether
-// "ms0:/PSP/GAME/ULUS10566/2f356e6c.edat" exists, then opens
-// "MS0:/PSP/GAME/ULUS10566/2F356E6C.EDAT". Elsewhere each part of the path is
-// looked up as it is, then in any ASCII case among that folder's entries; a
-// part that is not there (a file about to be made) is kept as the game wrote it.
-// A folder's entries by lower-case name, kept for a second. The game asks
-// about a few hundred DLC files one after another, most of them absent, and
-// listing the folder for each one costs ~150 ms a question on a PS Vita.
-// A name the listing lacks is still checked on the file system as written,
-// so a file made since the listing was taken is found; except on the PS
-// Vita, where that question costs 20 ms each time: there the listing is
-// trusted for three seconds, and thrown away whenever the game itself makes,
-// renames or removes something (forget_listings).
+// A folder's entries by lower-case name, kept for a second. The game asks about a few hundred DLC files,
+// most absent, and listing the folder for each costs about 150 ms on the Vita. A name the listing lacks is
+// still checked on the file system, so a file made since is found; except on the Vita, where that check costs
+// 20 ms: there the listing is trusted for three seconds, and dropped whenever the game itself makes, renames
+// or removes something (forget_listings).
 std::uint64_t g_listing_generation = 0;
 void forget_listings() { ++g_listing_generation; }
 #if defined(__vita__)
@@ -377,18 +351,11 @@ const std::string *alias_of(const std::string &part) {
     return found == aliases.end() ? nullptr : &found->second;
 }
 
-std::uint64_t g_stick_lookups = 0, g_stick_lookup_us = 0;
-struct StickTimer {
-    std::chrono::steady_clock::time_point start{std::chrono::steady_clock::now()};
-    ~StickTimer() {
-        ++g_stick_lookups;
-        g_stick_lookup_us += static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
-    }
-};
-
+// The memory stick's file for `path`. The PSP's memory stick (FAT) and Windows match names in any case, and
+// games rely on it (Dissidia 012 checks "ms0:/.../2f356e6c.edat", then opens "MS0:/.../2F356E6C.EDAT").
+// Elsewhere each part of the path is looked up as written, then in any ASCII case among the folder's
+// entries; a part that is not there (a file about to be made) is kept as the game wrote it.
 std::filesystem::path host_path(const std::string &path) {
-    const StickTimer timer;
     std::filesystem::path result = io().memory_stick;
     bool found = true;  // every part so far is an existing entry
     std::size_t start = 0;
@@ -509,6 +476,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags, bool c
             std::filesystem::create_directories(path.parent_path(), ec);
             forget_listings();
             mode |= std::ios::out;
+            file.writes = true;
             if (!exists || (flags & kOpenTruncate) != 0u) mode |= std::ios::trunc;
             if ((flags & kOpenAppend) != 0u) mode |= std::ios::app;
         }
@@ -567,13 +535,6 @@ void write_stat(psprecomp::GuestMemory &memory, std::uint32_t address, bool dire
 
 } // namespace
 
-// Memory stick path look-ups and the microseconds they took since the last call.
-void take_stick_stats(std::uint64_t &lookups, std::uint64_t &microseconds) {
-    lookups = g_stick_lookups;
-    microseconds = g_stick_lookup_us;
-    g_stick_lookups = g_stick_lookup_us = 0u;
-}
-
 std::size_t read_open_file(std::uint32_t fd, std::uint64_t offset, std::uint8_t *output, std::size_t size) {
     const auto found = io().files.find(fd);
     if (found == io().files.end()) return 0u;
@@ -619,9 +580,8 @@ bool set_open_file_filter(std::uint32_t fd, std::shared_ptr<hle_extension::FileF
 }
 
 // How many `unit`-byte units from `address` fit in guest memory, at most
-// `wanted`. A read the game asks for past the end of RAM was a host buffer of
-// the whole request (on the 1 GB disc image, hundreds of MB) and then an
-// exception: the port's heap ran out (tests 54 and 55).
+// `wanted`. Without this limit, a read past the end of RAM allocated a host buffer for the whole request
+// (hundreds of MB on the 1 GB disc image) and the port's heap ran out.
 static std::uint32_t units_that_fit(const psprecomp::GuestMemory &memory, std::uint32_t address, std::uint64_t wanted,
                                     std::uint64_t unit) {
     if (wanted == 0u || memory.contains(address, static_cast<std::size_t>(wanted * unit)))
@@ -783,12 +743,9 @@ std::uint32_t read_file_op(Runtime &rt, std::uint32_t fd, std::uint32_t address,
 #if defined(__vita__)
 // ---- Disc reads beside the game ----------------------------------------------
 //
-// On a PSP a thread that reads the disc waits for the drive while the others
-// go on (the game's loading thread reads while its main thread animates). Here
-// every guest thread runs on the one host thread, so a read done right there
-// stops them all: the game froze for the length of each big read. A large
-// read from the disc now goes to a thread on the third core, and only the
-// guest thread that asked waits for it (Kernel::wait_host).
+// On a PSP a thread reading the disc waits for the drive while the others go on. Here every guest thread
+// runs on one host thread, so a big read would stop them all. Large disc reads go to a thread on the third
+// core, and only the guest thread that asked waits (Kernel::wait_host).
 struct DiscRead {
     std::uint64_t offset{};
     std::uint8_t *to{};
@@ -801,7 +758,7 @@ struct DiscReader {
     std::condition_variable wake;
     std::deque<std::shared_ptr<DiscRead>> queue;
     bool started{};
-    std::atomic<bool> reading{false};  // a job being read now (test 218)
+    std::atomic<bool> reading{false};  // a job is being read right now
 };
 DiscReader &disc_reader() {
     static DiscReader *reader = new DiscReader;  // (never destroyed: its thread may outlive main)
@@ -823,12 +780,9 @@ void *disc_reader_main(void *) {
     } else {
         std::cout << "[io] disc reads on the fourth core (CapUnlocker)" << std::endl;
     }
-    // Above the SAS mixer (0x60) and ATRAC's decoding ahead (0x61) on the same
-    // core. A read mostly waits for the memory card, so it takes little time
-    // from them, but at the default priority it only got what they left: since
-    // ATRAC's decoding ahead runs raised (test 191), leaving story mode (the
-    // music changing, an autosave) read the disc at about 1 MB/s, 1.5 MB in
-    // 1.4 s where test 111 took 0.17 s, and the replay menu stalled.
+    // Above the SAS mixer (0x60) and ATRAC's decoding ahead (0x61) on the same core. A read mostly waits on the
+    // memory card, so it costs them little. At the default priority it only got what they left, and leaving
+    // story mode (music change plus autosave) read the disc at about 1 MB/s and stalled the replay menu.
     const int priority = sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x58);
     std::cout << "[io] disc reads at priority 0x58 (above the audio threads)" << (priority < 0 ? " refused" : "") << std::endl;
     DiscReader &r = disc_reader();
@@ -877,10 +831,10 @@ bool read_beside(Runtime &rt, AllegrexContext &ctx, std::uint32_t fd, std::uint3
     requested = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, available));
     const std::uint64_t unit = file.sector_units ? IsoImage::kSectorSize : 1u;
     const std::size_t bytes = static_cast<std::size_t>(requested) * unit;
-    // A small read is quicker in place -- unless the reader is busy: then it would wait in place for
-    // the reader's current piece of the disc image (one lock, a MiB at a time), with every guest thread
-    // held; test 218's log froze 1.5 s at a battle's end in sceIoReadAsync. Behind the reader's queue
-    // instead (the same order of reads), the game waits, if at all, in the kernel.
+    // A small read is quicker done in place, unless the reader is busy. Then it would wait for the reader's
+    // current piece of the disc image (one lock, a MiB at a time) with every guest thread held, which froze
+    // the game for 1.5 s at the end of a battle. Queued behind the reader instead (same order of reads), the
+    // game waits in the kernel, if at all.
     if (bytes < kBesideBytes && !disc_reader_busy()) return false;
     std::uint8_t *to = rt.memory().raw_pointer(address, bytes);
     if (to == nullptr || !start_disc_reader()) return false;
@@ -897,16 +851,8 @@ bool read_beside(Runtime &rt, AllegrexContext &ctx, std::uint32_t fd, std::uint3
     }
     disc_reader().wake.notify_one();
     const std::uint32_t asked = requested;
-    static const bool trace = portablekit::env("HITCH_TRACE") != nullptr;
-    const auto began = std::chrono::steady_clock::now();
-    const std::string reader = trace && bytes >= (512u << 10u) ? psprecomp::runtime_thread_name() : "";
-    kernel().wait_host(ctx, std::nullopt, [job, fd, asked, unit, began, reader](bool) -> std::optional<std::uint32_t> {
+    kernel().wait_host(ctx, std::nullopt, [job, fd, asked, unit](bool) -> std::optional<std::uint32_t> {
         if (!job->done.load(std::memory_order_acquire)) return std::nullopt;
-        if (!reader.empty())
-            std::cout << "[io] '" << reader << "' read " << (job->bytes >> 10u) << " KiB at " << (job->offset >> 20u)
-                      << " MiB, back after "
-                      << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()
-                      << " ms" << std::endl;
         load_trace::note_disc_read(job->got);
         fast_loading::note_disc_read();
         const std::uint32_t result = static_cast<std::uint32_t>(job->got / unit);
@@ -931,11 +877,9 @@ bool read_async_beside(Runtime &rt, std::uint32_t fd, std::uint32_t address, std
     requested = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, available));
     const std::uint64_t unit = file.sector_units ? IsoImage::kSectorSize : 1u;
     const std::size_t bytes = static_cast<std::size_t>(requested) * unit;
-    // A small read is quicker in place -- unless the reader is busy: then it would wait in place for
-    // the reader's current piece of the disc image (one lock, a MiB at a time), with every guest thread
-    // held; test 218's log froze 1.5 s at a battle's end in sceIoReadAsync. Behind the reader's queue
-    // instead (the same order of reads), the game waits, if at all, in the kernel.
-    if (bytes < kBesideBytes && !disc_reader_busy()) return false;
+    // Whatever its size: nobody waits for it yet. Done in place, the music's 24 KiB, twice every 5 s in a fight,
+    // held every guest thread 10-55 ms each time.
+    if (bytes == 0u) return false;
     std::uint8_t *to = rt.memory().raw_pointer(address, bytes);
     if (to == nullptr || !start_disc_reader()) return false;
     auto job = std::make_shared<DiscRead>();
@@ -1078,15 +1022,12 @@ std::uint32_t collect_async(Runtime &rt, std::uint32_t fd, std::uint32_t result_
     return 0u;
 }
 
-// sceIoIoctl(fd, command, in, in size, out, out size). What a disc file
-// answers, as the games that ask use it (traced with <prefix>_TRACE_IO):
-//   0x01020006  its first sector on the disc (4 bytes out). Patapon asks it
-//               of each archive it opens, before it seeks and reads.
-//   0x01020007  its size in bytes (4 bytes out).
-//   0x01010005  seek: 16 bytes in, a 64-bit byte offset and a 32-bit whence
-//               (0 from the start, 1 from here, 2 from the end). Patapon
-//               seeks its archives so, all from the start, then reads.
-// Anything else is logged once and answered 0, as before.
+// sceIoIoctl(fd, command, in, in size, out, out size). What a disc file answers (traced with
+// <prefix>_TRACE_IO):
+//   0x01020006  its first sector on the disc (4 bytes out)
+//   0x01020007  its size in bytes (4 bytes out)
+//   0x01010005  seek: 16 bytes in, a 64-bit byte offset and a 32-bit whence (0 start, 1 here, 2 end)
+// Anything else is logged once and answered 0.
 std::uint32_t ioctl_op(Runtime &rt, AllegrexContext &ctx) {
     const std::uint32_t fd = arg(ctx, 0);
     const std::uint32_t command = arg(ctx, 1);
@@ -1332,6 +1273,52 @@ void register_async_io(HleRegistrar &hle) {
 const std::filesystem::path &disc_image_path() { return io().disc_path; }
 const std::filesystem::path &memory_stick_path() { return io().memory_stick; }
 
+// Save states: what the game has open. The disc is told apart by its size and its volume descriptor and root folder, as
+// the game keeps places on it in its memory.
+void add_io_state() {
+    std::uint32_t disc = 1u;
+    if (io().disc) {
+        std::vector<std::uint8_t> start(IsoImage::kSectorSize);
+        const auto mix = [&disc](std::uint64_t value) { disc = (disc ^ static_cast<std::uint32_t>(value ^ value >> 32u)) * 16777619u; };
+        mix(io().disc->size_bytes());
+        io().disc->read(16u * IsoImage::kSectorSize, start);
+        const std::uint32_t root = start[158] | start[159] << 8u | start[160] << 16u | static_cast<std::uint32_t>(start[161]) << 24u;
+        for (const std::uint8_t byte : start) mix(byte);
+        io().disc->read(static_cast<std::uint64_t>(root) * IsoImage::kSectorSize, start);
+        for (const std::uint8_t byte : start) mix(byte);
+    }
+    save_state::Part part{"files", disc, {}};
+    part.settle = [] {
+#if defined(__vita__)
+        for (auto &[fd, file] : io().files) finish_async_read(fd);
+#endif
+    };
+    part.busy = []() -> std::string {
+        for (const auto &[fd, file] : io().files) {
+            if (file.writes) return "The game is writing a file.";
+            if (file.filter) {
+                log_once("state-filter:" + file.path, "[state] " + file.path + " is open");
+                return "The game is reading a file.";
+            }
+        }
+        return "";
+    };
+    part.run = [](save_state::Archive &a) {
+        IoState &state = io();
+        if (a.reading()) state.files.clear();
+        a.map(state.files, [&](OpenFile &f) {
+            a(f.kind, f.path, f.disc_offset, f.size, f.position, f.sector_units, f.next_entry, f.async_result, f.release_after_async,
+              f.async_callback, f.async_callback_argument);
+            f.entries.resize(a.count(f.entries.size()));
+            for (OpenFile::DirectoryEntry &e : f.entries) a(e.name, e.directory, e.size, e.lba);
+            if (a.reading() && f.kind == OpenFile::Kind::Host)
+                f.host = std::make_unique<std::fstream>(host_path(split_path(f.path).path), std::ios::binary | std::ios::in);
+        });
+        a(state.next_fd, state.read_ahead, state.next_read_ahead, state.current_directory, umd_callback());
+    };
+    save_state::add(std::move(part));
+}
+
 void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, const std::filesystem::path &memory_stick) {
     if (!disc_image.empty()) {
         io().disc = std::make_unique<IsoImage>(disc_image);
@@ -1342,6 +1329,7 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
     // leaves every read to the drive, as before.
     if (io().disc && portablekit::env("NO_DISC_READ_THROUGH") == nullptr) io().disc->read_through_in_background();
     io().memory_stick = memory_stick;
+    add_io_state();
 
     hle.add("IoFileMgrForUser", "sceIoOpen", [](Runtime &rt, AllegrexContext &ctx) {
         const std::string path = read_cstring(rt.memory(), arg(ctx, 0), 256u);
@@ -1431,12 +1419,9 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
                 result = 0u;
             }
         }
-        // Misses are logged, but not all of them: the game asks about a few
-        // hundred DLC files (.edat) that are not there at every start; those
-        // after the eighth are not said. Any other miss is said once a path,
-        // up to 256 paths (graphics test 161: test 160 said one each time it
-        // came, and a file the game looks for over and over cost a log line
-        // every time: the frame rate fell).
+        // Log misses, but not all of them. The game asks for a few hundred missing DLC files (.edat) at every
+        // start, so only the first eight are logged. Other misses are logged once per path, up to 256 paths;
+        // logging every repeat cost a log line each time and dropped the frame rate.
         static unsigned misses = 0;
         static std::unordered_set<std::string> said;
         const bool dlc = path.size() >= 5u && (path.compare(path.size() - 5u, 5u, ".edat") == 0 ||

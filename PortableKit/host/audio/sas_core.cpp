@@ -1,6 +1,7 @@
 #include "psprecomp/log_printf.hpp"
 #include "../profile.hpp"
 #include "audio/sas_core.hpp"
+#include "state/save_state.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -790,6 +791,23 @@ void sas_render_grain(const psprecomp::GuestMemory &memory, std::uint32_t handle
 #else
     core.render(memory, output, frames);
 #endif
+}
+
+void SasCore::archive(save_state::Archive &a) { a(grain_, max_voices_, output_mode_, voices_); }
+
+void add_sas_state() {
+    save_state::Part part{"voices", 0x10000u + static_cast<std::uint32_t>(sizeof(SasVoice)), {}};
+    part.settle = [] { wait_for_mixing(); };
+    part.run = [](save_state::Archive &a) {
+        a.map(cores(), [&a](SasCore &core) { core.archive(a); });
+#if defined(__vita__)
+        if (a.reading()) {
+            ahead().ready = false;  // (a grain of the game as it was)
+            ahead().core = nullptr;
+        }
+#endif
+    };
+    save_state::add(std::move(part));
 }
 
 } // namespace portablekit::audio

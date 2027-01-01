@@ -84,6 +84,12 @@ bool save_exists(const std::filesystem::path &memory_stick, const SaveFiles &fil
     return std::filesystem::is_directory(folder, ec) && std::filesystem::is_regular_file(folder / kParamSfo, ec);
 }
 
+namespace {
+LoadedHook g_loaded_hook = nullptr;
+}
+void set_loaded_hook(LoadedHook hook) { g_loaded_hook = hook; }
+LoadedHook loaded_hook() { return g_loaded_hook; }
+
 LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles &files) {
     LoadResult result;
     const auto folder = save_folder(memory_stick, files);
@@ -100,6 +106,11 @@ LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles 
 
     const auto *params = sfo->binary("SAVEDATA_PARAMS");
     const std::uint8_t flags = params != nullptr && !params->empty() ? (*params)[kParamsFlagsOffset] : 0u;
+    if (params != nullptr && params->size() >= kParamsHashConsoleOffset + 16u) {
+        const auto hash = std::span<const std::uint8_t>(*params).subspan(kParamsHashConsoleOffset, 16u);
+        // (sign_param_sfo writes 16 times 1; a save without keys has zeros)
+        result.by_console = std::any_of(hash.begin(), hash.end(), [&](std::uint8_t b) { return b != hash[0]; });
+    }
     if (flags != 0u) {
         const auto mode = mode_from_flags(flags);
         if (!mode) {

@@ -38,13 +38,13 @@ BLOCK = {"PSPRECOMP_GPR_LOCALS": "block"}
 LOOPS = dict(BLOCK, PSPRECOMP_LOOP_LOCALS="1")
 # What vita/perf/gen_env.sh generates the Vita corpus with (no seeds or game lists).
 VITA = dict(LOOPS, PSPRECOMP_FPR_LOCALS="1", PSPRECOMP_INLINE_UNALIGNED="1", PSPRECOMP_FAST_MEMORY="1")
-# Fast-only loops (test 76: no run-time switch, no slow path); the Vita's own settings.
+# Fast-only loops (no run-time switch, no slow path), the Vita's own settings.
 ALWAYS = dict(BLOCK, PSPRECOMP_LOOP_LOCALS="always")
 VITA_ALWAYS = dict(VITA, PSPRECOMP_LOOP_LOCALS="always")
-# Whole-function register retention for the listed functions (test 80): "@all"
+# Whole-function register retention for the listed functions: "@all"
 # becomes the addresses of every test function.
 VITA_FUNCTION = dict(VITA_ALWAYS, PSPRECOMP_FUNCTION_LOCALS="@all")
-# Guest-level inlining of short straight-line callees (the build after test 80).
+# Guest-level inlining of short straight-line callees.
 VITA_INLINE = dict(VITA_FUNCTION, PSPRECOMP_INLINE_CALLS="40")
 # The masked memory view, as the Vita's corpus uses it (the test runtime's RAM
 # is 32 MiB): with it the generator's host addressing (a guest access through a

@@ -53,7 +53,7 @@ constexpr float kExFull = 10000.0f;
 
 bool user_ram(std::uint32_t address) {
     const std::uint32_t a = address & 0x1FFFFFFFu;
-    return a >= 0x08800000u && a < 0x0A000000u - 4u;
+    return a >= 0x08800000u && a < 0x0C000000u - 4u;   // (to the end of the extra memory)
 }
 
 bool flag(const char *name) {

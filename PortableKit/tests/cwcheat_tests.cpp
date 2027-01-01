@@ -179,7 +179,21 @@ void code_tests() {
 
 } // namespace
 
+void added_tests() {
+    const std::string packed = "_S ULUS-10566\n_C0 Gil\n_L 0x203BFA00 0x000F4240\n_C0 New\n_L 0x601D4E14 0x00000001\n_L 0x00000001 0x00000000\n";
+    const std::string card = "_S ULUS-10566\r\n_C1 Gil\r\n_L 0x203BFA00 0x000F4240\r\n_C1 Mine\r\n_L 0x20EB2DC0 0x00000001";
+    const std::string add = missing_from(card, "", packed);
+    check(add == "\r\n_C0 New\r\n_L 0x601D4E14 0x00000001\r\n_L 0x00000001 0x00000000\r\n", "a build's new cheat is added, off");
+    const CheatFile file = parse(card + add, "ULUS10566");
+    check(file.cheats.size() == 3u && file.cheats[0].enabled && file.cheats[1].enabled && !file.cheats[2].enabled && file.problems == 0u,
+          "the card's cheats and their switches stay");
+    check(missing_from(card + add, "", packed).empty(), "it is not added twice");
+    check(missing_from(card, packed, packed).empty(), "one offered before and taken out stays out");
+    check(missing_from("_C1 By hand\n_L 601D4E14 1\n_L 1 0\n_C0 Gil\n_L 0x203BFA00 0x1\n", "", packed).empty(), "the same codes under another name count");
+}
+
 int main() {
+    added_tests();
     file_tests();
     write_tests();
     pointer_tests();

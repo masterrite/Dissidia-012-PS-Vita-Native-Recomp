@@ -27,13 +27,8 @@ namespace psprecomp {
 #define PSPRECOMP_RESTRICT
 #endif
 
-// The cross-unit hot-register cache (AotHotRegisterCache) was removed here.  It
-// kept seven GPRs and six scalar FPRs live in a second object alongside
-// AllegrexContext for the whole duration of a generated unit.  Inside the
-// ~10,000-line single functions this corpus emits, that pushed MSVC's optimizer
-// past the point where it converges: affected units never finished compiling and
-// grew past 2 GB each, which exhausted system memory during a normal build.  The
-// last configuration observed booting on hardware (Stage 45.7) does not have it.
+// No cross-unit register cache here: keeping GPRs and FPRs live in a second object inside the huge unit
+// functions pushed MSVC's optimizer past convergence (units grew past 2 GB while compiling).
 void set_runtime_thread_identity(std::int32_t uid, const std::string &name) noexcept;
 [[nodiscard]] std::int32_t runtime_thread_uid() noexcept;
 [[nodiscard]] const char *runtime_thread_name() noexcept;
@@ -63,37 +58,24 @@ public:
     NidRegistry &nids() noexcept;
     const NidRegistry &nids() const noexcept;
 
-    // What the emulation thread is doing, for a watchdog on another thread:
-    // the HLE function it is inside (null when none), and running counts of
-    // HLE calls and of starvation boundaries (a guest thread preempted after a
-    // stretch with no import). Written by the emulation thread only, with
-    // relaxed atomics; read elsewhere they can be a moment old.
+    // What the emulation thread is doing, for a watchdog on another thread: the HLE function it is in (null when
+    // none), and running counts of HLE calls and of starvation boundaries. Written by the emulation thread only,
+    // with relaxed atomics, so a reader may see values a moment old.
     struct Activity {
         const HleFunction *hle_function{};
         std::uint64_t hle_calls{};
         std::uint64_t starvation_boundaries{};
     };
     [[nodiscard]] static Activity activity() noexcept;
-    // Time inside each HLE function since the last call, most first (emulation
-    // thread only; PSPRECOMP_HLE_TIMES turns the counting on).
-    struct HleTime {
-        std::string name;
-        std::uint64_t microseconds{};
-        std::uint64_t calls{};
-    };
-    [[nodiscard]] std::vector<HleTime> take_hle_times() const;
     // "library::name" of a registered HLE function (the NID in hex when its
     // name is not known); empty when it is none of them.
     [[nodiscard]] std::string hle_function_name(const HleFunction *function) const;
 
     void register_function(std::uint32_t address, RecompiledFunction function, std::string name);
     void register_hle(std::string library, std::uint32_t nid, HleFunction function);
-    // Binds a PSP import stub's address, so a jump to it calls the HLE and
-    // returns. Recompiled code never jumps to a stub -- the recompiler turns
-    // each call into a direct HLE call and registers its own wrapper there --
-    // but the interpreter does, and a game with no corpus yet is all
-    // interpreter. Returns false when the address already has a function, so
-    // an AOT build keeps the wrapper its own code registered.
+    // Binds a PSP import stub's address, so a jump to it calls the HLE and returns. Recompiled code calls the
+    // HLE directly; the interpreter jumps to stubs. Returns false when the address already has a function, so an
+    // AOT build keeps its own wrapper.
     bool register_import_stub(std::uint32_t address, std::string library, std::uint32_t nid);
     [[nodiscard]] bool has_function(std::uint32_t address) const;
     // The function registered at `address` now, or null: a port that puts a
@@ -124,38 +106,22 @@ public:
     // call a pure guest math helper with an isolated stack/context.
     [[nodiscard]] bool invoke_isolated_aot(std::uint32_t address,
                                            AllegrexContext &ctx);
-    // Profiles may register native replacements for selected guest functions.
-    // Generated profile code can call this API without putting game-specific
-    // addresses or implementations in the reusable runtime.
-    // Removes every registration in [start, end). A profile calls this before
-    // installing a different overlay into the same guest address window.
+    // Native replacements of guest functions, registered by profiles. Removes every registration in
+    // [start, end); a profile calls this before installing another overlay into the same window.
     void unregister_functions(std::uint32_t start, std::uint32_t end);
-    // The same, keeping the registrations under `key` (an overlay's identity)
-    // instead of dropping them, so that restore_functions(key) can put them
-    // back when that overlay is loaded into the window again. Moving them out
-    // and back costs a hash-table operation each and no allocation; dropping
-    // and registering a large overlay's 400,000 entries again took a quarter
-    // of a second, a visible stall at every overlay swap. A key parked again
-    // replaces what it held.
+    // The same, but keeps the registrations under `key` (an overlay's identity) so restore_functions(key) can
+    // put them back when that overlay returns. Each costs a hash-table move and no allocation; registering a
+    // large overlay's 400,000 entries again took a quarter of a second. Parking a key again replaces what it held.
     void park_functions(std::uint64_t key, std::uint32_t start, std::uint32_t end);
     // True when `key` was parked: its registrations are back as they were.
     bool restore_functions(std::uint64_t key);
-    // What the dispatcher entered since the last call (the [dispatch] line,
-    // every 5 s): every function entry that did not come straight from a
-    // generated caller, split into returns (the address entered was the one in
-    // $ra: a function went back through the dispatcher instead of straight to
-    // its caller) and the rest (calls through a register, jumps, thread and
-    // interrupt entries), and the addresses entered most.
-    struct DispatchCounts {
-        std::uint64_t entries{};
-        std::uint64_t returns{};
-        std::vector<std::pair<std::uint32_t, std::uint64_t>> top;  // (address, entries), most first
-    };
-    static DispatchCounts take_dispatch_counts();
     // The tail call of jumps that leave their unit (CorpusProcessState::
     // tail_chain_off): on by default; a setting can switch it within a session.
     static bool tail_chain();
     static void set_tail_chain(bool on);
+    // The PSP's own vector maths (psp_maths.hpp): off until set. PSPRECOMP_PSP_MATHS=1 or 0 decides it for good.
+    static bool psp_maths();
+    static void set_psp_maths(bool on);
     // Registrations recorded instead of made: while set (on the calling thread
     // only), register_function appends to *into and changes nothing; nullptr
     // turns it off. With adopt_parked, an overlay's registrations are prepared
@@ -166,11 +132,9 @@ public:
         bool chainable{};
     };
     static void capture_registrations(std::vector<CapturedRegistration> *into) noexcept;
-    // Parks for key what installing `captured` over [start, end) puts in the
-    // direct tables (later registrations of an address winning, as in
-    // index_function), as park_functions would have; nothing changes in the
-    // live tables. False (and nothing parked) when key is parked already or
-    // the window is not one the direct tables hold.
+    // Parks for `key` what installing `captured` over [start, end) would put in the direct tables (later
+    // registrations win, as in index_function), as park_functions would have; the live tables are untouched.
+    // False, with nothing parked, when the key is parked already or the window is not in the direct tables.
     bool adopt_parked(std::uint64_t key, std::uint32_t start, std::uint32_t end,
                       const std::vector<CapturedRegistration> &captured);
     // Room for `count` more registrations, so that registering a large
@@ -179,23 +143,11 @@ public:
     void register_native_fast_path(std::uint32_t address, NativeFastPath function);
     void invoke_native_fast_path(std::uint32_t address, AllegrexContext &ctx);
 
-    // Bounded cross-unit call chaining.
-    //
-    // The hottest guest routines are five-instruction leaves in a different
-    // generated unit than their caller, so a plain `jal` costs two full outer
-    // dispatches: one to enter the leaf and one to return.  This executes an
-    // ordinary translated unit inline instead, leaving ctx.pc wherever the
-    // callee stopped so the caller can resume locally only when it matches its
-    // own return address.
-    //
-    // It stays safe because a generated unit never runs an import inline: any
-    // `jal` to an import wrapper leaves the unit through the outer loop.  Every
-    // thread switch therefore still happens with the runtime in control, and a
-    // switched context is rejected by an execution-context token before the
-    // generated caller is allowed to resume its local native frame.  Checking
-    // only the return PC is insufficient because another PSP thread can resume
-    // at the same address.  Depth is bounded so guest recursion cannot exhaust
-    // the native stack.  PSPRECOMP_NO_CHAIN=1 disables it for A/B checks.
+    // Bounded cross-unit call chaining: runs a callee's unit inline instead of two outer dispatches, leaving
+    // ctx.pc where the callee stopped; the caller resumes locally only when it matches its return address. A
+    // unit never runs an import inline, so thread switches happen with the runtime in control, and a switched
+    // context is caught by an execution-context token (the return PC alone cannot tell, since another thread
+    // may resume at the same address). Depth is bounded. PSPRECOMP_NO_CHAIN=1 turns it off.
     [[nodiscard]] bool invoke_chained_call(AllegrexContext &ctx,
                                            GuestMemory::AotFastView *shared_aot_mem = nullptr);
     // Fast path for compile-time-known cross-unit targets.  Automatic AOT knows
@@ -268,13 +220,10 @@ private:
     std::size_t unaligned_functions_{};
     // park_functions(): the registrations taken out, by key.
     std::unordered_map<std::uint64_t, std::vector<decltype(functions_)::node_type>> parked_functions_;
-    // The same for a range the direct table covers whole: its slots copied
-    // out and back, the entries left in functions_ (which is not consulted
-    // for an aligned address inside the table).
-    // Only the slots that hold an entry are kept: `at` their offsets from
-    // the window's first slot (a 1.5 MiB overlay has about 390,000 slots and
-    // fewer than 90,000 entries; copying and walking every slot on each
-    // switch took 20 ms to park and 50 to restore on the Vita).
+    // The same for a range the direct table covers whole: its slots copied out and back, the entries left in
+    // functions_ (not consulted for an aligned address inside the table). Only slots holding an entry are kept,
+    // `at` their offsets from the window's first slot (a 1.5 MiB overlay has about 390,000 slots and under
+    // 90,000 entries).
     struct ParkedSlots {
         std::uint32_t start{};                  // 0: put back
         std::uint32_t window{};                 // the window's first address, kept when put back
@@ -334,18 +283,12 @@ private:
     std::unordered_map<std::string, std::uint64_t> hle_histogram_;
 };
 
-// Identifies the PSP execution context that entered a host import wrapper.
-// A kernel HLE call may schedule a different thread while the wrapper is still
-// on the native stack.  Checking only ctx.pc is insufficient because the new
-// thread can legitimately be waiting at the same import stub.  The switch
-// generation makes return-address normalization conditional on still owning
-// the original PSP thread context.
+// Identifies the PSP execution context that entered a host import wrapper. A kernel HLE call may switch
+// threads while the wrapper is on the native stack, and the new thread may wait at the same stub, so ctx.pc
+// alone cannot tell. Return-address normalization only happens while the original context owns the thread.
 
-// Prints one "[count-pc] pc=... hits=..." line per address armed through
-// PSPRECOMP_COUNT_PC (comma-separated, up to eight).  Counts both entry paths,
-// the outer dispatch loop and invoke_chained_call, so a routine reached only
-// through cross-unit chaining is still seen.  Answers "does this guest routine
-// ever run?" without the overhead that makes the chain tracer alter the run.
+// Prints one "[count-pc] pc=... hits=..." line per address armed through PSPRECOMP_COUNT_PC (comma-separated,
+// up to eight). Counts both entry paths, the outer loop and invoke_chained_call.
 void report_counted_pcs();
 
 // register_generated_functions(CorpusRuntime &) is declared in corpus_abi.hpp.
@@ -354,48 +297,33 @@ void report_counted_pcs();
 // program that loads a corpus at run time needs nothing else from the runtime.
 [[nodiscard]] const CorpusHostApi &corpus_host_api();
 
-// Optional liveness callback for the host.  It is invoked from the production
-// dispatch loop roughly every `interval` outer dispatches so a presentation
-// layer can stay informative during long synchronous guest phases.  Passing a
-// null hook or a zero interval disables it and restores the previous loop.
-// Called when outer dispatch finds no function at `pc`. A profile can use it to
-// install code that only exists at run time (a loaded overlay) and return true
-// to have the dispatch retried; returning false stops the runtime as before.
+// Optional liveness callback, called from the dispatch loop about every `interval` outer dispatches so a
+// front end can stay responsive during long guest phases. A null hook or zero interval turns it off.
+// Called when outer dispatch finds no function at `pc`. A profile may install code that only exists at run
+// time (a loaded overlay) and return true to retry; false stops the runtime.
 using RuntimeMissingFunctionHook = bool (*)(Runtime &, AllegrexContext &, std::uint32_t pc);
 void set_runtime_missing_function_hook(RuntimeMissingFunctionHook hook) noexcept;
 
-// Called when generated code reaches an instruction it cannot execute. A profile
-// that can make the address valid again - for instance because the code at that
-// guest address was replaced by an overlay - returns true and execution retries
-// there; returning false stops the runtime with the usual diagnostics.
+// Called when generated code reaches an instruction it cannot execute. A profile that can make the address
+// valid again (an overlay replaced the code there) returns true and execution retries; false stops the
+// runtime with the usual diagnostics.
 using RuntimeUnsupportedHook = bool (*)(Runtime &, AllegrexContext &, std::uint32_t pc, std::uint32_t instruction);
 void set_runtime_unsupported_hook(RuntimeUnsupportedHook hook) noexcept;
 
 using RuntimeHeartbeatHook = void (*)(std::uint64_t dispatch, std::uint32_t pc);
 void set_runtime_heartbeat_hook(RuntimeHeartbeatHook hook, std::uint64_t interval) noexcept;
 
-// Execution-driven time and preemption.
-//
-// On real hardware the PSP clock advances with executed cycles and the kernel
-// preempts from a timer interrupt.  A cooperative runtime that only advances
-// virtual time when a thread sleeps deadlocks against guest busy-waits: the
-// world loader polls sceKernelGetSystemTime / sceKernelPollEventFlag /
-// sceUmdGetDriveStat without ever blocking, so the clock froze and the UMD
-// stream thread it was waiting on never came due.
-//
-// The hook fires from the outer dispatch loop every `interval` dispatches,
-// regardless of how often the guest enters the kernel, and never from inside a
-// chained call.  A dispatch boundary is a safe preemption point because ctx.pc
-// is precisely the next instruction to run.
+// Execution-driven time and preemption. The PSP clock advances with executed cycles and the kernel preempts
+// from a timer; a runtime that only advances time when a thread sleeps deadlocks against busy-waits (the world
+// loader polls sceKernelGetSystemTime, sceKernelPollEventFlag and sceUmdGetDriveStat without blocking). The
+// hook fires from the outer dispatch loop every `interval` dispatches, never inside a chained call: a
+// dispatch boundary is a safe preemption point because ctx.pc is exactly the next instruction.
 using RuntimeStarvationHook = void (*)(Runtime &, AllegrexContext &);
 void set_runtime_starvation_hook(RuntimeStarvationHook hook, std::uint64_t interval) noexcept;
 
-// One-shot scheduling barriers and other host services occasionally need to
-// observe a completed *outer* dispatch.  This fires after a translated unit or
-// import wrapper returns to Runtime::run, never from inside a chained call.
-// `dispatch_pc` and `dispatch_thread_uid` identify the unit and PSP thread
-// that started the dispatch, even if an HLE call switched `ctx` to another
-// thread before the translated wrapper returned.
+// Fires after a translated unit or import wrapper returns to Runtime::run, never inside a chained call, for
+// one-shot scheduling barriers. `dispatch_pc` and `dispatch_thread_uid` name the unit and thread that started
+// the dispatch, even if an HLE call switched `ctx` to another thread since.
 using RuntimePreDispatchHook = void (*)(Runtime &, AllegrexContext &, std::uint32_t dispatch_pc,
                                         std::int32_t dispatch_thread_uid);
 void set_runtime_pre_dispatch_hook(RuntimePreDispatchHook hook) noexcept;
@@ -403,11 +331,9 @@ using RuntimePostDispatchHook = void (*)(Runtime &, AllegrexContext &, std::uint
                                          std::int32_t dispatch_thread_uid);
 void set_runtime_post_dispatch_hook(RuntimePostDispatchHook hook) noexcept;
 
-// Optional diagnostics around native cross-unit calls.  Unlike the outer
-// dispatch hooks these fire for calls performed through invoke_chained_call(),
-// so a host profile can inspect a nested guest routine without disabling the
-// fast chaining path or changing guest timing.  `target_pc` is captured before
-// the callee runs and `native_depth` is the zero-based chained-call depth.
+// Optional diagnostics around native cross-unit calls (invoke_chained_call), so a profile can inspect a nested
+// routine without turning chaining off or changing timing. `target_pc` is read before the callee runs;
+// `native_depth` is the zero-based chained-call depth.
 using RuntimePreChainedCallHook = void (*)(Runtime &, AllegrexContext &, std::uint32_t target_pc,
                                            std::uint32_t native_depth);
 using RuntimePostChainedCallHook = void (*)(Runtime &, AllegrexContext &, std::uint32_t target_pc,

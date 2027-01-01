@@ -1,6 +1,6 @@
-# Main-program functions that ran in the block counts of tests 210 and 211 (the map with four
-# enemies, three battles, Replay 17): guest addresses, one a line. vita/apply_hot_layout.py marks
-# them [[gnu::hot]], so their machine code sits together (.text.hot). Test 213.
+# Main-program functions that ran while playing the map with four enemies, three battles and Replay 17
+# (block counts from tests 210-211). One guest address per line. vita/apply_hot_layout.py marks them
+# [[gnu::hot]] so their machine code sits together in .text.hot.
 0x0880444C
 0x08804478
 0x08804498

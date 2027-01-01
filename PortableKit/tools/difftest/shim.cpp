@@ -57,6 +57,29 @@ struct ShimRuntime final : CorpusRuntime {
 
 } // namespace
 
+// The port's native forms of the game's byte copy and fill (runtime.cpp, psprecomp_native_copy_bytes and
+// _fill_bytes; the generated code calls them in place of the byte loops): the same here, on the harness's RAM,
+// a byte at a time from the start, leaving the registers as the loops do.
+extern "C" __attribute__((visibility("hidden"))) void psprecomp_native_copy_bytes(AllegrexContext &ctx, CorpusRuntime &) {
+    const std::uint32_t destination = ctx.gpr[4], source = ctx.gpr[5], count = ctx.gpr[6];
+    for (std::uint32_t i = 0; i < count; ++i) g_ram[(destination + i) & g_ram_mask] = g_ram[(source + i) & g_ram_mask];
+    ctx.gpr[2] = destination;
+    ctx.gpr[4] = 0xFFFFFFFFu;
+    ctx.gpr[5] = source + count;
+    ctx.gpr[6] = 0xFFFFFFFFu;
+    ctx.gpr[7] = destination + count;
+    ctx.gpr[8] = 0u;
+}
+extern "C" __attribute__((visibility("hidden"))) void psprecomp_native_fill_bytes(AllegrexContext &ctx, CorpusRuntime &) {
+    const std::uint32_t destination = ctx.gpr[4], count = ctx.gpr[6];
+    for (std::uint32_t i = 0; i < count; ++i) g_ram[(destination + i) & g_ram_mask] = static_cast<std::uint8_t>(ctx.gpr[5]);
+    ctx.gpr[2] = destination;
+    ctx.gpr[6] = 0xFFFFFFFFu;
+    ctx.gpr[7] = 0xFFFFFFFFu;
+    ctx.gpr[8] = destination + count;
+    ctx.gpr[9] = 0u;
+}
+
 DT_EXPORT std::uint32_t difftest_abi_version() { return kCorpusAbiVersion; }
 
 DT_EXPORT void *difftest_new(const CorpusHostApi *api, std::uint8_t *ram, std::uint32_t size) {

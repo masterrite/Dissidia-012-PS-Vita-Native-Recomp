@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Mark the functions that run (vita/hot_functions.txt) [[gnu::hot]] (test 213).
+"""Marks the functions that actually run (vita/hot_functions.txt) [[gnu::hot]].
 
-GCC puts a hot function in a .text.hot section, and the linker places all of them together: the
-machine code the game core runs (about 1.6 MB on the map, in some 2,000 functions) then sits in under
-3 MB instead of spread over the game code's 13 MB. Test 212's counters: 14% of the game core's cycles
-stall on the instruction cache. Only where the code sits changes, not what it does.
+GCC puts hot functions in .text.hot and the linker places them together, so the code the game core
+runs (about 1.6 MB on the map, in some 2,000 functions) sits within 3 MB instead of being spread over
+13 MB. Only where the code sits changes, not what it does.
 
-The attribute goes on a line of its own, so tools that look for '^void recomp_unit_N_entry(' still
-find every function. Idempotent (a marker at each unit's end). Run after apply_hot_natives.py.
+The attribute goes on its own line so tools looking for '^void recomp_unit_N_entry(' still find every
+function. Safe to run twice (a marker goes at each unit's end). Run after apply_hot_natives.py.
 Usage: apply_hot_layout.py <generated dir>
 """
 import os

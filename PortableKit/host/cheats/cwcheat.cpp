@@ -238,6 +238,32 @@ std::string text_of(const CheatFile &file) {
     return out;
 }
 
+std::string missing_from(std::string_view card, std::string_view before, std::string_view packed) {
+    const CheatFile there[2] = {parse(card, ""), parse(before, "")}, from = parse(packed, "");
+    const auto known = [&](const Cheat &cheat) {
+        for (const CheatFile &file : there)
+            for (const Cheat &other : file.cheats)
+                if (other.name == cheat.name ||
+                    std::equal(other.lines.begin(), other.lines.end(), cheat.lines.begin(), cheat.lines.end(),
+                               [](const CodeLine &x, const CodeLine &y) { return x.a == y.a && x.b == y.b; }))
+                    return true;
+        return false;
+    };
+    const char *const end = there[0].crlf ? "\r\n" : "\n";
+    std::string out;
+    for (const Cheat &cheat : from.cheats) {
+        if (cheat.lines.empty() || cheat.action_replay || known(cheat)) continue;
+        if (out.empty() && !card.empty() && card.back() != '\n') out += end;
+        out += "_C0 " + cheat.name + end;
+        for (const CodeLine &line : cheat.lines) {
+            char text[32];
+            std::snprintf(text, sizeof text, "_L 0x%08X 0x%08X", static_cast<unsigned>(line.a), static_cast<unsigned>(line.b));
+            out += std::string(text) + end;
+        }
+    }
+    return out;
+}
+
 RunResult run(const Cheat &cheat, Memory &memory, std::uint32_t buttons) {
     RunResult result;
     if (!cheat.enabled || cheat.action_replay) return result;

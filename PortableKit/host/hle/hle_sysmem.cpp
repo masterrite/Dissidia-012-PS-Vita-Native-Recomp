@@ -1,6 +1,7 @@
 // SysMemUserForUser, sceSuspendForUser and sceDmac.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 
 #include "psprecomp/common.hpp"
 
@@ -103,6 +104,7 @@ void register_sysmem(HleRegistrar &hle) {
     // not suspending: (unused, void **address, int *size). One holder at a
     // time; Lock waits for it, TryLock fails with ..._POWER_VMEM_IN_USE.
     static bool volatile_locked = false;
+    save_state::add({"lent memory", 1u, [](save_state::Archive &a) { a(volatile_locked); }});
     const auto grant = [](Runtime &rt, AllegrexContext &ctx) {
         volatile_locked = true;
         if (arg(ctx, 1) != 0u) rt.memory().store32(arg(ctx, 1), kVolatileMemoryBase);

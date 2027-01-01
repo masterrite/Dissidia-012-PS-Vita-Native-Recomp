@@ -7,6 +7,10 @@
 #include <functional>
 #include <vector>
 
+namespace portablekit::save_state {
+class Archive;
+}
+
 namespace portablekit::audio {
 
 inline constexpr std::uint32_t kSasMaxVoices = 32u;
@@ -113,6 +117,7 @@ public:
 
     // Renders `frames` stereo frames into `output`, overwriting it.
     void render(const psprecomp::GuestMemory &memory, std::int16_t *output, std::size_t frames);
+    void archive(save_state::Archive &a);
 
 private:
     void advance_source(const psprecomp::GuestMemory &memory, SasVoice &voice);
@@ -156,5 +161,8 @@ void sas_change(std::uint32_t handle, std::function<void(SasCore &)> change);
 // way through one. Elsewhere it mixes in place, as SasCore::render does.
 void sas_render_grain(const psprecomp::GuestMemory &memory, std::uint32_t handle, std::int16_t *output,
                       std::size_t frames);
+
+// Save states: every core and its voices (state/save_state.hpp).
+void add_sas_state();
 
 } // namespace portablekit::audio

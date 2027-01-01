@@ -178,6 +178,7 @@ void draw_triangle(Target &target, const PreparedDraw &draw, const State::Cached
             if (draw.textured && texture != nullptr && texture->width > 0) {
                 float u = lerp(c0.u, c1.u, c2.u), v = lerp(c0.v, c1.v, c2.v);
                 const auto wrap = [](float t, bool clamp, int size) {
+                    if (!std::isfinite(t)) return 0;
                     if (clamp) return std::clamp(static_cast<int>(std::floor(t * size)), 0, size - 1);
                     t -= std::floor(t);
                     return std::min(static_cast<int>(t * size), size - 1);

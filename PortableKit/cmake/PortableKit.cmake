@@ -95,6 +95,7 @@ set(PORTABLEKIT_HOST_SOURCES
     host/install/installer_dialogs.cpp
     host/install/user_data.cpp
     host/settings/settings.cpp
+    host/state/save_state.cpp
     third_party/tiny_aes/aes.c
     CACHE INTERNAL "PortableKit system-layer sources, relative to PORTABLEKIT_ROOT")
 
@@ -230,9 +231,8 @@ ${body}
     target_sources(${target} PRIVATE "${list_source}")
 endfunction()
 
-# Debug information for the generated code: none (-g0) unless a build asks
-# for line tables (-g1, the block-sampling build: build.sh sets it). A
-# per-file option, so a target-wide -g1 alone does not reach these files.
+# Debug information for the generated code: none (-g0) unless a build asks for line tables (-g1, build.sh's
+# LINE_TABLES=1). A per-file option, so a target-wide -g1 alone does not reach these files.
 if(NOT DEFINED PSPRECOMP_GENERATED_DEBUG)
     set(PSPRECOMP_GENERATED_DEBUG -g0)
 endif()

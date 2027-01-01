@@ -196,11 +196,9 @@ void print(const Summary &s) {
             length += std::snprintf(line + length, sizeof(line) - length, " | interpolation %.0f", s.frame_rate);
     }
 #if defined(__vita__)
-    // The clocks now (test 121): the power service's (the clock the game asked
-    // for; a tool such as PSVshellPlus sets another without it knowing, test
-    // 125's log) and, test 126, the CPU's speed by a timed loop: eight
-    // dependent additions a turn, the best of three runs of 5,000 turns. Its
-    // turns per microsecond go with the real clock, whatever sets it.
+    // The current clocks: the power service's (the clock the game asked for; a tool like PSVshellPlus can set
+    // another without it knowing), plus the CPU's real speed from a timed loop of eight dependent additions
+    // per turn, best of three runs of 5,000 turns. Turns per microsecond track the real clock, whatever set it.
     if (length > 0 && static_cast<std::size_t>(length) < sizeof(line)) {
         SceUInt64 best = ~SceUInt64{0};
         for (int run = 0; run < 3; ++run) {

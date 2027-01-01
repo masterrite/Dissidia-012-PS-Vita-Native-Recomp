@@ -1,22 +1,15 @@
-// Hand-written forms of two of the game's hottest functions (main executable,
-// ULUS10566), called from the top of their generated units
-// (tools/inline_leaves.py puts the call there) when entered at their start.
+// Hand-written versions of hot game functions, and the include point for the rest of them.
 //
-// Each does exactly what its recompiled original does, to the bit: the same
-// float operations in the same order (so the same rounding), and at the end
-// every register the original leaves written (VFPU registers, the compare
-// flags, the caller-saved integer registers, $f0) holds the same value. What
-// is gained is everything in between: the values stay in host registers
-// instead of going through the context after every guest instruction.
+// apply_hot_natives.py hooks each one in at the top of its generated function. Each produces exactly what
+// the recompiled original does, bit for bit: same float operations in the same order, and every register
+// the original writes (VFPU registers, compare flags, caller-saved integer registers, $f0) ends up with the
+// same value. The gain is everything in between, where values stay in host registers instead of going
+// through the context after every instruction.
 //
-// Checked against the generated code on this machine over millions of random
-// faces, rays and points (hits, misses, degenerate faces, NaN and infinity):
-// /tmp/hw/cmp.cpp in the session that wrote them; HANDOFF.md says how.
-//
-// A function here returns false, having changed nothing, when it does not
-// apply (a VFPU prefix set on entry, which the game does not do): the
-// generated code then runs as before.
+// A function returns false without changing anything when it doesn't apply (for example a VFPU prefix set
+// on entry, which the game never does), and the generated code runs instead.
 #pragma once
+#include "d012_natives_switch.hpp"
 
 #include "psprecomp/corpus_abi.hpp"
 
@@ -26,12 +19,9 @@
 
 namespace d012 {
 
-// The hand-written functions on or off (Engine settings, "Hand-written
-// functions": the reviewer's comparison, off and on in one session). Off, each
-// declines and the generated code runs as it is. Defined in
-// port-src/port/host/d012_camera.cpp; the call counters below ignore it.
-// (A weak default here, for the difftest and the tests; the port's wins.)
-[[gnu::weak]] std::atomic<bool> g_natives_on{false};   // (off by default since test 209)
+#if defined(D012_NATIVES_SWITCH)
+[[gnu::weak]] std::atomic<bool> g_natives_on{false};   // (d012_natives_switch.hpp; the tests')
+#endif
 
 namespace hot {
 
@@ -41,6 +31,7 @@ using psprecomp::AotFastView;
 struct V3 {
     float x, y, z;
 };
+static_assert(sizeof(V3) == 12u);   // handed to psp_maths.hpp as three floats
 
 [[gnu::always_inline]] inline V3 sub(const V3 &s, const V3 &t) noexcept { return {s.x - t.x, s.y - t.y, s.z - t.z}; }
 [[gnu::always_inline]] inline float flip(float value) noexcept {
@@ -48,12 +39,18 @@ struct V3 {
 }
 // VDOT.T: a four-lane sum whose last lane is zero times zero.
 [[gnu::always_inline]] inline float dot(const V3 &s, const V3 &t) noexcept {
+    if (psprecomp::psp_maths::on()) return psprecomp::psp_maths::dot<3u>(&s.x, &t.x);
     return s.x * t.x + s.y * t.y + s.z * t.z + 0.0f * 0.0f;
 }
 // VCRSP.T (AllegrexContext::execute_vfpu_cross_quat, three lanes): the last
 // lane is a four-lane dot product of S with [T.y, -T.x, T.w, T.z], the fourth
 // lanes being zero.
 [[gnu::always_inline]] inline V3 cross(const V3 &s, const V3 &t) noexcept {
+    if (psprecomp::psp_maths::on()) {
+        V3 r;
+        psprecomp::psp_maths::cross(&r.x, &s.x, &t.x);
+        return r;
+    }
     const float zero = 0.0f;
     return {s.y * t.z - s.z * t.y, s.z * t.x - s.x * t.z, s.x * t.y + s.y * flip(t.x) + s.z * zero + zero * t.z};
 }
@@ -84,13 +81,13 @@ template <std::uint32_t Register>
 
 } // namespace hot
 
-// 0x0889DC30: where a ray meets a face of a collision mesh (a triangle, or a
-// quad as two triangles), as the distance along the ray, or FLT_MAX.
-//   a0: the face (its four vertex numbers at +8, 0xFFFF for no fourth)
-//   a1: the vertices, 16 bytes each;  a2: non-zero to take back faces too
-//   C410: the ray's start;  C420: its direction
+// 0x0889DC30: where a ray hits a collision mesh face (a triangle, or a quad as two triangles). Returns the
+// distance along the ray, or FLT_MAX for a miss.
+//   a0: the face (four vertex numbers at +8, 0xFFFF when there's no fourth)
+//   a1: the vertices, 16 bytes each;  a2: non-zero to also hit back faces
+//   C410: ray start;  C420: ray direction
 [[gnu::always_inline]] inline bool native_0889DC30(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_natives_on.load(std::memory_order_relaxed)) return false;
+    if (!natives_on()) return false;
     using namespace hot;
     if (!ctx.vfpu_prefixes_default()) return false;
     const std::uint32_t face = ctx.gpr[4], vertices = ctx.gpr[5], both_sides = ctx.gpr[6];
@@ -102,7 +99,7 @@ template <std::uint32_t Register>
     const V3 a = vertex(memory, g11);
     V3 b = vertex(memory, g12), c = vertex(memory, g13);
     const V3 start = column<17u>(ctx), direction = column<18u>(ctx);
-    // What only some paths write keeps what it held.
+    // Values only some paths write keep their old contents otherwise.
     V3 to_start = column<7u>(ctx), q = column<8u>(ctx);
     float u = scalar<98u>(ctx), v = scalar<99u>(ctx), sum = scalar<102u>(ctx), distance = scalar<97u>(ctx);
     V3 edge1, edge2, p;
@@ -167,7 +164,7 @@ template <std::uint32_t Register>
             g8 = 0x7F7FFFFFu;
             break;
         }
-        // The quad's other half: A, C and the fourth vertex.
+        // Second half of a quad: A, C and the fourth vertex.
         b = c;
         c = vertex(memory, (g14 << 4u) + vertices);
         g14 = 0xFFFFu;
@@ -201,18 +198,15 @@ template <std::uint32_t Register>
     return true;
 }
 
-// 0x08867FEC: the angle between two vectors (a0, a1: their xyz, 16 bytes
-// each), in radians, in $f0: 0 for the same direction (a dot product of 1 or
-// more, or NaN), pi for opposite (-1 or less), else the arc cosine of the dot
-// product of the two normalized vectors, as the VFPU computes it (0x089A4520:
-// vasin in quarter turns, through sqrt(1 - x^2) when |x| >= 1/sqrt(2)).
-// Everything as the original does it, in its order: each vector normalized
-// (a zero vector stays zero; lanes clamped to [-1, 1]) and written into the
-// frame (sp-48, sp-32), the dot product and the result passed through sp-64,
-// the saved registers stored and loaded back; the VFPU's matrix 0 kept in
-// locals and written back once.
+// 0x08867FEC: the angle in radians between two vectors (a0, a1 point at xyz, 16 bytes each), returned in
+// $f0. 0 when the dot product is 1 or more (or NaN), pi when it's -1 or less, otherwise the arc cosine of
+// the normalized vectors' dot product as the VFPU computes it (0x089A4520: vasin in quarter turns, via
+// sqrt(1 - x^2) when |x| >= 1/sqrt(2)).
+// The stack traffic is kept as the original has it: both normalized vectors go to sp-48 and sp-32, the dot
+// product and result pass through sp-64, and saved registers are stored and reloaded. VFPU matrix 0 lives
+// in locals and is written back once.
 [[gnu::always_inline]] inline bool native_08867FEC(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
-    if (!g_natives_on.load(std::memory_order_relaxed)) return false;
+    if (!natives_on()) return false;
     using namespace hot;
     using C = psprecomp::AllegrexContext;
     if (!ctx.vfpu_prefixes_default()) return false;
@@ -234,34 +228,34 @@ template <std::uint32_t Register>
     memory.aot_store32(sp1 + 36u, ctx.gpr[17]);
     memory.aot_store32(sp1 + 40u, ctx.gpr[31]);
     const std::uint32_t first = ctx.gpr[4], second = ctx.gpr[5];
-    // (0x089A..: C000 = *from; S010 = 1/|C000.xyz| or 0; C000.xyz scaled, clamped; *to = C000)
+    // C000 = *from; S010 = 1/|C000.xyz|, or 0 for a zero vector; C000.xyz scaled and clamped; *to = C000
     const auto normalize = [&](std::uint32_t from, std::uint32_t to) {
         for (std::uint32_t lane = 0; lane < 4u; ++lane)
             m[el(0u, 4u, lane)] = std::bit_cast<float>(memory.aot_load32(from + 4u * lane));
         const float x = m[el(0u, 3u, 0u)], y = m[el(0u, 3u, 1u)], z = m[el(0u, 3u, 2u)];
-        m[el(1u, 1u, 0u)] = x * x + y * y + z * z + 0.0f * 0.0f;  // vdot.t (its fourth lane zero)
+        m[el(1u, 1u, 0u)] = dot({x, y, z}, {x, y, z});  // vdot.t
         m[el(33u, 1u, 0u)] = 0.0f;
         const bool zero = m[el(1u, 1u, 0u)] == 0.0f;  // vcmp.s EZ
         compare(zero);
-        m[el(1u, 1u, 0u)] = 1.0f / std::sqrt(m[el(1u, 1u, 0u)]);  // vrsq
+        m[el(1u, 1u, 0u)] = psprecomp::psp_maths::vrsq(m[el(1u, 1u, 0u)]);  // vrsq
         if (zero) m[el(1u, 1u, 0u)] = m[el(33u, 1u, 0u)];         // vcmovt
         const float scale = m[el(1u, 1u, 0u)];
         const float sx = m[el(0u, 3u, 0u)] * scale, sy = m[el(0u, 3u, 1u)] * scale, sz = m[el(0u, 3u, 2u)] * scale;
-        m[el(0u, 3u, 0u)] = psprecomp::vfpu_saturate_m1_1(sx);  // vscl.t with [-1:1] (0x83F)
+        m[el(0u, 3u, 0u)] = psprecomp::vfpu_saturate_m1_1(sx);  // vscl.t clamped to [-1, 1]
         m[el(0u, 3u, 1u)] = psprecomp::vfpu_saturate_m1_1(sy);
         m[el(0u, 3u, 2u)] = psprecomp::vfpu_saturate_m1_1(sz);
         for (std::uint32_t lane = 0; lane < 4u; ++lane)
             memory.aot_store32(to + 4u * lane, std::bit_cast<std::uint32_t>(m[el(0u, 4u, lane)]));
     };
-    normalize(first, sp1);  // (a0 first, into sp-48)
+    normalize(first, sp1);  // a0 first, into sp-48
     normalize(second, sp1 + 16u);
-    // C010 = *(sp-48), C020 = *(sp-32); S000 = their dot product, through sp-64
+    // C010 = *(sp-48), C020 = *(sp-32), S000 = their dot product, passed through sp-64
     for (std::uint32_t lane = 0; lane < 4u; ++lane) {
         m[el(1u, 4u, lane)] = std::bit_cast<float>(memory.aot_load32(sp1 + 4u * lane));
         m[el(2u, 4u, lane)] = std::bit_cast<float>(memory.aot_load32(sp1 + 16u + 4u * lane));
     }
-    m[el(0u, 1u, 0u)] = m[el(1u, 3u, 0u)] * m[el(2u, 3u, 0u)] + m[el(1u, 3u, 1u)] * m[el(2u, 3u, 1u)] +
-                        m[el(1u, 3u, 2u)] * m[el(2u, 3u, 2u)] + 0.0f * 0.0f;
+    m[el(0u, 1u, 0u)] = hot::dot({m[el(1u, 3u, 0u)], m[el(1u, 3u, 1u)], m[el(1u, 3u, 2u)]},
+                                 {m[el(2u, 3u, 0u)], m[el(2u, 3u, 1u)], m[el(2u, 3u, 2u)]});
     memory.aot_store32(sp2, std::bit_cast<std::uint32_t>(m[el(0u, 1u, 0u)]));
     const float dot = std::bit_cast<float>(memory.aot_load32(sp2));
     float f0, f13;
@@ -285,7 +279,7 @@ template <std::uint32_t Register>
             s0 = std::bit_cast<float>(memory.aot_load32(sp2 + 4u));
             m[el(32u, 1u, 0u)] = std::bit_cast<float>(0x3F3504F3u);  // 1/sqrt(2)
             m[el(64u, 1u, 0u)] = std::bit_cast<float>(0x3FC90FDBu);  // pi/2
-            const bool small = std::fabs(s0) < m[el(32u, 1u, 0u)];   // vcmp.s LT, |S000| (S prefix)
+            const bool small = std::fabs(s0) < m[el(32u, 1u, 0u)];   // vcmp.s LT on |S000|
             compare(small);
             m[el(96u, 1u, 0u)] = s0 * s0;
             {
@@ -293,12 +287,12 @@ template <std::uint32_t Register>
                 m[el(32u, 1u, 0u)] = v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f);  // vsgn
             }
             if (small) {
-                s0 = std::asin(s0) * 0.63661977236758134308f;
+                s0 = psprecomp::psp_maths::vasin(s0);
             } else {
                 float &s96 = m[el(96u, 1u, 0u)];
-                s96 = psprecomp::vfpu_saturate_0_1(vocp(s96));  // vocp with [0:1] (0xE01)
-                s96 = std::fabs(std::sqrt(s96));
-                s96 = std::asin(s96) * 0.63661977236758134308f;
+                s96 = psprecomp::vfpu_saturate_0_1(vocp(s96));  // vocp clamped to [0, 1]
+                s96 = psprecomp::psp_maths::vsqrt(s96);
+                s96 = psprecomp::psp_maths::vasin(s96);
                 s0 = vocp(s96);
                 s0 = s0 * m[el(32u, 1u, 0u)];
             }
@@ -324,35 +318,28 @@ template <std::uint32_t Register>
     return true;
 }
 
-inline bool native_0889DDBC(psprecomp::AllegrexContext &, psprecomp::AotFastView &) { return false; }
-
-// The reviewer's step 3 (test 191): how often a frame the two functions that
-// lead every map and battle profile run ([calls] line), to see whether their
-// cost follows the number of characters. Count and go on: false lets the
-// generated code run as it is.
-[[gnu::always_inline]] inline bool count_089B1994(psprecomp::AllegrexContext &, psprecomp::AotFastView &) {
-    psprecomp::count_call(0u, 0x089B1994u);
-    return false;
-}
-[[gnu::always_inline]] inline bool count_089B2DE8(psprecomp::AllegrexContext &, psprecomp::AotFastView &) {
-    psprecomp::count_call(1u, 0x089B2DE8u);
-    return false;
-}
-
 } // namespace d012
 
-// The hand-written 0x089B1994 (the reviewer's step 3): for the generated code (host addressing; the
-// natives' own test program compiles without it).
+// These need the generated code's host addressing, which the natives' own test program doesn't use.
 #if defined(PSPRECOMP_AOT_RAM_MASK)
+#include "d012_native_088D16F4.hpp"
+#include "d012_native_088DBE64.hpp"
 #include "d012_native_089B1994.hpp"
+#include "d012_native_draw.hpp"
 #include "d012_native_collision.hpp"
+#include "d012_native_ground.hpp"
+#include "d012_native_gu_state.hpp"
+#include "d012_native_lookup.hpp"
 #include "d012_native_model.hpp"
+#include "d012_native_points.hpp"
+#include "d012_native_slots.hpp"
 #endif
-// (any addressing: the generated 0x089B2DE8 calls it -- apply_hot_natives.py)
+// These work with any addressing.
 #include "d012_matrix_bypass.hpp"
 #include "d012_native_swing.hpp"
+#include "d012_native_tri.hpp"
 namespace d012 {
-// 0x0880EA20 (swing bones): the whole subtree by hand where covered (d012_native_swing.hpp; tests 286-295).
+// 0x0880EA20, swing bones: the whole subtree by hand where it's covered (d012_native_swing.hpp).
 inline bool native_0880EA20(psprecomp::AllegrexContext &ctx, psprecomp::AotFastView &memory) {
     return native_0880EA20_whole(ctx, memory);
 }

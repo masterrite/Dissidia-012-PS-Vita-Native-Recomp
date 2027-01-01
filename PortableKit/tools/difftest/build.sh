@@ -40,7 +40,7 @@ fi
 
 # The same options as the port's generated units, minus the ARM ones, plus
 # -ffp-contract=off so that no fused multiply-add creeps into one side only.
-flags=(-std=c++20 "$opt" -fPIC -fvisibility=hidden -fno-math-errno -ffp-contract=off -w
+flags=(-std=c++20 "$opt" -fPIC -fvisibility=hidden -fno-math-errno -ffp-contract=off -w -DD012_NATIVES_SWITCH
        -I"$inc" -I"$gen")
 
 echo "[build] ${#files[@]} files from $gen ($opt, $jobs jobs)"
@@ -74,9 +74,10 @@ all=("${objs[@]}" "$work/registry.o" "$work/shim.o")
 nm --defined-only "${all[@]}" 2>/dev/null | awk 'NF==3 {print $3}' | sort -u > "$work/defined.txt"
 nm -u "${all[@]}" 2>/dev/null | awk '{print $NF}' | grep '^_ZN9psprecomp' | sort -u > "$work/undefined.txt" || true
 comm -23 "$work/undefined.txt" "$work/defined.txt" > "$work/missing.txt"
-# The port's native helpers (C names, psprecomp_native_*: a memory fill and
-# the like) the harness does not have: each does nothing, the same on both
-# sides, so the libraries link and compare.
+# The port's native helpers (C names, psprecomp_native_*) the harness does not
+# have: each does nothing, the same on both sides, so the libraries link and
+# compare. (The byte copy and fill are in shim.cpp, as the port has them: a
+# rewrite that reads what they copied would otherwise differ.)
 nm -u "${all[@]}" 2>/dev/null | awk '{print $NF}' | grep '^psprecomp_native_' | sort -u > "$work/natives.txt" || true
 comm -23 "$work/natives.txt" "$work/defined.txt" > "$work/missing_natives.txt"
 # (An asm label gives a C function the C++ symbol's name; any host CPU.)

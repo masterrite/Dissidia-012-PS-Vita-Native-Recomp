@@ -12,6 +12,10 @@
 
 // Graphics Engine state machine: turns a PSP display list into draw calls with decoded vertices, independent
 // of any rendering backend.
+namespace portablekit::save_state {
+class Archive;
+}
+
 namespace portablekit::gpu {
 
 using psprecomp::GuestMemory;
@@ -243,12 +247,6 @@ struct BlockTransfer {
 };
 
 // Executes display lists and reports the draw calls they produce.
-enum class ReaderStage : std::uint8_t { Commands, State, Indices, Vertices, Handoff, Waiting, Count };
-extern std::atomic<std::uint8_t> g_reader_stage;
-inline void reader_stage(ReaderStage stage) noexcept {
-    g_reader_stage.store(static_cast<std::uint8_t>(stage), std::memory_order_relaxed);
-}
-
 class GeState {
 public:
     using DrawSink = std::function<void(DrawCall &)>;  // (it may take the draw's vertex and index vectors)
@@ -264,6 +262,19 @@ public:
     // bone matrices (BOFS = number, then 12 BONE), kind 1 the world matrix (WORLDN = number, then 12 WORLD).
     // Read exactly as those 13 commands would be.
     static constexpr std::uint32_t kMatrixTag = 0xA6u;
+    // A bone run (the same file: bone matrices in the drawer's sub-lists): a NOP whose data is kBoneRunTag << 16,
+    // then 11 words: the 12 values of 12 BONE commands packed three bytes each (the data words' 24 bits,
+    // little-endian) in 9 words, and two words of padding. Read exactly as those 12 BONE commands would be, at
+    // the bone index the last BOFS set.
+    static constexpr std::uint32_t kBoneRunTag = 0xA7u;
+    // A model packet (D012's model drawer, vita/natives/d012_model_packet.hpp): a NOP whose data is
+    // kPacketTag << 16, then its size in words (the NOP's included) and the rest of it. The game's port makes a
+    // list of it (d012_model_packet), standing at kPacketWindow (no guest memory there), which is run in its place.
+    // (A save state holds lists with these three in them: when what they look like changes, so must the "media" part's
+    // number in hle_media.cpp.)
+    static constexpr std::uint32_t kPacketTag = 0xA8u;
+    static constexpr std::uint32_t kPacketWindow = 0x0E000000u;
+    static constexpr std::uint32_t kPacketWindowSize = 1u << 20;
 
     void set_draw_sink(DrawSink sink) { draw_sink_ = std::move(sink); }
     void set_signal_sink(SignalSink sink) { signal_sink_ = std::move(sink); }
@@ -291,6 +302,8 @@ public:
     // Every GE command the state machine ignored, with how often and the first value seen, printed once at
     // the end of a run.
     static void report_ignored_commands();
+    // Save states: the registers and what they were read into, between two lists.
+    void archive(save_state::Archive &a);
 
 private:
     // Resolves a display-list address operand against BASE and OFFSET_ADDR.
@@ -298,10 +311,12 @@ private:
         return (offset_address_ + (base_extended_ | (data & 0x00FFFFFFu))) & 0x0FFFFFFFu;
     }
 
+    void start_transfer(std::uint32_t data);
     void handle_command(const GuestMemory &memory, std::uint32_t command, std::uint32_t data);
     // A matrix block's 12 floats (kMatrixTag), its marker's data first: what its 13 commands would do.
     void matrix_block(const GuestMemory &memory, std::uint32_t marker, const std::uint32_t (&floats)[12]);
     void trace_unhandled(std::uint32_t command, std::uint32_t data);
+    void trace_registers(std::uint32_t command, std::uint32_t data);
     void draw_primitive(const GuestMemory &memory, std::uint32_t data);
     // Copies the state every draw is made with into call_.
     void fill_draw_state(DrawCall &call) const;
@@ -309,6 +324,14 @@ private:
     void draw_patch(const GuestMemory &memory, std::uint32_t command, std::uint32_t data);
 
     std::array<std::uint32_t, 256> registers_{};
+    // The data each command was last carried out with (no 24-bit value: not yet); see kClassRepeats.
+    std::array<std::uint32_t, 256> held_ = [] {
+        std::array<std::uint32_t, 256> none;
+        none.fill(0xFFFFFFFFu);
+        return none;
+    }();
+    // The vertex size of the last vertex type drawn with.
+    std::uint32_t stride_type_ = 0xFFFFFFFFu, stride_{};
     RenderTarget target_{};
     TextureState texture_{};
     BlendState blend_{};
@@ -330,7 +353,6 @@ private:
     std::uint64_t material_version_{1u};
     std::uint64_t state_version_{1u};  // see DrawCall::state_version
     std::uint64_t program_version_{1u};  // see DrawCall::program_version
-    mutable std::uint64_t last_draw_program_version_{0u};  // diagnostics (program_change_report)
     std::uint32_t vertex_type_{};
     std::uint32_t vertex_address_{};
     std::uint32_t index_address_{};
@@ -351,26 +373,9 @@ private:
     std::uint32_t bone_write_index_{};
 
     std::vector<std::uint32_t> call_stack_;
-    // Each list entered by a CALL, for the display-list compiler's shadow run: one call in g_shadow_sample is
-    // checked; its state at entry, its structure, the commands seen so far at each of its draws, and each
-    // draw's state and own fields as decoded.
-    struct ListFrame {
-        std::uint32_t target{};
-        bool shadow{}, blocked{};  // (blocked: a command a replay cannot stand for)
-        std::vector<unsigned char> entry;
-        std::vector<std::uint32_t> structure;
-        std::array<std::uint64_t, 4> seen{};  // (the commands seen so far, a bit each)
-        std::vector<std::array<std::uint64_t, 4>> draw_seen;
-        std::vector<std::vector<unsigned char>> draw_states;
-        std::vector<std::array<std::uint32_t, 4>> draw_fields;  // primitive, count, vertex and index address
-        std::uint32_t entry_vertex{}, entry_index{}, entry_base{}, entry_offset{};
-        std::uint32_t vertex_how{}, index_how{};
-        std::vector<std::uint32_t> draw_how;  // (vertex_how | index_how << 3)
-    };
-    std::vector<ListFrame> list_frames_;
-    const GuestMemory *shadow_memory_ = nullptr;  // (execute's, for building the command table)
-    bool shadow_now_ = false;                     // (the shadow run on for this execute)
-    void list_enter(std::uint32_t target);
+    const std::uint8_t *packet_list_{};  // the model packet's list being run (at kPacketWindow), or null
+    std::size_t list_depth_ = 0u;  // lists entered by a CALL and not yet returned from
+    void list_enter();
     void list_leave();
     DrawCall pending_{};
     bool pending_active_ = false, pending_listed_ = false, merge_now_ = false;
@@ -381,8 +386,6 @@ private:
     // execute's body: execute hands on a merged draw waiting when it returns normally, and drops it when it
     // throws, never from a destructor.
     std::uint32_t execute_list(const GuestMemory &memory, std::uint32_t pc, std::uint32_t stall, bool &finished);
-    void build_command_bytes(const GuestMemory &memory);
-    std::vector<unsigned char> shadow_state_bytes() const;
     DrawCall call_;  // reused by draw_primitive for every draw
     // call_ holds the state of this state_version_.
     DrawSink draw_sink_;
@@ -402,7 +405,6 @@ private:
 // texture read from a copy can be traced back to the framebuffer it came from.
 void note_vram_copy(std::uint32_t destination, std::uint32_t source, std::uint32_t size);
 
-std::string program_change_report(unsigned top = 6u);
 // The most recent such copy whose destination holds `address`: its source and destination, or false.
 bool find_vram_copy(std::uint32_t address, std::uint32_t &source, std::uint32_t &destination);
 
@@ -411,39 +413,9 @@ std::uint32_t decode_vertices(const GuestMemory &memory, std::uint32_t address, 
                               std::uint32_t count, std::vector<Vertex> &out,
                               const float *bone_matrices = nullptr);
 
-// Changes nothing drawn.
-struct ShadowCensus {
-    std::uint64_t calls{}, with_record{}, replayed_exactly{}, mismatched_calls{}, mismatched_draws{}, draws_checked{};
-    std::uint64_t not_compilable{};
-    std::uint64_t blocked_by[256]{};
-    static constexpr int kFields = 32;
-    std::uint64_t by_field[kFields]{};
-};
-struct ShadowField {
-    const char *name;
-    std::uint32_t at, size;
-};
-[[nodiscard]] const std::vector<ShadowField> &shadow_fields();
-void set_compiler_shadow(bool on);
-[[nodiscard]] bool compiler_shadow_on();
-void set_compiler_shadow_sample(std::uint32_t one_in);
-[[nodiscard]] ShadowCensus compiler_shadow_take();
 void set_merge_draws(bool on);
-[[nodiscard]] bool merge_draws_on();
-// Words the list reader has read since the last call (for the [reader] line).
-[[nodiscard]] std::uint64_t reader_words_take();
-// Matrix data the list reader has read since the last call: words read as BONE or WORLD commands, and
-// matrix blocks (GeState::kMatrixTag) read as floats.
-struct MatrixReads {
-    std::uint64_t command_words{}, blocks{};
-};
-[[nodiscard]] MatrixReads reader_matrix_take();
 // A merged run's most bytes of vertices: the resident vertices' limit, so a merged run of static geometry is
 // still kept in GPU memory, not copied every frame.
 inline constexpr std::size_t kMergedRunMaxBytes = std::size_t{64u} << 10u;
-struct MergeCounts {
-    std::uint64_t draws_in{}, draws_out{};
-};
-[[nodiscard]] MergeCounts merge_counts_take();
 
 } // namespace portablekit::gpu

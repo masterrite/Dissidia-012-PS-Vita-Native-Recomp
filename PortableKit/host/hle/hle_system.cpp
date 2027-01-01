@@ -3,6 +3,7 @@
 // part of sceUtility. sceWlanDrv is with the ad hoc calls in hle_adhoc.cpp.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 
 #include "kernel/rtc_time.hpp"
 #include "overlays.hpp"
@@ -34,14 +35,33 @@ void register_rtc_calendar(HleRegistrar &hle);
 namespace {
 
 // Epoch the virtual PSP clock starts at, so guest wall time advances with it.
-std::uint64_t boot_unix_us() {
-    static const std::uint64_t value = static_cast<std::uint64_t>(
+std::uint64_t &boot_unix_us() {
+    static std::uint64_t value = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
     return value;
 }
 
 std::uint64_t guest_unix_us() { return boot_unix_us() + kernel().now_us(); }
+
+// The clocks the game asked for, reported back when it asks: a PSP
+// starts at 222/111 MHz. Setting them changes nothing here.
+struct Clocks {
+    std::uint32_t pll{222u}, cpu{222u}, bus{111u};
+} clocks;
+
+// Save states. The date goes on being today's in a state from another day, as on a PSP that slept.
+void add_system_state() {
+    save_state::Part part{"system", 1u, {}};
+    part.run = [](save_state::Archive &a) {
+        a(clocks);
+        if (a.reading()) {
+            const auto now = std::chrono::system_clock::now().time_since_epoch();
+            boot_unix_us() = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count()) - kernel().now_us();
+        }
+    };
+    save_state::add(std::move(part));
+}
 
 void success(Runtime &, AllegrexContext &ctx) { kernel().finish(ctx, 0u); }
 
@@ -187,12 +207,6 @@ void register_platform(HleRegistrar &hle) {
     // Nothing here ever changes the power state, so there is nothing to stop
     // reporting; the slot is simply forgotten.
     hle.add("scePower", "scePowerUnregisterCallback", success);
-    // The clocks the game asked for, reported back when it asks: a PSP
-    // starts at 222/111 MHz. Setting them changes nothing here.
-    struct Clocks {
-        std::uint32_t pll{222u}, cpu{222u}, bus{111u};
-    };
-    static Clocks clocks;
     // scePowerSetClockFrequency(pll, cpu, bus) and its aliases: 0xEBD177D6
     // (its name in public NID lists is scePower_EBD177D6), which God of War,
     // Patapon and Chinatown Wars call with 333, 333, 166.
@@ -450,6 +464,7 @@ void register_rtc_calendar(HleRegistrar &hle) {
 }
 
 void register_system(HleRegistrar &hle) {
+    add_system_state();
     register_utils(hle);
     register_process(hle);
     register_interrupts(hle);

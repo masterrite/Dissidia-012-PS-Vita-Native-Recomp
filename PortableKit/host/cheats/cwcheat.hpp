@@ -53,6 +53,8 @@ struct CheatFile {
 void set_enabled(CheatFile &file, std::size_t index, bool enabled);
 // The file's text again, with its byte order mark and line endings.
 [[nodiscard]] std::string text_of(const CheatFile &file);
+// The cheats of `packed` whose names are neither in `card` nor in `before` (an older `packed`), off, as text to put after `card`'s.
+[[nodiscard]] std::string missing_from(std::string_view card, std::string_view before, std::string_view packed);
 
 // The memory cheats run against: the game's addresses, as a PSP sees them.
 class Memory {

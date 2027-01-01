@@ -41,7 +41,7 @@ struct OverlayCorpus {
     decltype(&portablekit_register_overlay) install{};
 };
 
-std::atomic<std::uint32_t> g_overlay_generation{0u};  // (test 133: overlay_generation)
+std::atomic<std::uint32_t> g_overlay_generation{0u};
 
 std::vector<OverlayCorpus> &overlay_corpora() {
     static std::vector<OverlayCorpus> corpora;
@@ -304,10 +304,9 @@ bool overlay_parking() {
 
 // The other overlays of a window, prepared at its first install: their
 // registrations recorded (Runtime::capture_registrations) and kept as parked
-// ones (Runtime::adopt_parked), so that their own first install is a restore
-// too. Test 107's log: the battle overlay's first install took 486 ms on the
-// way into story mode, a restore of its parked registrations 34 ms. Done once
-// per overlay, at the first install in its window (the menu's, at boot).
+// ones (Runtime::adopt_parked), so their own first install is a fast restore too: the battle overlay's first
+// install took 486 ms on the way into story mode, against 34 ms for a restore. Done once per overlay, at the
+// first install in its window (the menu's, at boot).
 // <prefix>_NO_OVERLAY_PREPARE leaves them to their first install, as before.
 bool overlay_prepare() {
     static const bool on = portablekit::env("NO_OVERLAY_PREPARE") == nullptr;
@@ -376,7 +375,7 @@ bool install_overlay_for(Runtime &runtime, std::uint32_t pc) {
                   << " ms\n";
         prepared_overlays().insert(corpus.hash);
         if (overlay_parking() && overlay_prepare()) prepare_window(runtime, slot_start, corpus.hash);
-        if (g_overlay_installed_hook != nullptr) g_overlay_installed_hook(corpus.name, slot_start);
+        if (g_overlay_installed_hook != nullptr) g_overlay_installed_hook(runtime, corpus.name, slot_start);
         return true;
     }
 

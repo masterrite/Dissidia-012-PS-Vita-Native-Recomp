@@ -1,4 +1,4 @@
-// "Bypass: model matrices" (test 283; natives/d012_matrix_bypass.hpp), checked in two halves.
+// The model matrix bypass (natives/d012_matrix_bypass.hpp), checked in two halves.
 //
 // 1. The game's side. The two calls apply_hot_natives.py splices into the generated 0x089B2DE8, against the
 //    generated statements they stand in front of (written here exactly as the generator writes them; the
@@ -54,6 +54,7 @@ void check(bool condition, const char *what) {
 }
 
 static_assert(d012::bypass::kMatrixTag == GeState::kMatrixTag);
+static_assert(d012::bypass::kBoneRunTag == GeState::kBoneRunTag);
 
 std::uint32_t random_float_bits(std::mt19937 &random) {
     switch (random() % 8u) {
@@ -90,7 +91,6 @@ void game_side(unsigned cases, unsigned seed) {
     unsigned taken = 0u, declined = 0u;
     for (unsigned n = 0; n < cases; ++n) {
         const bool world = (random() & 1u) != 0u;
-        d012::g_model_bypass_on = random() % 8u != 0u;
         // a matrix (16 words, room around it) and a list block (13 words, room around it)
         const std::uint32_t matrix = kRam + 0x100u + ((random() % 8u == 0u) ? (random() % 4u) : 0u);
         const std::uint32_t list = kRam + 0x400u + 4u * (random() % 64u) + ((random() % 8u == 0u) ? (random() % 4u) : 0u);
@@ -130,14 +130,31 @@ void game_side(unsigned cases, unsigned seed) {
             done = d012::bypass::bones(vb, sublist, list, matrix, number, u[0], u[1], u[2]);
             if (!done) generated_block(vb, matrix, list, 0u, 0x2B000000u, u[0], u[1], u[2]);
         }
-        const bool should = d012::g_model_bypass_on && sublist == 0u && ((list | matrix) & 3u) == 0u && number <= 0x7FFFu;
+        const bool should = ((list | matrix) & 3u) == 0u && (sublist != 0u || number <= 0x7FFFu);
         check(done == should, "the call takes the block exactly when it may");
         (done ? taken : declined) += 1u;
         check(t[0] == u[0] && t[1] == u[1] && t[2] == u[2], "t2-t4 as the generated statements leave them");
         const std::uint32_t data_at = world ? list + 4u : list;
         for (std::uint32_t at = kRam; at < kRam + 0x800u; at += 4u) {
             const std::uint32_t was = a.load32(at), now = b.load32(at);
-            if (done && at == marker_at) {
+            if (done && sublist != 0u) {   // a bone run: the marker, 9 packed words, 2 zeros; BOFS untouched
+                if (at >= list && at < list + 48u) {
+                    const std::uint32_t k = (at - list) / 4u;
+                    std::uint32_t expect = 0u;
+                    if (k == 0u) {
+                        expect = d012::bypass::kBoneRunTag << 16u;
+                    } else if (k <= 9u) {
+                        for (unsigned byte = 0; byte < 4u; ++byte) {
+                            const std::uint32_t i = 4u * (k - 1u) + byte;   // byte i of the 36
+                            const std::uint32_t data = a.load32(list + 4u * (i / 3u)) & 0xFFFFFFu;
+                            expect |= ((data >> (8u * (i % 3u))) & 0xFFu) << (8u * byte);
+                        }
+                    }
+                    check(now == expect, "the bone run where the 12 BONE words were");
+                } else {
+                    check(was == now, "nothing else written");
+                }
+            } else if (done && at == marker_at) {
                 check(now == d012::bypass::marker(world ? 1u : 0u, number) &&
                           was == ((world ? 0x3A000000u : 0x2A000000u) | number),
                       "the marker where the number command was");
@@ -151,6 +168,8 @@ void game_side(unsigned cases, unsigned seed) {
     }
     std::printf("game side: %u cases, %u taken, %u declined\n", cases, taken, declined);
 }
+
+
 
 // ---- 2. the list reader's side ------------------------------------------------------------------------------
 
@@ -267,8 +286,8 @@ void build(Lists &l, unsigned seed) {
         emit(0x0B, 0u);   // RET
     }
     // The main list: state, matrices (the drawer's: bones before a model's draws, then its world matrix),
-    // calls of the sub-lists, draws of its own; some bone matrices in sub-lists of their own, called (left as
-    // commands, as the bypass leaves them).
+    // calls of the sub-lists, draws of its own; some bone matrices in sub-lists of their own, called (as
+    // bone runs in b, mostly).
     pc = kList;
     emit(0x10, base);
     for (unsigned n = 0; n < 1500u; ++n) {
@@ -290,7 +309,22 @@ void build(Lists &l, unsigned seed) {
             const std::uint32_t jump_over = pc;
             emit(0x08, 0u);   // JUMP (target filled below)
             const std::uint32_t sub = pc;
-            for (unsigned i = 0; i < 12u; ++i) emit(0x2B, value() >> 8u);
+            std::uint32_t f[12];
+            for (std::uint32_t &x : f) x = value();
+            ++l.blocks;
+            const bool run = random() % 4u != 0u;
+            if (run) ++l.as_floats;
+            unsigned char bytes[36];
+            for (unsigned i = 0; i < 12u; ++i)
+                for (unsigned k = 0; k < 3u; ++k) bytes[3u * i + k] = static_cast<unsigned char>(f[i] >> (8u + 8u * k));
+            for (unsigned i = 0; i < 12u; ++i) {
+                l.a.store32(pc + 4u * i, 0x2B000000u | (f[i] >> 8u));
+                std::uint32_t w = 0u;
+                if (i == 0u) w = d012::bypass::kBoneRunTag << 16u;
+                else if (i <= 9u) std::memcpy(&w, bytes + 4u * (i - 1u), 4u);
+                l.b.store32(pc + 4u * i, run ? w : 0x2B000000u | (f[i] >> 8u));
+            }
+            pc += 48u;
             emit(0x0B, 0u);
             l.a.store32(jump_over, 0x08000000u | (pc & 0xFFFFFFu));
             l.b.store32(jump_over, 0x08000000u | (pc & 0xFFFFFFu));
@@ -360,7 +394,7 @@ bool same(const Captured &x, const Captured &y) {
 }
 
 void reader_side(unsigned seeds) {
-    unsigned lists = 0u, draws = 0u, blocks = 0u, as_floats = 0u, merged = 0u;
+    unsigned lists = 0u, draws = 0u, blocks = 0u, as_floats = 0u;
     for (unsigned seed = 1; seed <= seeds; ++seed) {
         Lists l;
         build(l, seed);
@@ -370,17 +404,10 @@ void reader_side(unsigned seeds) {
             for (const bool fill : {false, true})
                 for (const bool merge : {true, false})
                     for (const unsigned stalls : {0u, seed * 7u + 1u}) {
-                        (void)portablekit::gpu::merge_counts_take();
-                        (void)portablekit::gpu::reader_matrix_take();
                         const std::vector<Captured> a = run(l.a, by_change, fill, merge, stalls, l.end);
-                        const portablekit::gpu::MergeCounts ma = portablekit::gpu::merge_counts_take();
-                        const portablekit::gpu::MatrixReads ra = portablekit::gpu::reader_matrix_take();
                         const std::vector<Captured> b = run(l.b, by_change, fill, merge, stalls, l.end);
-                        const portablekit::gpu::MergeCounts mb = portablekit::gpu::merge_counts_take();
-                        const portablekit::gpu::MatrixReads rb = portablekit::gpu::reader_matrix_take();
                         ++lists;
                         draws += static_cast<unsigned>(a.size());
-                        merged += static_cast<unsigned>(ma.draws_in - ma.draws_out);
                         check(a.size() == b.size(), "as many draws");
                         unsigned wrong = 0u;
                         for (std::size_t i = 0; i < a.size() && i < b.size(); ++i)
@@ -389,12 +416,10 @@ void reader_side(unsigned seeds) {
                             std::printf("seed %u (by change %d, fill %d, merge %d, stalls %u): %u of %zu draws differ\n",
                                         seed, by_change, fill, merge, stalls, wrong, a.size());
                         check(wrong == 0u, "every draw the same");
-                        check(ma.draws_in == mb.draws_in && ma.draws_out == mb.draws_out, "the same merging");
-                        check(ra.blocks == 0u && rb.blocks != 0u, "blocks counted where there are blocks");
                     }
     }
-    std::printf("reader side: %u list runs, %u draws, %u matrices (%u as blocks), %u draws merged away\n", lists,
-                draws, blocks, as_floats, merged);
+    std::printf("reader side: %u list runs, %u draws, %u matrices (%u as blocks)\n", lists, draws, blocks,
+                as_floats);
 }
 
 } // namespace

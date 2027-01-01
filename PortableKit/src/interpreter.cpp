@@ -157,25 +157,23 @@ void charge_entry(std::uint32_t pc, std::uint64_t instructions) {
 }
 
 [[nodiscard]] float vfpu_unary_value(std::uint32_t operation, float value) noexcept {
-    constexpr float half_pi = 1.57079632679489661923f;
-    constexpr float two_over_pi = 0.63661977236758134308f;
     switch (operation) {
-    case 0u: return value;                                             // vmov
-    case 1u: return std::fabs(value);                                  // vabs
-    case 2u: return -value;                                            // vneg
+    case 0u: return value; // vmov
+    case 1u: return std::fabs(value); // vabs
+    case 2u: return -value; // vneg
     case 4u: return value <= 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value); // vsat0
     case 5u: return value < -1.0f ? -1.0f : (value > 1.0f ? 1.0f : value); // vsat1
-    case 16u: return 1.0f / value;                                     // vrcp
-    case 17u: return 1.0f / std::sqrt(value);                          // vrsq
-    case 18u: return std::sin(value * half_pi);                        // vsin
-    case 19u: return std::cos(value * half_pi);                        // vcos
-    case 20u: return std::exp2(value);                                 // vexp2
-    case 21u: return std::log2(value);                                 // vlog2
-    case 22u: return std::fabs(std::sqrt(value));                      // vsqrt
-    case 23u: return std::asin(value) * two_over_pi;                   // vasin
-    case 24u: return -1.0f / value;                                    // vnrcp
-    case 26u: return -std::sin(value * half_pi);                       // vnsin
-    default: return 1.0f / std::exp2(value);                           // vrexp2
+    case 16u: return psp_maths::vrcp(value); // vrcp
+    case 17u: return psp_maths::vrsq(value); // vrsq
+    case 18u: return psp_maths::vsin(value); // vsin
+    case 19u: return psp_maths::vcos(value); // vcos
+    case 20u: return psp_maths::vexp2(value); // vexp2
+    case 21u: return psp_maths::vlog2(value); // vlog2
+    case 22u: return psp_maths::vsqrt(value); // vsqrt
+    case 23u: return psp_maths::vasin(value); // vasin
+    case 24u: return -psp_maths::vrcp(value); // vnrcp
+    case 26u: return -psp_maths::vsin(value); // vnsin
+    default: return psp_maths::vrexp2(value); // vrexp2
     }
 }
 
@@ -586,9 +584,7 @@ bool execute_simple(Runtime &rt, AllegrexContext &ctx, const DecodedInstruction 
         ctx.read_vfpu_matrix(target, vfpu_vt(d.word), side);
         for (std::uint32_t a = 0u; a < side; ++a) {
             for (std::uint32_t b = 0u; b < side; ++b) {
-                float sum = 0.0f;
-                for (std::uint32_t c = 0u; c < side; ++c) sum += source[b * 4u + c] * target[a * 4u + c];
-                result[a * 4u + b] = sum;
+                result[a * 4u + b] = psp_maths::vdot<4u>(source + b * 4u, target + a * 4u);   // lanes from side on are 0
             }
         }
         ctx.write_vfpu_matrix(result, vfpu_vd(d.word), side);
@@ -612,17 +608,13 @@ bool execute_simple(Runtime &rt, AllegrexContext &ctx, const DecodedInstruction 
         // VTFM/VHTFM implies a homogeneous 1 in the lane the encoded input omits.
         if (side - 1u >= input_length) target[side - 1u] = 1.0f;
         for (std::uint32_t row = 0u; row + 1u < side; ++row) {
-            float sum = 0.0f;
-            for (std::uint32_t column = 0u; column < side; ++column)
-                sum += matrix[row * 4u + column] * target[column];
-            result[row] = sum;
+            result[row] = psp_maths::vdot<4u>(matrix + row * 4u, target);
         }
         float final_row[4]{matrix[(side - 1u) * 4u + 0u], matrix[(side - 1u) * 4u + 1u],
                            matrix[(side - 1u) * 4u + 2u], matrix[(side - 1u) * 4u + 3u]};
         ctx.apply_vfpu_source_prefix(final_row, 4u, 0u);
         ctx.apply_vfpu_source_prefix(target, 4u, 1u);
-        for (std::uint32_t column = 0u; column < 4u; ++column)
-            result[side - 1u] += final_row[column] * target[column];
+        result[side - 1u] = psp_maths::vdot<4u>(final_row, target);
         const std::uint32_t destination_prefix = ctx.vfpu_ctrl[2];
         const std::uint32_t last_lane = side - 1u;
         ctx.vfpu_ctrl[2] = ((destination_prefix & (1u << 8u)) << last_lane) |

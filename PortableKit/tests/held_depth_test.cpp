@@ -1,6 +1,6 @@
-// held_depth.hpp's decide() against test 258's loop (gxm_renderer.cpp's flush_held before test 276, copied
-// here on stand-in draws) and against dead_exact(), on random runs of held draws; then character select's
-// shape (1,175 quads at one depth, a depth clear at the end), timed both ways.
+// held_depth.hpp's decide() against the original loop (gxm_renderer.cpp's old flush_held, copied here on
+// stand-in draws) and against dead_exact(), on random runs of held draws; then character select's shape
+// (1,175 quads at one depth, a depth clear at the end), timed both ways.
 // Build (in PortableKit): g++ -std=gnu++20 -O2 -Ihost tests/held_depth_test.cpp -o held_depth_test
 // Run:   held_depth_test [runs] [seed]; exit status 1 if any decision differs.
 #include "gpu/held_depth.hpp"
@@ -16,7 +16,7 @@ namespace {
 
 using namespace portablekit::gpu::held;
 
-// The draw fields test 258's loop reads.
+// The draw fields the original loop reads.
 struct Draw {
     bool clear_mode = false;
     std::uint32_t clear_flags = 0;
@@ -27,7 +27,7 @@ struct Draw {
     bool candidate = false;
 };
 
-// Test 258's loop, as it was (the HeldDraw and DrawCall fields replaced by Draw's).
+// The original loop, unchanged except that HeldDraw and DrawCall fields are replaced by Draw's.
 std::vector<std::uint8_t> loop_258(const std::vector<Draw> &held, std::size_t end) {
     constexpr float kMargin258 = 1.0f;
     std::vector<std::uint8_t> out(held.size(), 0u);

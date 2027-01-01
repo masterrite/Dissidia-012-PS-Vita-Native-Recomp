@@ -1,4 +1,4 @@
-// The hand-written volume loop (d012_volume.hpp) against the generated statements of 0x08992E30 (test 228):
+// The hand-written volume loop (d012_volume.hpp) against the generated statements of 0x08992E30:
 // random frames, counts, offsets, volumes (zero, signed zero, subnormal, beyond +-1, huge, infinite, NaN),
 // misaligned buffers and the volume/pointer inside the frames. Exit 0 when identical; any argument plants
 // a fault (to show it is caught). Built with the ARM cross compiler and run under qemu-arm -cpu cortex-a9,
@@ -11,7 +11,6 @@
 #include <random>
 #include <vector>
 #include "psprecomp/corpus_abi.hpp"
-extern "C" int d012_fast_on = 1;
 namespace d012 { std::atomic<bool> g_natives_on{true}; }
 #include "d012_volume.hpp"
 using namespace psprecomp;

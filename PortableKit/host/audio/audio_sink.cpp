@@ -1,5 +1,4 @@
 #if defined(__vita__)
-#include "kernel/stall_watchdog.hpp"
 #include "psprecomp/log_printf.hpp"
 #include <chrono>
 #include <psp2/audioout.h>
@@ -180,16 +179,13 @@ struct AudioSink::Impl {
                         static_cast<unsigned long long>(window_dropped));
             std::fflush(stdout);
         } else if (window_silent != 0u && window_silent < window_frames) {
-            // (test 206) Always said: a second in which the game was writing
-            // sound but the output still ran dry -- what a stutter sounds
-            // like. A second of pure silence (nothing written) is not one.
-            ::portablekit::log_printf("[audio] ran dry: %llu of %llu frames in second %llu (%.1f ms of silence while "
-                                      "playing); the game core in the last second: %s\n",
+            // Always logged: a second in which the game was writing sound but the output still ran dry, which is
+            // what a stutter is. A second of pure silence (nothing written) isn't one.
+            ::portablekit::log_printf("[audio] ran dry: %llu of %llu frames in second %llu (%.1f ms of silence while playing)\n",
                                       static_cast<unsigned long long>(window_silent),
                                       static_cast<unsigned long long>(window_frames),
                                       static_cast<unsigned long long>(seconds),
-                                      1000.0 * static_cast<double>(window_silent) / kSampleRate,
-                                      ::portablekit::stall_watchdog::recent_activity(1000).c_str());
+                                      1000.0 * static_cast<double>(window_silent) / kSampleRate);
         }
         window_frames = 0u;
         window_silent = 0u;

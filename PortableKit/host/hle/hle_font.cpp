@@ -4,6 +4,7 @@
 // metrics reported are those of the bitmaps drawn.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 
 #if defined(__vita__)
 #include "gpu/gxm_renderer.hpp"
@@ -269,6 +270,7 @@ void blit_glyph(psprecomp::GuestMemory &memory, std::uint32_t image_address, std
 } // namespace
 
 void register_font(HleRegistrar &hle) {
+    save_state::add({"font", 1u, [](save_state::Archive &a) { a(game_cache().object); }});
     fonts::ready();
     fonts::set_reload_hook(forget_game_glyphs);
 

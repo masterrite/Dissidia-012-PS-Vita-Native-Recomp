@@ -11,6 +11,7 @@
 
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 #include "utility_dialog.hpp"
 
 #include "psprecomp/common.hpp"
@@ -82,6 +83,15 @@ auto new_http_id(const char *name) {
 } // namespace
 
 void register_net_offline(HleRegistrar &hle) {
+    save_state::add({"network", 1u,
+                     [](save_state::Archive &a) {
+                         NetState &n = net();
+                         a(n.errno_value, n.next_socket, n.next_handler, n.next_resolver, n.next_http_id);
+                     },
+                     []() -> std::string {
+                         if (adhoc_networking_on()) return "Not while the game is online.";
+                         return net().html_viewer.active() ? "Not while a dialog is open." : "";
+                     }});
     // sceNetInet: sockets can be made; nothing reaches anywhere.
     for (const char *name : {"sceNetInetInit", "sceNetInetTerm"}) hle.add("sceNetInet", name, answering(name, 0u));
     hle.add("sceNetInet", "sceNetInetSocket", [](Runtime &, AllegrexContext &ctx) {

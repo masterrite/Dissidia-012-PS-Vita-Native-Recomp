@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
-# Keeps vita/work/generated, the game code generated from your EBOOT.ELF, up
-# to date with the recompiler: build.sh runs it before every build.
+# Keeps vita/work/generated (the game code generated from your EBOOT.ELF) up to date. build.sh runs it
+# before every build.
 #
-# The generated code depends on the generator's source, its settings
-# (vita/perf/gen_env.sh), the seed, hint and hook files (vita/perf), the
-# post-processing (inline_leaves.py, apply_hot_natives.py, vita/natives) and
-# EBOOT.ELF. A fingerprint of all of them is kept in vita/work/generated: when
-# it differs, psp_recomp is built and the code regenerated into a fresh folder,
-# which replaces the old one only once every step has succeeded (so no file of
-# an older generation is ever left behind).
+# The generated code depends on the generator's source, its settings (vita/perf/gen_env.sh), the seed, hint
+# and hook files in vita/perf, the post-processing (inline_leaves.py, vfpu_quads.py, apply_hot_natives.py, vita/natives)
+# and EBOOT.ELF. A fingerprint of all of these is kept in vita/work/generated. When it changes, psp_recomp is
+# rebuilt and the code regenerated into a fresh folder, which only replaces the old one once every step has
+# worked, so no stale files are left behind.
 #
-# EBOOT.ELF: $D012_GAME_DIR/EBOOT.ELF, by default <this tree>/game/EBOOT.ELF.
-# The overlays come from the disc's OVL_BATTLE_APP.ELF, OVL_MENU_APP.ELF,
-# OVL_EXTRA_APP.ELF and LIBSUPPREACC.PRX (PSP_GAME/USRDIR/data/module) in the
-# same folder; an overlay whose file is not there keeps the corpus it has.
-# REGENERATE=0 skips all of it; REGENERATE=1 regenerates even when current.
+# EBOOT.ELF is read from $D012_GAME_DIR/EBOOT.ELF (default <this tree>/game/EBOOT.ELF). The overlays come
+# from OVL_BATTLE_APP.ELF, OVL_MENU_APP.ELF, OVL_EXTRA_APP.ELF and LIBSUPPREACC.PRX
+# (PSP_GAME/USRDIR/data/module) in the same folder; an overlay whose file is missing keeps its old code.
+# REGENERATE=0 skips all this; REGENERATE=1 regenerates even when nothing changed.
 set -euo pipefail
-# Say where it stopped: with set -e a failing command otherwise ends the script
-# without a word (test 89's first version did, on a tree with old overlays).
+# Say where it stopped; with set -e a failing command would otherwise end the script silently.
 trap 'echo "regenerate: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 here="$(cd "$(dirname "$0")/.." && pwd)"
 export D012_GAME_DIR="${D012_GAME_DIR:-$here/game}"
@@ -29,19 +25,19 @@ tools="$here/build-tools"
 
 if [ "${REGENERATE:-}" = 0 ]; then exit 0; fi
 
-# (Test 290) Everything this script prints also goes to vita/work/regenerate.log, kept after the build.
+# Everything printed here also goes to vita/work/regenerate.log, which is kept after the build.
 mkdir -p "$work"
 exec > >(tee "$work/regenerate.log") 2>&1
 
 inputs() {
     find "$here/PortableKit/tools/codegen_main.cpp" "$here/PortableKit/src" "$here/PortableKit/include/psprecomp" \
-         "$here/PortableKit/tools/inline_leaves.py" "$here/PortableKit/tools/apply_hooks.py" \
+         "$here/PortableKit/tools/inline_leaves.py" "$here/PortableKit/tools/vfpu_quads.py" \
+         "$here/PortableKit/tools/apply_hooks.py" \
          "$here/vita/perf" "$here/vita/natives" "$here/vita/apply_hot_natives.py" "$here/vita/regenerate.sh" \
          "$here/vita/apply_hot_layout.py" "$here/vita/hot_functions.txt" \
-         "$here/vita/apply_pmu_bracket.py" "$here/vita/pmu_functions.txt" \
          "$here/port-src/tools/port/overlay_meta.py" "$here/port-src/port/config/dispatch-calls.txt" \
-         -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.py' -o -name '*.sh' -o -name '*.txt' \) \
-         ! -name 'count_blocks.py' | LC_ALL=C sort
+         -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.py' -o -name '*.sh' -o -name '*.txt' \) |
+         LC_ALL=C sort
 }
 
 if [ ! -f "$eboot" ]; then
@@ -64,7 +60,7 @@ if [ "${REGENERATE:-}" != 1 ] && [ -f "$work/.fingerprint" ] && [ "$(cat "$work/
 fi
 
 echo "regenerate: the recompiler, its settings or EBOOT.ELF changed: regenerating the game code"
-# The generator, built with the host's compiler (not VitaSDK's).
+# Build the generator with the host's compiler (not VitaSDK's).
 mkdir -p "$tools"
 sources=(runtime guest_memory decoder extra_instructions interpreter nid_registry elf32 deflate program_analysis sha256)
 pids=()
@@ -85,12 +81,11 @@ mkdir -p "$fresh/overlays"
     "$tools/psp_recomp" "$eboot" --auto "$fresh/generated" 0x08804000 --dispatch-call 0x08872138
 )
 python3 "$here/PortableKit/tools/inline_leaves.py" "$fresh/generated"
+python3 "$here/PortableKit/tools/vfpu_quads.py" "$fresh/generated"
 python3 "$here/vita/apply_hot_natives.py" "$fresh/generated"
 python3 "$here/vita/apply_hot_layout.py" "$fresh/generated"
-python3 "$here/vita/apply_pmu_bracket.py" "$fresh/generated"
-# The overlays: each with its own seed file; overlay_meta.py names the corpus
-# (ovl<base>_<name>_<hash>), writes its meta.txt and runs psp_recomp with the
-# overlay's dispatch calls.
+# The overlays, each with its own seed file. overlay_meta.py names the corpus (ovl<base>_<name>_<hash>),
+# writes its meta.txt and runs psp_recomp with the overlay's dispatch calls.
 for o in "${overlay_files[@]}"; do
     if [ ! -f "$D012_GAME_DIR/$o" ]; then
         echo "regenerate: no $D012_GAME_DIR/$o: keeping that overlay's corpus as it is"
@@ -103,21 +98,18 @@ for o in "${overlay_files[@]}"; do
         # shellcheck source=/dev/null
         . vita/perf/gen_env.sh
         export PSPRECOMP_ENTRY_SEEDS_FILE="$here/vita/perf/entry_seeds_$prefix.txt"
-        # (Whole functions in locals for the main executable only: the overlays
-        # keep block mode, as checked; D012_OVERLAY_FUNCTION_LOCALS overrides.)
+        # Whole-function locals are for the main program only; overlays stay in block mode.
+        # D012_OVERLAY_FUNCTION_LOCALS overrides that.
         export PSPRECOMP_FUNCTION_LOCALS="${D012_OVERLAY_FUNCTION_LOCALS-}"
-        # (Host addressing, test 106, was checked on the main executable, where
-        # it saved about 1.5 ms; on for the overlays too from test 282.
-        # D012_OVERLAY_HOST_ADDRESSING=0 turns it off for them.)
+        # Host addressing is on for the overlays too; D012_OVERLAY_HOST_ADDRESSING=0 turns it off.
         export PSPRECOMP_AOT_HOST_ADDRESSING="${D012_OVERLAY_HOST_ADDRESSING-1}"
         python3 "$here/port-src/tools/port/overlay_meta.py" --out "$fresh/overlays" --recompile \
             --recompiler "$tools/psp_recomp" "$D012_GAME_DIR/$o"
     )
     python3 "$here/PortableKit/tools/inline_leaves.py" "$fresh/overlays/$prefix" > /dev/null
-    # (Test 289) [pmu-fn] slots on overlay functions too (the world map's objects' methods are there).
-    python3 "$here/vita/apply_pmu_bracket.py" "$fresh/overlays/$prefix" --overlay
+    python3 "$here/PortableKit/tools/vfpu_quads.py" "$fresh/overlays/$prefix"
 done
-# An overlay not regenerated keeps its corpus.
+# An overlay that wasn't regenerated keeps its old code.
 if [ -d "$work/overlays" ]; then
     for old in "$work/overlays"/*/; do
         if [ -d "$old" ] && [ ! -d "$fresh/overlays/$(basename "$old")" ]; then
@@ -126,9 +118,8 @@ if [ -d "$work/overlays" ]; then
     done
 fi
 echo "$fingerprint" > "$fresh/.fingerprint"
-# A file whose contents did not change keeps the old one, its time included:
-# the build then compiles only the units that really changed (a new time on
-# every file had every unit compiled again, main code and overlays alike).
+# Files whose contents didn't change keep the old copy and its timestamp, so the build only recompiles units
+# that really changed.
 kept=0
 changed=0
 if [ -d "$work" ]; then

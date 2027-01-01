@@ -281,6 +281,40 @@ PreparedVertex shade(Shading &s, const Vertex &in) {
     return out;
 }
 
+// A line as a quad: as the PSP draws it, one of its pixels wide across the direction the line is less steep in, and
+// at least one long.
+void add_line(PreparedVertex a, PreparedVertex b, PreparedDraw &out) {
+    constexpr float kNear = 1e-4f, kPixelX = 2.0f / 480.0f, kPixelY = 2.0f / 272.0f;
+    if (!(a.w > kNear) && !(b.w > kNear)) return;
+    if (!std::isfinite(a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w)) return;
+    if (!(a.w > kNear) || !(b.w > kNear)) {   // one end is behind the camera: cut there
+        PreparedVertex &behind = a.w > kNear ? b : a;
+        const PreparedVertex &front = a.w > kNear ? a : b;
+        const float t = (kNear - front.w) / (behind.w - front.w);
+        const auto mix = [t](float from, float to) { return from + (to - from) * t; };
+        behind.x = mix(front.x, behind.x), behind.y = mix(front.y, behind.y), behind.z = mix(front.z, behind.z);
+        behind.u = mix(front.u, behind.u), behind.v = mix(front.v, behind.v), behind.w = kNear;
+    }
+    const float across = (b.x / b.w - a.x / a.w) / kPixelX, down = (b.y / b.w - a.y / a.w) / kPixelY;
+    const bool flat = std::fabs(across) >= std::fabs(down);
+    const float length = flat ? across : down;
+    float &from = flat ? a.x : a.y, &to = flat ? b.x : b.y;
+    const float pixel = flat ? kPixelX : kPixelY;
+    if (std::fabs(length) < 1.0f) {
+        const float more = (length < 0.0f ? -0.5f : 0.5f) * (1.0f - std::fabs(length)) * pixel;
+        from -= more * a.w;
+        to += more * b.w;
+    }
+    const auto base = static_cast<std::uint16_t>(out.vertices.size());
+    const auto side = [&](PreparedVertex v, float half) {
+        if (flat) v.y += half * kPixelY * v.w;
+        else v.x += half * kPixelX * v.w;
+        out.vertices.push_back(v);
+    };
+    side(a, -0.5f), side(b, -0.5f), side(b, 0.5f), side(a, 0.5f);
+    for (const int k : {0, 1, 2, 0, 2, 3}) out.indices.push_back(static_cast<std::uint16_t>(base + k));
+}
+
 } // namespace
 
 void prepare_draw_state(const DrawCall &call, PreparedDraw &out, bool fogged, bool specular) {
@@ -332,7 +366,8 @@ void prepare_draw_state(const DrawCall &call, PreparedDraw &out, bool fogged, bo
         out.depth_test = call.depth.test_enabled;
         out.depth_write = call.depth.write_enabled;
         out.depth_function = static_cast<std::uint8_t>(call.depth.function);
-        out.cull = call.culling_enabled && !call.through && call.primitive != PrimitiveType::Sprites;
+        out.cull = call.culling_enabled && !call.through && call.primitive != PrimitiveType::Sprites &&
+                   call.primitive != PrimitiveType::Lines && call.primitive != PrimitiveType::LineStrip;
         out.front_clockwise = call.cull_clockwise;
         out.color_mask = 0xFu;
     }
@@ -341,30 +376,19 @@ void prepare_draw_state(const DrawCall &call, PreparedDraw &out, bool fogged, bo
     if (!call.clear_mode && call.stencil.test_enabled && call.target.color_format != 0u) out.color_mask &= 7u;
 }
 
-namespace {
-std::atomic<bool> g_unlit_material{true};
-}
-
-void set_unlit_material(bool on) { g_unlit_material.store(on); }
-bool unlit_material() { return g_unlit_material.load(); }
-
 bool prepare_draw(const DrawCall &call, PreparedDraw &out) {
     out.vertices.clear();
     out.indices.clear();
     if (call.vertices.empty()) return false;
-    if (call.primitive == PrimitiveType::Points || call.primitive == PrimitiveType::Lines ||
-        call.primitive == PrimitiveType::LineStrip)
-        return false;
+    if (call.primitive == PrimitiveType::Points) return false;
 
     Shading s{call};
     s.lit = call.lighting_enabled && !call.through && !call.clear_mode;
     s.env_map = (call.texture_map & 3u) == 2u && call.texture.enabled && !call.through && !call.clear_mode;
     s.fogged = call.fog.enabled && !call.through && !call.clear_mode;
     // Without vertex colours an unlit draw is in the material's colour. A 2D or clear-mode draw is never lit,
-    // whatever the lighting enable says: test 243 drew the EX Burst flash (2D, no vertex colour, lighting left
-    // on by the 3D scene) in the vertices' default white instead of its fading material colour.
-    s.use_material = !call.has_vertex_color &&
-                     (g_unlit_material.load(std::memory_order_relaxed) ? !s.lit : !call.lighting_enabled);
+    // whatever the lighting enable says (the EX Burst flash is 2D with lighting left on by the 3D scene).
+    s.use_material = !call.has_vertex_color && !s.lit;
     if (s.lit) prepare_lighting(s);
     if (!call.through) {
         s.world_view = multiply(call.view, call.world);
@@ -424,6 +448,12 @@ bool prepare_draw(const DrawCall &call, PreparedDraw &out) {
             const auto base = static_cast<std::uint16_t>(out.vertices.size());
             out.vertices.insert(out.vertices.end(), {pa, top_right, pb, bottom_left});
             for (const int k : {0, 1, 2, 0, 2, 3}) out.indices.push_back(static_cast<std::uint16_t>(base + k));
+        }
+    } else if (call.primitive == PrimitiveType::Lines || call.primitive == PrimitiveType::LineStrip) {
+        const std::size_t step = call.primitive == PrimitiveType::Lines ? 2u : 1u;
+        for (std::size_t i = 0; i + 1u < count; i += step) {
+            if (out.vertices.size() + 4u > 0xFFFFu) break;
+            add_line(shade(s, source(i)), shade(s, source(i + 1u)), out);
         }
     } else {
         if (call.vertices.size() > 0xFFFFu) return false;

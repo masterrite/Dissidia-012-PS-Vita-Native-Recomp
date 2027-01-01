@@ -15,6 +15,7 @@
 // is left, and the game treats the movie as finished.
 #include "../profile.hpp"
 #include "hle_common.hpp"
+#include "state/save_state.hpp"
 
 #include "audio/atrac_decoder.hpp"
 #include "movie/avc_decoder.hpp"
@@ -776,6 +777,8 @@ void register_movie_skip(HleRegistrar &hle) {
 bool mpeg_active() { return !module().instances.empty(); }
 
 void register_mpeg(HleRegistrar &hle) {
+    save_state::add({"films", 1u, [](save_state::Archive &) {},
+                     []() -> std::string { return mpeg_active() ? "Not during a film." : ""; }});
     if (!movie::AvcDecoder::available() || !audio::AtracDecoder::available()) {
         register_movie_skip(hle);
         return;

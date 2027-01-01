@@ -1,5 +1,5 @@
-// The GXM renderer's index lists (host/gpu/gxm_geometry.hpp) against the code
-// test 80 wrote them with, and the drawer's handoff of a draw
+// The GXM renderer's index lists (host/gpu/gxm_geometry.hpp) against the original code that wrote them, and
+// the drawer's handoff of a draw
 // (gpu::take_draw, host/gpu/draw_geometry_loan.hpp). No GXM, no Vita.
 #include "gpu/draw_geometry_loan.hpp"
 #include "gpu/gxm_geometry.hpp"
@@ -25,7 +25,7 @@ void check(bool condition, const char *what) {
 
 using portablekit::gpu::PrimitiveType;
 
-// Test 80's triangle_list, as it was: two-byte stores straight into the buffer.
+// The original triangle_list: two-byte stores straight into the buffer.
 std::uint32_t reference_triangle_list(PrimitiveType primitive, const std::uint16_t *indices, std::uint32_t count,
                                       std::uint32_t base, std::uint16_t *out) {
     const auto at = [indices, base](std::uint32_t k) {
@@ -80,7 +80,7 @@ void triangle_lists() {
                     check(n_want == n_got, "the same number of indices");
                     check(want == got, "the same indices, and nothing written outside them");
                     check(n_got == portablekit::gpu::triangle_list_size(primitive, count), "triangle_list_size agrees");
-                    // Test 87's two-at-a-time lists: the same indices.
+                    // Lists written two at a time give the same indices.
                     std::vector<std::uint16_t> fast(room, 0xBEEFu);
                     const std::uint32_t n_fast = portablekit::gpu::triangle_list_fast(
                         primitive, indexed ? indices.data() : nullptr, count, base, fast.data() + start);
@@ -183,7 +183,7 @@ void handoff() {
 }
 
 
-// Test 89's handoff of a full draw's state in pieces (send_state, take_state)
+// Handing over a full draw's state in pieces (send_state, take_state)
 // through a ring of three reused slots, so a slot always holds an older
 // draw's pieces: full draws that change a few fields, repeated draws
 // (DrawLite: only the fields every draw carries), and flips (the reader's
@@ -271,7 +271,7 @@ void state_delta() {
                 flips, per_draw, (n + 31u) / 32u);
 }
 
-// Test 89's vertex copy against memcpy: every size to 1,100 bytes, at every
+// The vertex copy against memcpy: every size up to 1,100 bytes, at every
 // misalignment of source and destination, nothing written past the end.
 void vertex_copy() {
     std::vector<unsigned char> source(1200u), want(1300u), got(1300u);
@@ -295,7 +295,7 @@ void vertex_copy() {
     std::printf("vertex copy: %u cases\n", cases);
 }
 
-// Test 94's compact handoff: a repeated draw's own fields through the front
+// The compact handoff: a repeated draw's own fields through the front
 // of its slot (take_draw_fields, give_draw_fields) land in the drawer's state
 // as copy_draw_fields put them, every field, and nothing else changes.
 void draw_fields() {
@@ -331,10 +331,8 @@ void draw_fields() {
     std::printf("draw fields: 5000 checked\n");
 }
 
-// The ring's room for a draw (test 132): its first build worked out a resident
-// draw's place in the ring from a batch whose vertices were in a slab, and
-// every resident draw that joined a batch was dropped as if the frame were
-// full.
+// The ring's room for a draw. A bug once worked out a resident draw's place in the ring from a batch whose
+// vertices were in a slab, so every resident draw that joined a batch was dropped as if the frame were full.
 void ring_room() {
     using namespace portablekit::gpu;
     std::vector<std::uint8_t> ring(6u << 20u), slab(1u << 20u);
@@ -358,8 +356,8 @@ void ring_room() {
     }
 }
 
-// Whether a draw may read a drawn buffer as its texture (test 139): test
-// 138 left out every palette read of a 16-bit buffer (EX Revenge's stage).
+// Whether a draw may read a drawn buffer as its texture. A bug once skipped every palette read of a 16-bit
+// buffer (EX Revenge's stage).
 void render_reads() {
     using namespace portablekit::gpu;
     struct Case {

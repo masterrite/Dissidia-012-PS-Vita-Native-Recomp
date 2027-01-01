@@ -38,6 +38,7 @@ struct LoadResult {
     LoadStatus status{LoadStatus::NoData};
     SaveContents contents;
     std::string reason;  // why a save is broken, for the log
+    bool by_console{};   // signed with a key unique to one PSP: a PSP wrote it, not this program
 };
 
 // PSP/SAVEDATA under the memory stick root.
@@ -46,6 +47,10 @@ struct LoadResult {
 
 [[nodiscard]] bool save_exists(const std::filesystem::path &memory_stick, const SaveFiles &files);
 [[nodiscard]] LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles &files);
+// Told of each save the game was given (its folder's name) and whether a PSP wrote it. Set before the game runs.
+using LoadedHook = void (*)(const std::string &folder, bool by_console);
+void set_loaded_hook(LoadedHook hook);
+[[nodiscard]] LoadedHook loaded_hook();
 // Writes the folder; returns false with `error` set on failure.
 bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &files, const SaveContents &contents,
                 std::string &error);

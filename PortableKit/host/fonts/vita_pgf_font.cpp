@@ -28,7 +28,7 @@ struct State {
     SceFontHandle font{};
     std::unordered_map<std::uint32_t, GlyphMetrics> metrics;
     std::unordered_map<std::uint64_t, GlyphBitmap> bitmaps;
-    std::string identity;  // the font's name and file: the kept cache's key (test 220)
+    std::string identity;  // the font's name and file, the key for the saved cache
     bool dirty{};           // added to since the cache was last written
 };
 
@@ -38,12 +38,11 @@ State &state() {
 }
 
 
-// The glyph cache kept on the memory card (test 220): the console's font library takes about 0.5 ms a
-// glyph, and a menu's first drawing asks for hundreds at once inside one of the game's calls (after
-// loading a save: 752 in 365 ms, the music stalled). The same text lands at the same sub-pixel
-// positions every session, so the cache read back at start-up answers those. Written by a thread of
-// its own, every 10 s when something was added, from a copy; at most 4 MB; a file of another layout,
-// version or font is ignored.
+// The glyph cache saved on the memory card. The console's font library takes about 0.5 ms per glyph, and a
+// menu's first draw asks for hundreds at once inside one game call (752 glyphs in 365 ms after loading a
+// save, enough to stall the music). The same text lands at the same sub-pixel positions every session, so
+// the cache read at start-up covers those. A separate thread writes it from a copy every 10 s when
+// something was added, up to 4 MB. A file with another layout, version or font is ignored.
 constexpr const char *kCachePath = "ux0:data/D012/glyph_cache.bin";
 constexpr char kCacheMagic[8] = {'D', '0', '1', '2', 'G', 'L', 'Y', '1'};
 constexpr std::size_t kCacheLimit = 4u << 20u;
@@ -154,8 +153,8 @@ void keep_writing() {
             s.dirty = false;
             data = serialize(s);
         }
-        // Straight to the file (test 221: test 220 wrote a .new file and renamed it, and its second
-        // session found nothing). A file cut short is read up to the cut.
+        // Write straight to the file; writing a .new file and renaming it left nothing for the next session.
+        // A file that was cut short is read up to the cut.
         std::FILE *file = std::fopen(kCachePath, "wb");
         if (file == nullptr) {
             std::cout << "[font] glyph cache could not be written: " << std::strerror(errno) << "\n";

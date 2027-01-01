@@ -1,7 +1,7 @@
-// The hand-written channel evaluation's cost by path (d012_native_089B1994.hpp, evaluate_native): channels
-// shaped as the map's (test 211/222 counts: a single half key of type 0, a slerp of half keys, a lerp),
-// evaluated many times; for callgrind's instruction counts and a host's timing of each path.
-// Usage: anim_bench [path: 0 single key, 1 slerp, 2 lerp] [calls] [d012_fast_mask: 8, the evaluation by hand]
+// Cost of the hand-written channel evaluation (evaluate_native) by path, on channels shaped like the map's:
+// a single half key of type 0, a slerp of half keys, or a lerp. Run under callgrind for instruction counts,
+// or as is for a rough timing.
+// Usage: anim_bench [path: 0 single key, 1 slerp, 2 lerp] [calls]
 #include "fast_prelude.h"
 #include <chrono>
 #include <cmath>
@@ -11,9 +11,6 @@
 #include <random>
 #include <vector>
 #include "psprecomp/corpus_abi.hpp"
-extern "C" int d012_fast_on = 1;
-extern "C" int d012_prefetch_on = 1;
-extern "C" int d012_fast_mask = 8;   // (argv 3: the mask, 24 with test 275's paths)
 #include "d012_hot_natives.hpp"
 #include "d012_native_089B1994.hpp"
 using namespace psprecomp;
@@ -38,7 +35,6 @@ std::uint16_t to_half(float x) {
 int main(int argc, char **argv) {
     const int path = argc > 1 ? std::atoi(argv[1]) : 0;
     const int calls = argc > 2 ? std::atoi(argv[2]) : 200000;
-    if (argc > 3) d012_fast_mask = std::atoi(argv[3]);
     std::mt19937 r(7);
     // 64 channels, each with its record, keys, cursor and bone.
     constexpr int kChannels = 64;
@@ -87,7 +83,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < calls; ++k) {
         const int c = k % kChannels;
         l.cursor = cursors + static_cast<std::uint32_t>(c) * 2u;
-        l.time = static_cast<float>((k / kChannels) % 300) / 900.0f;   // (moving through the keys)
+        l.time = static_cast<float>((k / kChannels) % 300) / 900.0f;   // moves through the keys
         const std::uint32_t end = records + static_cast<std::uint32_t>(c) * 16u + 16u;
         taken += d012::anim::evaluate_native(g, l, end, bones + static_cast<std::uint32_t>(c) * 256u, 1.0f, ctx) ? 1 : 0;
     }

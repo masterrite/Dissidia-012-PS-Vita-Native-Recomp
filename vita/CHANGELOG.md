@@ -4,6 +4,2755 @@ What each graphics test changed. The build logs only its number
 (`build: graphics test N`, from `PortableKit/host/platform/vita_build.hpp`); this file
 holds the rest. Newest first.
 
+## Test 390 (release clean-up: no developer settings, a loading picture)
+
+Made on test 389. **A regeneration** (every part of the game code is compiled again).
+
+- **The developer features are out** (the user): the CPU profile, the GPU profile, the performance counters and their plugin (d012_pmu.skprx), the draw log and its pictures at the right edge, and the log screen. Touching the
+  screen does nothing any more. (The memory snapshot at the bottom left had gone earlier; only the README still had it.) With them went the clocks, counters and switches in the renderer, the list reader, the kernel and the
+  file code that were only there for the log, and those in the game code itself: each call from one game function to another no longer notes which function runs or asks twice whether a profile is on (corpus ABI 14).
+- **The log** keeps its start-up lines, errors and one [perf] line a second, for judging PGO. One line, at a random place, says which build wrote it, and where its source is once vita_build.hpp's kRepository has an address
+  (the user, test 314).
+- **A loading picture** in the log screen's place: vita/livearea/pic0.png, the one the Vita shows while a program starts, stays until the game's first picture, with "Loading" at the bottom right ("Compiling shaders (first start
+  only)" while that goes on). Another 960x544 PNG in its place changes both.
+- **When the game cannot start or stops**, a message over that picture says why: missing files by name, the renderer's error, or the game's. START exits. If the renderer does not start the game does not run without it any more.
+- The hand-written functions are always on; their one switch (D012_NATIVES_SWITCH) is in the tests' builds only.
+- psp_maths.hpp without its -Wshadow warnings (names only).
+- **Checked on the PC**: half_glow_test against test 389's renderer: the same in the eight scenes that finished (two ran out of time). The game code regenerates with all its hand-written functions in place. Not checked: the whole build for the
+  Vita, and a replay with the new game code.
+- **To look at**: start-up; any fight. Compare [perf] with test 389.
+
+## Test 389 (PSP maths by itself, for a PSP's replays only; one old log)
+
+Made on test 388. **regenerate.sh runs, but the game code is not compiled again** (nothing in its text or headers has changed).
+
+- **No "PSP maths" switch any more** (the user, after test 388's speed). A replay's save says who recorded it: a PSP signs PARAM.SFO with a key of its own, the port writes 16 bytes of 0x01 there. A PSP's replay plays with the PSP's
+  maths; the port's replays and everything else run with the port's, at full speed. Off again when the menus come back; a save state made in a PSP's replay keeps it (d012_replay_maths.cpp). The log says which:
+  "[maths] ULUS10566Replay01: recorded on a PSP, played with its maths". The resting on the world map is out with the switch.
+- **One earlier log is kept, log_old.txt** (the user); log_1.txt to log_3.txt are deleted at the first start.
+- **Checked on the PC**: out of a replay to the menus, Replay 01 loaded there and played: recognised, and the numbers on the screen are those of the run checked against the PSP in test 388. A copy with the port's signature: the port's maths.
+  A state saved in that replay and loaded in a new run: 28 of 30 pictures the same, the other two (a fade, one effect) off by 4 and 9 of 255; the fight is the same.
+
+**On the Vita** (log 98b7bfc0): both replays recognised (01 a PSP's, 17 this port's). Replay 01 with the PSP's maths: 29.91 fps, lowest second 23.9, 12 of 295 under 29. Replay 17: 29.74 fps, lowest 24.2, 16 of 136 under 29
+(388 with the switch off, the same stretch: 29.86, 24.1, 9 of 137; the same game code). The lowest seconds are the game thread's: 39 to 42 ms.
+
+## Test 388 (the PSP's own maths: replays made on a PSP play right; two rounding faults; the white sparks)
+
+Made on test 387. **A regeneration.**
+
+- **"PSP maths"** in the settings, off by default until the release (the user; his test replays were recorded with the port's maths) (PortableKit/include/psprecomp/psp_maths.hpp). A replay holds the buttons only, and a last bit is enough to part it from the recording: in the user's Replay 01 (a PSP's, 2019)
+  a length came out as 30.000002 for the PSP's 29.999998, Golbez flew 16 frames for 15, and the fight was another one from the first chase on (vita/PLAN.md has how it was found).
+  - The PSP's vector unit rounds sums of products in its own way, and 1/x, 1/sqrt, sqrt, sine, cosine, arc sine, 2^x and log2 in another. Both from the user's recording (vita/psp_maths), the second solved for: 128 pieces of
+    c0 + c1 d + c2 d^2 with the hardware's own cuts, 2 KB a function, every one of the 8 or 16 million results exact. Not known: log2's last bits from 4 up (two places in the game).
+  - In the generated code, the interpreter and the hand-written functions alike, four sums at once with NEON for matrices. An overlay module has its own copy of the switch, pointed at the program's when its code is registered
+    (corpus ABI 13).
+  - It rests on the world map, which has no replays and the least time to spare ("[maths]" in the log), and in 0x08894B64 always: what the camera sees of the stage, 5,000 of a fight's 21,500 sums a frame.
+  - In a fight the game's own camera update runs again; the port's (for the map's tilt) had taken its place everywhere.
+  - **Replays recorded in the port before this test were made with the port's maths: they need the switch off, the PSP's need it on.**
+- **Two operations were wrong whatever the maths** (the recorder's tests): round.w.s takes an exact half to the even number (was: up), and vh2f makes 0 of a half float with exponent 0 (was: its tiny value).
+- **The white sparks around the fighters** are drawn: GE lines, left out until now, as quads one PSP pixel wide (draw_prep.cpp).
+- **The shadow under Golbez that the PSP's picture seemed not to have** (replay frame 413) is there on the PSP too, smaller and paler; the port's has the model's own outline, cape and all, and is darker, as asked for (tests 377-380).
+- **Checked on the PC**: the maths against the PSP's recording (every operation, 0 wrong but log2) and 30 million random sums with NEON under qemu, 0 wrong; the hand-written functions against the generated code with the
+  switch on and off (collision, ground, points, triangles, animation, angle), 0 different; Replay 01 from its first frame with the recompiled code: at frame 567 Terra's record is the PSP's to the last bit, and it goes as
+  in the user's video to the end: Terra wins. The same with that code compiled for ARM, under qemu. half_glow_test.
+- **To look at**: Replay 01 to its end with the switch on; a replay made in the port with it off; a heavy fight with the switch on and off (the log has the speed); the sparks.
+- **Result (log f11f1e20)**: Replay 01, with the switch on, ran its whole 293 s on the Vita, as on the PSP, at 29.92 fps. The switch is expensive: Replay 17 27.70 fps with it, 29.86 without (game thread 35.4 and 28.4 ms a frame).
+
+## Test 387 (save states)
+
+Made on test 386. Not a regeneration.
+
+- **Save states** (the user, after test 367): "Save states" at the top of the settings menu, four slots, each with a picture and the time; load, save over, delete. Kept in ux0:data/D012/states (about 5 to 13 MB each).
+  They load in the same run and after the game was closed.
+  - host/state/save_state.cpp: the file (packed, with a CRC; written beside the old one and renamed, and read whole and checked before the game is touched) and the moment: between two frames, at the game's
+    sceDisplaySetFrameBuf, with the renderer, the disc reader and the sound's threads idle. Each module that keeps something for the game adds its part: the kernel's threads, semaphores, events and memory blocks; open
+    files; the GE and its lists; sound channels, voices and music (the decoder is opened again and brought to its place as after a seek); the extra heap memory; the costumes chosen; LIBSUPPREACC.
+  - Not possible, and said so after three seconds: during a film, with a dialog open or the game saving, online, while a file is open for writing (or decrypted by the PSP's PGD key, which this game never does: its DLC files are plain here, and one held open is opened again at its place).
+  - A state fits every build whose parts have the same layout; another build's says "From another version". It also belongs to the disc image it was made with.
+  - The date stays today's after loading a state of another day. The play time goes on from the state's.
+- **Checked on the PC with the game itself** (the interpreter, no window, scripted buttons): save in the tutorial fight, 300 frames later load, then every frame's memory against a run that never loaded: 0 of 1,301 frames
+  different; the same state in a program started anew: 0 of 998. 53 loads in a row between a fight, a story scene and a menu: 0 of 2,160 frames different from each state's first load. From a state loaded in a program started
+  anew the game went on through two more fights, the scenes, saving and the main menu. Damaged, cut short and other versions' files are refused with the game going on. Not checked there: the menu page, the renderer's threads
+  and the times on the Vita.
+- **To look at**: save and load in a fight, on the map and in a menu; load after closing the game. How long "Saving..." and "Loading..." take is in the log ([state]).
+- **Result (the user: works; log 136dd8dc)**: a state saved in a fight in 5.0 s (16,100 KiB), loaded from the menus in the same run in 2.8 s and after a restart in 2.8 s (2.0 of it reading the card). After the restart
+  that fight went on to its end and into the menus, and the game saved as usual.
+- **"Weaker bloom" is now "Weaker", an option of "Bloom"** (the user): indented under it, like "Invert control" under "Overworld vertical camera". The setting on the card is the same one.
+
+## Test 386 (the EX Burst: its background after the world map, and the stage's picture on the breaking screen)
+
+Made on test 385. Not a regeneration.
+
+- **The EX Burst's background stood still in the first fight or replay after the world map: a bug of the original game** (the user: the same in the PSP bubble), put right here.
+  Every moving texture is on one list (*0x09AF71F0), moved on by 0x08883F9C unless the first byte of the game's main object (*0x089D69E0) is set. The pause menus of the map (0x08913B58),
+  the fights (0x08889944) and the story scenes (0x088E9704) set it; resuming clears it, and so does the end of a fight (0x0888B70C). Leaving the map from its menu leaves it set, and no fight clears it at
+  its start. Memory snapshots taken on the map (clear) and in the menus after it (set, ten in a row) show it. The port clears it when the battle overlay comes in (d012_camera.cpp). The stages' own moving
+  textures stood still with it.
+- **The breaking screen at the start of an EX Burst** (GLASS_CRACK, 0x08ACE908; the user: in the bubble its pieces show the stage). The game has the GE copy the picture shown into its main memory (0x08ACD138) and
+  puts it on the pieces. The renderer's pictures are never in the game's video memory, so the pieces have been black in every test. Now such a copy is kept on the GPU at the Vita's size, and a draw with a texture at
+  that address reads it, until the game writes something else there (marks in the game's copy).
+- **That was also the "picture the game paints anew every frame"** (0x095CD140, 512x512, tests 150, 353, 354, 379): the copy is 272 rows of the 512, and what changed in each frame was other memory after it. Its full hash in
+  each frame and the log lines about it are out. While the pieces are on the screen the port hashed 512 KiB and made the texture again each frame; no longer.
+- **Test 384's 15 vertex programs** from the user's Vita are in vita/shaders_embedded; the old ones and the code that compiled them at the first start are out. Instructions: 37 to 69 before, 18 to 48 now (20 fewer in each).
+- **Checked on the PC**: half_glow_test.sh ... taken (new): copies of the picture shown, of the one before it and of the one being drawn, then the memory used for another picture: 0 of 288 points wrong.
+- **To look at**: go to the world map, leave it by its menu, then a replay with an EX Burst: the background moves; the pieces of the breaking screen show the stage.
+- **Result (the user; log 906af67c: the map, then Replay 22 twice)**: both work. Each play kept the copied screen once (143.0 and 217.0 s), and 0x095CD140 is no longer hashed or made anew.
+  Second by second the fights ran at 30 fps but for the loading, the menu being open and one second at 28.5.
+- **The bloom (the user)**: at full strength it is like the PSP bubble's. He prefers "Weaker bloom". Both switches stay, as a matter of taste; full strength stays the default, his own setting is on his card.
+
+## Test 385 (a switch for the bloom)
+
+Made on test 384 (sent, not known to have been built; its measurement is made on this one). Not a regeneration.
+
+- **"Bloom"** on the display page, on by default, kept (the user: to compare). Off, the tiny copy's alpha is 0 and nothing is added, as until test 383. It can be changed in a fight.
+- **"Weaker bloom"**, off by default: half of it (the user, of test 384: "bloom seems too strong", not yet compared with the PSP).
+- **Test 384, the user**: the flicker of Edge of Madness' floor "seems to be gone". The EX Burst's background stood still again in a first play.
+  - Not the depth move of test 384: three captured frames of an EX Burst come out the same, point for point, with the new move, a 64th of a step and none.
+  - Not the texture's sample either: since test 379 that picture is hashed in full in each frame. The log now says of such a picture in how many frames it was drawn and how often it had changed.
+
+## Test 384 (the game's bloom, which never showed; the stage solid for the GPU; Edge of Madness' floor; shorter vertex programs)
+
+Made on test 383. Not a regeneration. The first start compiles about 17 small vertex programs (once).
+
+- **The game's bloom has never been drawn.** In fights and on the map it copies the screen into a tiny buffer (30x17, 60x34 or 120x68 by the stage) and adds that to the screen by the copy's alpha.
+  On the PSP that alpha is the stencil: the copying sets it to its reference, 128. Here a draw that tests the stencil left the alpha alone, so it stayed 0 and the alpha test threw the
+  whole bloom away. The draw logs of tests 245, 276 and 323 have it in every fight's frame. Now such a draw into an off-screen buffer puts the reference (or 0) into the alpha
+  (stencil_into_alpha). By the logs' numbers it adds an eighth of the blurred screen in Replay 17, three eighths at Edge of Madness. Nothing else in those logs reads that alpha.
+- **The stage and the fighters were not solid for the GPU.** The same rule (the alpha left alone) took the alpha out of their colour mask, and the game tests the stencil in nearly all of them. A pixel
+  that keeps its old alpha needs what is under it, so the GPU shaded what they cover as well. Opaque draws into the screen now write it (nothing reads it).
+- **Edge of Madness' floor** (the user: flickers sometimes, at the start): dark rock over a sheet of lava in the same plane, both writing depth. Since test 278 only draws that write no depth were moved
+  towards the camera, for the labyrinth's rocks. Now see-through ones that write it are too: a texture with texels neither clear nor opaque. The labyrinth's rocks are solid or cut out
+  and stay as they are. The least move is a quarter of a PSP step (it was a 64th for each depth-writing draw before): the reason for so little, the EX Burst background standing still, was
+  a texture (test 354).
+- **Vertex programs**: a 16-bit vertex colour took about 25 of their 40 to 70 instructions (test 245's stages have them); now a few. All 65,536 values of the three formats: at most 1e-7 off.
+- **The last three logs are kept** (vita_platform.cpp, keep_last_logs): log_1.txt is the run before, log_3.txt the oldest. Starting the game again wrote over test 382's fights.
+- **Result (log eb02d543; Replay 22 twice, 17, 20, 23)**: the GPU's mean over the fight 25.8 ms in Replay 17 (383: 26.5) and 24.9 in Replay 20 (25.5), the bloom included, lower at every moment
+  of Replay 17. Replay 23 came after the profile's five minutes. The rule is met by the two measured.
+- **The EX Burst's background, frozen in Replay 22's first play**: not the painted picture (86 changes in the first play, 90 in the second). The sky slides by its texture's offset, which the game's
+  stage code moves (three captured frames: -3.20, -4.52, -5.17). **It froze in the first replay after the world map** each time (tests 352, 378, 384); in tests 353 to 355 the replay came straight from
+  the save, and it moved. Open: whether the PSP does it too.
+- **Checked on the PC**: half_glow_test.sh ... ties (new: lava, rock and glow in one plane, each cut into other triangles, something 2 cm under it): test 383's renderer shows lava in 63% of the floor, this one in
+  none of 16 million points but 3, and nothing from under it. ... bloom (new): against the PSP's sum, 0 of 120 colours wrong (383: 21 of 36). The other modes as before.
+- **The measurement, fixed before the test**: Replays 17, 20 and 23 with the profile. The mean GPU time over each fight at most 383's: 26.5, 25.5 and 23.1 ms. The user's eye: the bloom against the PSP bubble (Edge of
+  Madness, the map), the start of Edge of Madness, the labyrinth's rocks.
+
+## Test 383 (the title's voices: when a save was written; cheats reach the card; the three new programs packed)
+
+Made on test 382. Not a regeneration. The renderer is test 382's.
+
+- **Test 382's log** (26238865; 21 s, the start only): the title loaded GameData02 again, and no title voice (the user: saved, quit, started again, on the 29th). 382 does not have the fix below.
+  The 29th is Kuja's (the table at 0x089E07D8, entry 21), and flag 200 is set in both of the user's memory snapshots.
+- **Result (the user)**: the title call is heard, and the story scenes keep their voices with Voice off while fighters are silent (382's change). Both kept.
+- **The log now says** which save is the newest, its date and the clock's, each time the game lists the saves ("[savedata] newest of ...").
+- **deep1, sepia1 and shade2** (tests 380-381) from the user's Vita are in vita/shaders_embedded: no first compile.
+- **Test 382's measurement was not made; it is made on this one, by the same rule** (Replays 17, 20 and 23 with the profile).
+
+- **Result, test 382's rule (log 81566463; Replays 23, 20, 17 with the profile): one half met, one half missed.** Below 4x: Replay 17 6.1 s (at most 13.6 wanted; 381 13.6, 380 14.0), Replay 20 14.2 s
+  (13.5, 34.9), Replay 23 7.0 s (14.2, 35.7): 27.3 s in all against 380's 84.6. Seconds under 28 in which the game waits for the renderer: **3, one in each fight (at most 2 wanted**; 380 2, 381 5), 25.8-26.9 fps:
+  each is a moment's first heavy frames (Replay 17: 50.6 ms on the GPU, 28.4 of it the glow still at full size). The game thread's own: 9, in the same places. Whole fights 29.73 / 29.89 / 29.85 fps
+  (380 29.78 / 29.85 / 29.87). By the rule the layer with multisampling comes out; put to the user, who judges by the whole fight: **kept** (the user).
+- **When a save was written** (hle_savedata.cpp, saved_time): its PARAM.SFO's date, not its folder's, which the Vita leaves as it was when the folder was made. Test 381's log: GameData00 saved at
+  650.27 s, and at 651.51 the title loaded GameData02 as the newest. In every log since 374 the title loaded 01 or 02 at the start, never 00, which the fights save to.
+- **The title's voices** (menu overlay 0x89DFD6C, the user's question). Two recordings a character, "Square Enix" with the logo and "Dissidia duodecim" with the title (Garland, the Emperor and Cosmos: only the
+  first is in the game's table). Only if: a save was loaded at the start, its flag 200 is set (the Warrior of Light's chapter that ends the 012 story: story_main_scenario_param.bin), and today is the day of its
+  date or the day after. Then by the day of the month; Gilgamesh on the 15th (flag 723, unlocked); Prishe on the 11th in hour 11 or minute 11 (727); Gabranth on the 12th in hour 12 or minute 12; Aerith on the 7th,
+  17th and 27th in hour 7 or minute 7 (dlc/aerith.bin); the narrator on the 1st in hour 1 or minute 1 (flag 400, 013's last chapter); Cosmos on the weekday kept at save + 0x1DE88; Chaos 5 times in 100 (730);
+  the narrator once after flag 400 (flag 75 then says it was heard). Later ones win. Hours are of 12. The title sets the options to their defaults first, so the Voice option does not count there.
+- **Aerith as an assist by a cheat** (vita/cheats/ULUS10566.ini; the user has Prologus): her files are on the disc; the game only checks a key among the downloads (dlc/aerith.bin, 2f9c99ab.edat, 0x0885C01C)
+  and keeps the answer in the first byte of the object at *0x089D4E14, which the cheat sets. Tried in the cheat engine on the PC (one byte changed, nothing before the object exists), not on the Vita.
+- **A build's new cheats reach the card** (vita_platform.cpp, cheats::missing_from): the packed cheat file was copied once and never again. Now those the card's file has not are put after it, off; its own
+  cheats and switches stay, and one taken out by hand is not put back. cwcheat_tests: 35 checks.
+- The clip tests 163-168 took for the voice (48,707 bytes) is the logo's sound, snd_se_title_appear.at3: the title's voice was never asked for, most likely for the save's date above.
+
+## Test 382 (less depth traffic with 4x multisampling; 4x back sooner; the story scenes' voices with the Voice option off)
+
+Made on test 381. A REGENERATION (two hooks, a hand-written function out). No new program.
+
+- **Test 381's log** (76aa6c0e; Replays 23, 20, 17, 20 again, all with the profile). The user: all works but the end of Replay 17, where Terra summons the orbs. Time below 4x: Replay 20 10.6 s
+  (test 380: 35), Replay 23 one drop instead of two, Replay 17 13.6 s (14.0). Seconds under 28 fps: Replay 17 4 (2 by the same count), Replay 20 3 (2), Replay 23 7 (5): **up, so by the
+  rule the layer with multisampling was to come out.** Kept for this one test, because the cause was found: 9 of the 14 are the game thread's own (over 33 ms, the same places as in 380), the
+  other 5 (380: 2) the GPU's, for the reason below. This test's rule decides.
+- **What 4x costs in heavy moments**: each screen scene that loads and stores the depth pays for it four times over (over 2 ms each; a scene with nothing in it 5.3 ms at 4x, 2.0 without). The
+  EX finish's last scene: 11.0 ms at 4x, 4.2 without. Each layer splits the screen once more.
+- **Depth left alone where nothing uses it** (gxm_renderer.cpp, settle_depth, end_scene, begin_scene, layer_settle): with a layer still to be laid down at the flip, the last scene was ended as
+  if others followed, and stored its depth for nobody; a scene that neither looks at the depth nor changes it still loaded it; EX Revenge's and the sepia's pass loaded and stored it. Such a
+  scene now gets no depth buffer, so the one in memory stays as it is.
+- **The layer from the first slow frame** (the second before); at the orbs' first heavy frame the glow at full size took 31 of 51 ms.
+- **4x back at once when the GPU is idle**: 30 frames in a row drawn within 5 ms of their flip, instead of 5 s a level (msaa_level). Not if it was slow again soon after the last time.
+- **The story scenes' voices** (the user: the Voice option silences them too, as on the PSP; decouple them). The sound manager (0x088A19B0) switches a group's volume by options 12-14; fighters' and
+  scenes' lines are in one group. A scene's line, told by who started it (0x088EAF9C), now keeps the group's volume with the option off (vita/natives/d012_scene_voice.hpp, hooks at 0x088EAFF0 and
+  0x088A1500). Fighters' lines obey the option as before. The films' sound never depended on it.
+- **Taken out, as planned for the next regeneration**: 0x08894B64 by hand (see TRIED), and the natives' checks of two switches that no longer exist.
+- **Checked on the PC**: a whole regeneration with the hooks in place, its changed files compiled for the Vita; scene_voice_test (200,000 volumes, 0 wrong; a planted fault caught); half_glow_test.sh in
+  all its modes without, with 2x and with 4x (it caught a first version that left the depth undefined); msaa_level on made-up frame times; the address checker.
+- **The measurement, fixed before the test**: Replays 17, 20 and 23 with the profile, against 380: the seconds under 28 fps in which the game waits for the renderer at most 380's 2, and Replay 17
+  below 4x for less than 381's 13.6 s. Otherwise the layer goes back to needing multisampling off. The user's eye: the orbs, an EX Revenge, a story scene; its voices with Voice off, a fight's silent.
+
+## Test 381 (the half-size glow with 4x multisampling on; the story scenes' own sepia instead of EX Revenge's grey)
+
+Made on test 380. Not a regeneration. Two new small programs (deep1, sepia1), compiled at the first start.
+
+- **The user, about test 380's log (1eb1116f)**: "what's up with the fmvs?" The pictures in it: two story scenes drawn from models come out in hard black and white. The films themselves
+  (413 s on) run at 30 fps.
+- **The black and white was the renderer's own EX Revenge pass (since test 144)**. The game has one sepia effect (0x08875B40) with a strength, a brightness, a tint and a switch that inverts the
+  grey. Only EX Revenge inverts it (0x08AC9AD0); the story's scenes (0x088E2820, 0x088E0A7C) and one moment of a fight (0x08A4FA34) do not. All begin with the same draw, and that draw was
+  all the pass looked at. Now the object (its address at 0x089D6040) says which it is.
+- **The scenes' sepia in one pass too** (kSepiaSource, sepia_look): 0.299 red + 0.587 green + 0.114 blue, times the brightness, the tint added, laid over by its strength, in place of the game's
+  6 or 7 draws and a copy. What the game puts into that buffer afterwards is drawn again. EX Revenge's pass is unchanged. In the log: "sepia by the renderer's own pass: ...".
+- **The half-size glow layer with multisampling** (gxm_renderer.cpp, layer_begin, kLayerDepthSource): it needed multisampling off, because its depth was the screen's own, read as it lies in memory.
+  With multisampling a program now copies the screen's depth into the layer's tiles, one for 2x2 pixels: the second nearest (the farthest let smoke eat into hands; the nearest left a rim).
+  In a heavy moment the layer comes first and 4x stays; a step down follows only if the frames stay slow (10 frames later). A level comes back only once the layer is off.
+- **A fault found on the way, not in any build sent**: the layer's own depth surface shared the screen's memory; it now uses the off-screen scenes' (nothing is kept in either). No more video memory.
+- **Checked on the PC**: half_glow_test.sh without, with 2x and with 4x: the layer on against off, at most 0.88 of 255 apart on average and 0.22% of the 8x8 blocks over 8; sepia (new): 72 frames of random
+  colours, tints and strengths against the PSP's 5-bit arithmetic, all within the limits; shadow (with EX Revenge), painted, join, late, the address checker; captured frames with the layer forced on.
+- **The measurement, fixed before the test**: Replays 17, 20 and 23, the whole fight each, against test 380's log: the seconds with less than 4x must go down (10-19 s a time in 380) and the seconds
+  under 28 fps must not go up (Replay 17: 3). If they go up: the layer with multisampling off again, as in 380. In the log: "half-size glow: on in ... frames, with multisampling in ...".
+  The user's eye: the same story scene, an EX Revenge, the glow around characters.
+
+## Test 380 (the shadows of the models again: a dozen parts for each)
+
+Made on test 379, which the user had not reported on. Not a regeneration. No new program.
+
+- **The user**: the models' shadows back, with the tiny parts left out: limbs, and what hangs on a body, like capes.
+- **What 378 wasted**: a solid for each bone of each draw (up to 144 for a fighter of 93 draws), 14 points and 24 triangles each, for every fighter in view; six vertices of every draw read
+  each frame to see that it was the same.
+- **Now** (gxm_renderer.cpp, shadow_model_draw, choose_parts): all that hangs on one bone is one part, whichever draws it is in (their matrices are the same); the 12 with the longest
+  sides are chosen once for a model. Each frame only their points are moved (150-180 for a frame's fighters, 2,000 for one before), and each part's outline from above, a few corners, is
+  drawn with a soft edge. A draw without such a point costs a look at a list. Characters narrower than 64 pixels, things without bones and models in their first frames keep the game's
+  shapes. The rest as in test 379: 64x64 a shape, no blurring pass, twice as dark in fights.
+- **How like the model**: the softened silhouettes of captured fighters against those of all their triangles, 12 parts: 8-29% of the darkness lies elsewhere, 42% for one with a thin sash (the
+  part is a filled shape, the sash is not).
+- **The cost, counted on the PC** (cycles in the shadows' code on captured frames, the GPU's part left out), above the game's shapes alone: a map frame with 3 characters about a quarter
+  of test 378's, Replay 17 about a third. By 378's log that would be about 3 ms on the drawing thread near the teleports (12) and 1 ms in Replay 17 (3): estimates.
+- **Checked on the PC**: half_glow_test.sh ... shadow, with bodies of three parts again (80 frames without, with 2x and with 4x, 35 million pixels, at most 2 wrong in a frame), painted, join,
+  late, the address checker, real frames of the map and Replay 17.
+- **The measurement, as fixed for test 379**: Replay 17 with the profile: the GPU at most 27.2 ms and the drawing thread at most 25.5 ms on average; the map near the teleports without the
+  slowdown; the user's eye. Over it: test 379's shapes. In the log: "shadows: ... on the screen a frame, of ... parts".
+- **Result (log 4c2df019): kept.** Replay 17's fight: the GPU 26.83 ms (at most 27.2), the drawing thread 23.9 ms (at most 25.5; 377 25.5, 378 28.6), 29.86 fps, 3 seconds under 28.
+  The shadows 1.22 ms of GPU time (377 1.63, 378 2.39). The map: 30 fps from 47 to 90 s, the drawing thread 18-24 ms, with 2-4 shadows on the screen; the 6-7 of test 378's slow stretches
+  did not come up. No memory refused; EX Revenge leaves out 1-2 draws a frame again. Replay 20 was the second battle, not the first. Nothing said yet about the looks.
+
+## Test 379 (the shadows from the game's own shapes, soft, darker in fights; the EX Burst background; the copy's memory)
+
+Made on test 378. Not a regeneration. No new program (soft1 is deleted).
+
+- **Test 378's log** (D012.zip, f2bca6fb; the map, Replay 20 twice, Replay 17 with the profile, begun again at 519 s): Replay 17's fight at 29.50 fps, 18 seconds under 28 (377: 29.88 and
+  2); the GPU 27.56 ms on average, at most 27.2 wanted: **not met**; the drawing thread 28.6 ms (377: 25.5). **The solids are out, by the rule**: the game's own pieces take their place.
+- **The map's slowdown near the glowing teleports was the solids too**: with 6 or 7 bodies in view the drawing thread took 38-44 ms a frame (26-29 elsewhere), GPU 25-26. "comparing with the
+  batch" (where they were moved) and "entering a draw" (where they were drawn) went from 9% of its time to 35-40%. The estimate given to the user (well under 1 ms) was wrong by ten times.
+- **The shadows now** (gxm_renderer.cpp, "The fighters' shadows"): each of the game's pieces is an ellipse seen from above; it is drawn with a soft edge made of its own triangles (no
+  blurring pass), 64x64 for a shadow, and looked up as before, a pixel for 4x4 of the screen's. New every frame. No bones, no model, nothing done for a fighter's draws but the stencil's mark.
+- **Darker in fights**: twice the game's strength. A fight is told from the map by the round pieces of the map's things: in all 26 captured map frames, in none of the 11 of fights.
+- **The EX Burst's background stood still in Replay 20's first play**: the picture the game draws for it (0x095CD140) was noticed to change only at 307.15 s; 51 of its pictures were shown
+  (65-76 in older tests). Since test 354 such a texture was hashed in full only once a change had been found, which is looked for one frame in 32. Now a large 16-bit picture in rows is
+  hashed in full from its first use. half_glow_test.sh ... painted: 17 of 65 frames showed an older picture with test 378, none now.
+- **EX Revenge lost some draws in test 378**: its shadow pictures took 1.3 MB more of video memory, and the 4 MB for copies of a buffer read while drawn into was refused ("no memory for
+  d012_feedback"; 4-6 draws a frame left out, 1-2 in test 377). The shadows now take 0.5 MB (377: 0.75), and the copy goes to main memory if video memory is full.
+- **Checked on the PC**: half_glow_test.sh ... shadow (80 frames, 35 million pixels, at most 1 wrong in a frame), painted, join, late, the address checker, real frames of the map and Replay 17.
+- **The measurement, fixed before the test**: Replay 17 with the profile: the GPU at most 27.2 ms and the drawing thread at most 25.5 ms on average; the map near the teleports without the
+  slowdown; the user's eye: the shadows in a fight, Replay 20 as the first battle, an EX Revenge.
+
+## Test 378 (the shadows soft and drawn anew every frame; EX Revenge's grey stage back)
+
+Made on test 377. Not a regeneration. Two small programs are compiled at the first start (shade2, soft1; shade1 is deleted).
+
+- **Test 377's log** (D012.zip, c7395455; the map, Replay 17 twice, the second time with the profile, Replays 23 and 20): Replay 17's fight at 29.88 fps, 2 seconds under 28; the GPU
+  27.25 ms on average, at most 27.2 wanted: **not met, by 0.05**. The silhouettes 0.96 ms a frame, the shadows' picture 0.67. The depth reads back right on the console (4096 of 4096).
+- **The user**: the shadows are blocky, lag behind (a silhouette every second frame with two fighters), and their edges do not look soft. EX Revenge's stage is a flat grey; the EX Burst is right.
+- **EX Revenge**: a fault of test 375's shadows, in every build since. Its first draw puts the screen's picture, by a palette, into the shadows' buffer, over them. The shadows' code took it
+  for a shadow's draw it did not know and left it out (the log at 548 s says so), so EX Revenge's own pass never began, and the game's effect worked on an empty buffer: a white
+  stage, less a quarter. Such a draw now ends the shadows' part of the frame and goes on to EX Revenge's pass. Nothing else of it is changed.
+- **No model is drawn twice any more.** For the triangles of a part of a model that hang on one bone most, their farthest points in 14 directions are chosen once and joined into a closed
+  solid; each frame the points are moved as the vertices are, with their own bones' weights (gxm_renderer.cpp, shadow_solids). Counted on captured frames: 26 to 144 solids for a
+  fighter in place of 5,400 to 9,400 vertices, and from above nearly the same shape. So every fighter's silhouette is new every frame. A high-poly model costs hardly more.
+- **Soft edges**: all silhouettes lie in one picture; a second pass halves it and blurs it (about 0.28 of the game's units from dark to light, a seventh of a fighter's height).
+- **Less blocky**: the shadows' picture has a pixel for 2x2 of the screen's (4x4 before), and only where a silhouette can fall; one read of the silhouette for each instead of four.
+- **When a model appears** its solids are made over a few frames; until then it has the game's own pieces.
+- **Checked on the PC**: half_glow_test.sh ... shadow, now with EX Revenge's frames and shadows with soft edges: 80 frames without, with 2x and with 4x, 35 million pixels, at most 1 wrong
+  in a frame. join, late, the address checker, real frames of the map and Replay 17. Not covered: the programs as the console compiles them, and the cost.
+- **The measurement, as in test 377**: the user's eye, on the map, in a fight and in an EX Revenge; Replay 17 with the profile: the GPU at most 27.2 ms on average. Over it: the game's own
+  pieces in place of the solids, softened the same way. In the profile: "silhouettes", "softening" and "shadows"; in the log: "shadows: ... silhouettes of ... solids a frame".
+
+## Test 377 (shadows of the models themselves)
+
+Made on test 376. Not a regeneration. One small program is compiled at the first start (shade1; shadow1 and shadow2 are deleted). An earlier package with this number (the game's shapes in a
+quarter of the reads) was never built; this one takes its place.
+
+- **Test 376's log** (330f310f; the map, Replay 17 with the profile): the GPU 27.56 ms on average over the fight, test 375's 26.71 aligned the same way (its notes say 26.7): **+0.85,
+  at most +0.5 wanted: not met.** 29.84 fps and 4 seconds under 28 (375: 29.89 and 2). The stencil reads back right on the console (4096 of 4096), 4x held to the same place in the
+  fight. The shadows' picture took 2.19 ms a frame; the buffer 0x0CC000 1.35 ms less than in 375; the screen 0.14 more.
+- **Now** (gxm_renderer.cpp, "The fighters' shadows"): the game's solids are not drawn, only noted: who has a shadow, where, how dark, how far down. A fighter's own draws, which come after
+  them, are kept a second time, seen from straight above, and give a black silhouette of 128x128. Where the game lays its shadows on the screen, the screen's depth says where in the world
+  each point is, and the silhouette above it whether it is in the shadow. The darkness is the game's; the lowest fifth of the 5 units fades out.
+- **What keeps it cheap**: one fighter's silhouette a frame, in turns (in between it moves along with the fighter); only draws that write depth; nothing for shadows off the screen;
+  the fighter's vertices are read again, not made again; only the part of the screen under a shadow is worked on, at a pixel for 4x4.
+- **Without a body on the screen or without bones** (things on the map): the outlines of the game's own pieces, kept while they stay the same.
+- **Effects have none**, as in the game: it draws no solids for them.
+- **Checked on the PC**: half_glow_test.sh ... shadow is new: a floor, platforms, up to four moving fighters and a ring, against a picture worked out from their places: 80 frames without,
+  with 2x and with 4x, 35 million pixels, at most 1 wrong in a frame. join, late, the address checker, and real frames of the map and Replay 17 (half_glow_test.sh ... replay). The shadows
+  lie under the feet there; captured fights hold no stage, so a fight's floor has not been seen. Not covered: the program as the console compiles it, and its cost.
+- **The measurement, fixed before the test**: the user's eye, on the map and in a fight; Replay 17 with the profile: the GPU at most 27.2 ms on average (test 375: 26.7). Over it: the game's
+  own pieces in place of the silhouettes, the rest stays. In the profile: "silhouette" and "shadows"; in the log: "shadows: ... silhouettes of ... batches a frame".
+
+## Test 376 (the shadows softened as on the PSP)
+
+Made on test 375. Not a regeneration. One small program is compiled at the first start.
+
+- **Test 375's log** (b4033703; the map, Replay 17 with the profile). **Kept**: the GPU 26.7 ms on average over the fight against test 374's 28.9 (at least 1 lower wanted), 29.89 fps,
+  2 seconds under 28. Every volume was known: 20 a frame in the fight, 88 on the map; no "not known" line.
+- **The user, against the game on a PSP bubble**: the shadows are there on the PSP and have that shape, but were too hard and too dark here. The game's shrinking averages 2x2 of
+  the PSP's pixels, and its stretching blends those: thin parts lose much of their grey, which test 375 left out.
+- **Now as on the PSP** (gxm_renderer.cpp, ShadowPicture): the volumes write no colour; each leaves its grey in the stencil (6 bits; the later of two stays, as in the
+  game's buffer). When the screen's scene has ended, which it does right after for another effect, 4x4 of the screen's pixels at a time are averaged from the
+  stencil into a picture of 240x136, only where the volumes are; the screen's next scene takes it off, stretched, but for the fighters.
+  - What the game draws between its quads and that point (a few added glows) has the shadow taken off after instead of before: the same sum.
+- **The stencil read as a texture**: at the start a square of a known grey is drawn, averaged and looked at ("shadows: the stencil read back from tiles: 4096 of 4096
+  right"). If tiles cannot be read, the screen's depth is laid out in rows, which test 263 found right on the console and test 171 no slower. If neither, no shadows, and
+  the log says so.
+- **The off-screen scene of one black quad** (test 375's log: 1.95 ms at the frame's start) goes with the draw after it again: the screen's scene is given to the GPU
+  before the open buffer's.
+- **Checked on the PC**: half_glow_test.sh ... shadow, now with the shrinking and stretching in what it compares with: 200 frames without, 60 with 2x and 80 with 4x, within 2
+  of 255; join and late as before. Not covered: the program as the console compiles it.
+- **The measurement, fixed before the test**: the user's eye against the PSP bubble; Replay 17 with the profile: the GPU at most 0.5 ms above test 375's 26.7.
+
+## Test 375 (the fighters' shadows drawn, in place of 3 ms of nothing; one anti-aliasing switch, 4x)
+
+Made on test 374. Not a regeneration.
+
+- **What this renderer has called "the outlines" (0x040CC000) are the fighters' shadows, and they never showed.** They are shadow volumes: each part of a body has a
+  plain solid, drawn twice (draw logs of tests 327 and 346): its far side sets the stencil where the stage hides it, its near side is grey where that
+  is set. On the PSP the buffer shares the screen's depth, and the GE's stencil is the frame buffer's alpha. Here the buffer had an empty depth of its own (GXM's
+  background, 1.0, which nothing is in front of) and there was no stencil: it stayed black. It was still cleared, shrunk and taken off the screen every frame.
+- **Now** (gxm_renderer.cpp, Shadows): the volumes go into the screen's own scene, against its depth, with GXM's stencil; the grey comes off at once (a quarter, as
+  the game's quads have it: 0x3F of 255, read from them). The buffer's clear, its shrinking (two scenes a frame) and the four quads over the screen are left
+  out.
+  - Not on the fighters, as on the PSP: the game marks them in the stencil as it draws them, and so does this (only while there are shadows).
+  - Two parts of a body do not darken twice. Where parts of different greys lie over each other the first counts, on the PSP the last.
+  - The edges are sharp (multisampled). The PSP's are softened by the shrinking.
+  - A kind of draw in that buffer that is not known is left out and said in the log ("shadows: ... not known").
+- **Expected**: in test 374's log the buffer's two scenes took about 2.3 ms on the GPU, and the quads read half a million pixels besides. The third scene on it (the screen
+  shrunk to 30x17, 0.9 ms) is another effect's and stays.
+- **Checked on the PC**: half_glow_test.sh FRAMES SEED SAMPLES shadow (new; the software GXM has a stencil now): made-up stages, fighters and volumes, against what the PSP
+  makes of them worked out pixel by pixel: 250 frames without and 100 with 4x, right (but for the seams of that GXM's own triangles). Test 374's renderer fails
+  it: no shadow in any. Two planted faults (fighters not left out; parts darkening twice) fail. join and late as before. Not covered: draws whose
+  vertices the GPU does, which the game's volumes are, and how GXM's stencil behaves on the console.
+- **Test 374's log** (c366434b; Replay 17, Replay 23 and the map, 4x on). **Kept**: Replay 17's whole fight 29.90 fps, 1 second under 28 (at most 8 allowed),
+  the GPU 29.0 ms on average. 4x was off for about 14 s at the end of Replay 17 and twice for about 15 s in Replay 23 (29.71 fps).
+- **"Anti-aliasing" in place of "2x" and "4x anti-aliasing"**, on by default: 4x from the start, 2x or none while the GPU is behind. 2x alone is no longer a
+  choice; it is also what is used if 4x has no memory.
+- What the measuring costs: the GPU profile, while recording, 0.3-0.4 ms a frame of the game thread and 0.01-0.11 fps (Replay 17 with and without, tests 372 and
+  373, one run each), nothing otherwise. The counters' plugin: 18 system calls a frame, not measured.
+- **The measurement, fixed before the test**: Replay 17 once with the profile, anti-aliasing on, against test 374's run. The rewrite stays if the shadows look right and
+  the GPU is at least 1 ms lower on average over the fight, or 4x is on for longer.
+
+## Test 374 (4x multisampling has its memory)
+
+Made on test 373. Not a regeneration.
+
+- **Test 373's log** (53678732; Replay 17 three times: without the profile, with it and 2x off, with it and both switches on). Over the whole fight:
+
+  | | 370 | 372 | 373 | 373, profile | 373, 2x on |
+  |---|---|---|---|---|---|
+  | GPU, mean ms | 24.4 | 18.5 | - | 21.0 | 24.2 |
+  | drawing calls ("draw"), ms | 10.4 | 13.5 | 10.3 | 10.5 | 10.5 |
+  | fps | 29.86 | 29.70 | 29.89 | 29.88 | 29.88 |
+  | seconds under 28 | 4 | 7 | 2 | 4 | 3 |
+
+  - **4x never ran**: its depth buffer (8 MiB) was asked for in the menu, when about 3 MiB of video memory were left. The run was 2x all along.
+  - Both switches off: the drawing calls are back (10.5, at most 10.9 wanted); the GPU missed its rule (21.0, at most 20 wanted).
+  - **Correction to tests 372 and 373's notes**: the depth before the sky saved the GPU about 2.4 ms, not 0.3 (372 against 373, the same programs with and
+    without it), and the programs about 3.4, not 5.5. The estimate from one log's windows was wrong. It stays out: with it the fight had more slow seconds,
+    not fewer, and the GPU has the room.
+  - 2x costs 3 ms of GPU time in Replay 17 now and no fps.
+- **The 4x depth buffer is made at the start**, whether or not 4x is on, and the textures' memory is 36 MiB in place of 40: as much video memory in all as before.
+  Nothing is allocated when the switch is turned.
+- **Checked on the PC**: half_glow_test.sh at 4x, 2x and without: as test 373's.
+- **The measurement, fixed before the test**: Replay 17 once with both switches on and the profile over the whole fight, against test 373's run with both off (4 seconds
+  under 28 fps): 4x stays on the page with at most 8.
+
+## Test 373 (the depth before the sky out, the new programs shipped, 4x multisampling where there is room)
+
+Made on test 372. Not a regeneration.
+
+- **Test 372's log** (2x off; the map, then Replay 17 twice, the second time with the profile). Over the whole fight, lined up by the game thread's time:
+
+  | | 370 | 371 | 372 | 372, profile |
+  |---|---|---|---|---|
+  | GPU, mean ms | 24.4 | 19.2 | - | 18.5 |
+  | drawing calls ("draw"), ms | 10.4 | 16.9 | 13.3 | 13.5 |
+  | fps | 29.86 | 29.02 | 29.81 | 29.70 |
+  | seconds under 28 | 4 | 31 | 4 | 7 |
+
+  - **Ahead missed its rule** (at most 1.5 ms more drawing than 370, at most 4 seconds under 28) **and is out**: 2.8 ms a frame on the drawing thread. Of the GPU's 5.8 ms
+    gain it has about 0.3 (+-0.2; from the 26 five-second windows, by what it covered in each); with it at rest the gain was 4.4.
+  - **The programs are the gain** (about 5.5 ms) **and stay.** 21 of 23 came out shorter: 186 -> 138 instructions in all.
+  - What is left under 28 fps in Replay 17 is mostly the game thread's (33-40 ms in those seconds).
+- **The new programs come with the build** (vita/shaders_embedded, compiled on the console by test 372's first start): nothing is compiled at the
+  first start. The first of the two ways was never longer than the second, so there is one source again (kFragmentSourceHalf). Tests 371 and
+  372's files are removed from ux0:data/D012/shaders.
+- **"4x anti-aliasing"**, a new switch under "2x anti-aliasing", off by default. With both on: 4x, down to 2x after two slow frames close together, and to none if it
+  is still slow; up a step after 150 frames in a row without one, later each time it does not hold (up to 1800). With it off, 2x works as it did
+  (the same in 3 million made-up frames). Its depth buffer is 8 MiB of video memory in place of 4, made when it is first chosen.
+- **Checked on the PC**: half_glow_test.sh ... join, 2x and 4x now held on through the test's slow frames (until now they were off for most of it): 5 seeds at 2x and 4x the same but for edges,
+  which differ by at most 8 of 255 where a scene ends (each end averages the samples), and seed 8 without the same bit for bit. 4x against
+  none: over 8 of 255 apart only on edges. The one source against test 372's first way: the same text for 30 variants.
+- **The measurement, fixed before the test**: Replay 17 twice, with the profile over the whole fight: both switches off, then both on.
+  - Off: the drawing calls back within 0.5 ms of 370's 10.4, the GPU at most 20 ms on average.
+  - On: 4x stays on the page if it has at most 4 more seconds under 28 fps than the run with both off, and nothing looks wrong.
+
+## Test 372 (371's sky without its cost on the CPU, and all the half-precision programs rewritten)
+
+Made on test 371. Not a regeneration. The first start compiles 46 small programs once.
+
+- **Test 371's log** (b977fa70; Replay 17 once, the whole fight, and the map). **The GPU got faster, the frame rate dropped**: the GPU's mean over the fight went
+  from 24.2 to 19.5 ms, but the drawing thread's from 8.7 to 17.8 ms a frame. 29.86 -> 29.02 fps, seconds under 28: 4 -> 31, slowest 23.7. The cause is not the programs
+  but Ahead's own work: it put up to 16,000 vertices a frame through the draw's transform on that thread, on the map too, where it gained next to nothing.
+- **Ahead without looking at vertices** (gxm_renderer.cpp, AheadMesh): a model's triangles are kept in runs of 16 with the box around each, made once per
+  model that stays in the vertex pool (at most 3000 new vertices a frame). A frame then tests boxes. Only the see-through layers' runs on the screen, and
+  opaque runs that go through the eye's plane (a floor under the camera; at most 1000 triangles a frame), are looked at by triangle.
+- **It rests where it doesn't pay**: after 30 frames in a row with under 50,000 pixels put ahead, 120 frames without.
+- **All 23 half-precision fragment programs written again** (kFragmentSourceLean), in place of test 371's four: half precision throughout, no
+  separate alpha put back after each step. Each is compiled two ways and the one with the fewest instructions taken, the old one if neither is
+  shorter. The log says how many each has. Test 371's own files are removed from ux0.
+- The log line "screen passes" also says how long Ahead takes a frame and how often it rested.
+- **Checked on the PC**:
+  - Against test 371's own code on a made-up sky and stage (16,044 vertices), draws with their transform as the GPU gets it: from 4000 random cameras the same nearest
+    depth each time, and of 4.8 million triangles put ahead none that isn't in front. It takes a seventh of the time.
+  - half_glow_test.sh: 7 seeds, without and with 2x, join, join glow and late: each picture the same bit for bit; with the box test loosened it fails.
+  - The new programs' source run as C++ against the old one's: 35 variants, 200,000 random inputs each, the same (in full precision). Not covered:
+    how they compile and what half precision does to them, which only the console shows.
+- **The measurement, fixed before the test**: Replay 17 once, "2x anti-aliasing" off, the profile over the whole fight, then the map for a minute. Against test 370's
+  log over the whole fight: the drawing thread at most 1.5 ms above its 8.7, no more than its 4 seconds under 28 fps, the GPU at most 20 ms on average, and nothing looks
+  wrong. If the drawing thread or the seconds miss, Ahead goes out.
+
+## Test 371 (the sky: not shaded where the stage covers it, and shorter programs)
+
+Made on test 370. Not a regeneration. The first start compiles 8 small programs (about half a second each, once).
+
+- **Test 370's log** (e4b7d434; Replay 17 once, 2x off, the whole fight recorded). **Kept**: over 125-155 s into the fight, every frame, 24.5 ms on the GPU,
+  against 25.9 / 26.3 / 26.7 for test 369's runs with it on (1.8 lower on average, 1 wanted) and 28.2 for the one without.
+  - Whole fight: 21-28 ms, 30-31 in the heaviest five seconds; 29.86 fps, 4 seconds under 28.
+  - The screen's depth is loaded once and stored once a frame (was five trips); about 8 batches a frame unseen; the kept picture is drawn in about a third
+    of the frames.
+- **Where the sky's 10 ms go.** The shipped programs disassembled: the GPU's time for a full screen is the number of its program's instructions (16 for the sky, plus
+  the blend: 5 ns a pixel; the outlines' 2: 1 ns). And the game draws its sky first, three see-through layers over the whole screen, then the stage
+  over it, so what the stage covers was shaded for nothing.
+- **The stage's depth before the sky** (gxm_renderer.cpp, Ahead): the triangles of opaque draws that come after the sky are put before it in the screen's
+  list, without fragments (only their depth). The GPU then leaves the sky's pixels under them out before it shades them; the stage is drawn in its
+  place as before.
+  - The picture is the same as long as such a triangle is nearer than everything see-through that wrote depth before it. That is looked at for each
+    triangle, each frame, on the drawing thread, with the draw's own transform; those that are not are left where they were. Skinned
+    draws are not looked at, and after a see-through one of those nothing more is done in that scene.
+  - They lie a quarter of a PSP depth step further away, so that a rounding cannot hide the stage behind its own depth.
+- **Shorter programs** for the four commonest (textured, colours doubled; with and without fog, with and without alpha test): the vertex colour in half precision
+  from the start, and no putting the alpha back after each step. Written two ways; the one that compiles to fewer instructions is taken, and the old
+  one if neither is shorter. The log says how many each has.
+- The log line "screen passes" says how many draws, triangles and pixels went ahead, and how many triangles were not in front.
+- **Checked on the PC**: half_glow_test.sh ... join, now with see-through layers behind everything and opaque things over them, some of them behind: 14 seeds, each
+  picture the same bit for bit; without the test for "in front" it fails. Not covered: draws whose vertices the GPU does (their transform is the one
+  the GPU profile's pixel count has used), and the new programs, which only the console can compile.
+- **The measurement, fixed before the test**: as in test 370 (Replay 17 once, "2x anti-aliasing" off, the profile over the whole fight), every frame's
+  GPU time over the whole fight against test 370's log at the same moments. It stays if that is at least 1.5 ms lower and nothing looks wrong.
+
+## Test 370 (depth only where it is looked at, no pictures nobody reads, the GPU profile for a whole fight)
+
+Made on test 369. Not a regeneration.
+
+- **The screen's depth** (gxm_renderer.cpp, settle_depth): every screen scene stored it and every one but the first loaded it, whether or not anything looked
+  at it. Test 369's profiles have five such trips a frame with three screen scenes. Now a scene's batches are known when it goes to the GPU: the
+  depth is loaded only if one looks at it before the whole of it is cleared (the HUD's scene starts with such a clear), and stored only if it changed
+  and the frame goes on. The guess by the last 60 frames is gone (what is left of it, State::split, only says whether the glow layer may be used).
+  Batches that write no colour and whose depth nothing looks at are left out.
+- **The 256x128 picture of the screen** (0x1A2000, 0x166000): the game keeps one each frame before the HUD, for effects that bend what is behind them, which read
+  the last frame's. It was drawn for 60 frames after each read, and breaks the screen's scene in two. Now for 3, and when an effect starts reading it
+  again after that, it is drawn then, from the last frame's picture (with the HUD in it, for that one frame). Only for buffers of at most 4 draws a frame.
+- The outline's strips on 512x288 (4 pixels around instead of 8).
+- **"Fewer, smaller passes" is out of the settings**, always on.
+- **"Record GPU profile"** goes on until it is chosen again, 5 minutes at most (was 40 s), with a probe frame every 4 s (was 2), and ends with one line for
+  the whole recording: frames, their mean GPU time, how many over 33.3 and 40 ms.
+- The log line "screen passes" has the depth's loads and stores, the batches left out and the pictures left out and drawn late.
+- **Checked on the PC**: half_glow_test.sh ... join with depth clears of the whole screen and parts of it, once and twice, 13 seeds without or with 2x, each picture the same bit for
+  bit; ... late: the kept picture drawn always against only when read, the same; planted faults (no late picture; depth clears left out though
+  something looks) fail.
+- **The measurement, fixed before the test**: Replay 17 once, "2x anti-aliasing" off, the GPU profile from the fight's start to its end. Compared with test
+  369's log over the same moments of the fight (the "[gpu] per frame" averages of its last 30 seconds, 24.7 / 27.5 / 27.8 / 34.2 / 25.5 / 19.1 ms, lined up
+  by the game thread's time): it stays if they are at least 1 ms lower on average and nothing looks wrong. The whole recording is the base for
+  step 5.
+
+## Test 369 (the outline copy gone, off-screen scenes their own size, settled settings out)
+
+Made on test 368. Not a regeneration.
+
+- **Test 368's log** (f0a0d143; Replay 17 with "Screen in fewer passes" on, off, on; the last three GPU profiles). **Missed**: the median of the probe
+  frames' GPU time is 24.4 / 25.7 / 26.4 ms, at least 1.5 lower wanted in both runs with it on.
+
+  | | on | off | on |
+  |---|---|---|---|
+  | median, ms | 24.4 | 25.7 | 26.4 |
+  | most (Holy), ms | 40.4 | 42.2 | 40.9 |
+  | slowest seconds of Holy, fps | 24.3-25.0 | 23.6-24.8 | 24.5-25.8 |
+
+  - Passes went from about 5 to 3, but the outline buffer's copy took 1.7-2.0 ms against 0.9, and its scene of two draws 0.9-1.0 against 0.3.
+  - Not like for like: 2x multisampling (2-3 ms) was on for most of both runs with it and off for most of the one without.
+  - It stays for one more test, because what took longer is what this test removes, and that is built on it.
+- **No copy of the outline buffer** (gxm_renderer.cpp, swap_memory): the game shrinks 0x040CC000 (480x272) into its own corner in four strips, which read
+  what they draw over. Until now the whole buffer was copied first (1024x544) and the strips read the copy. Now the buffer goes on in the copy's
+  memory, and what it held is the copy.
+  - Only what was drawn since is in the new memory (Offscreen::valid). A draw that needs more gets it from the old memory first (complete): all of
+    it, or, when a filter reads a little past the edge, 8 pixels around. The next frame's clear makes the buffer whole again.
+  - Only for a 2D draw that covers its rectangle whatever was there (no blending, tests or masks), and not while something larger is copied
+    to that memory (60 frames after it): those buffers are copied as before.
+- **Off-screen scenes on targets of their size** (BufferScene): an off-screen scene's batches are kept until it is left, so what it reaches is known. A 2D
+  draw reaches as far as its vertices, not its scissor. The strips go on 512x288 (a new target) instead of 1024x544, the scene of two draws (the screen shrunk
+  to 30x17) on 128x128.
+- Both behind the setting of test 368, now "Fewer, smaller passes" (on at every start). The log line "screen passes" also counts the buffers read
+  while drawn into: in other memory, edges, completed, copied.
+- **Settings out**, their "on" fixed: "Opaque by texels" (kept since 353), "Half-size glow" (363), "Bypass: bone runs" (348), "Model packets" (358). Left on
+  the pages: 2x anti-aliasing, Fewer, smaller passes (until it is measured), Full speed clocks, Cross confirms, Identical costumes, the overworld camera's two,
+  and, for developers, Hand-written functions (tells whether a fault is a rewrite's). At the next regeneration the natives' checks of the two bypass
+  switches go too (d012_matrix_bypass.hpp, d012_native_draw.hpp), with 0x08894B64's hand-written form.
+- **Checked on the PC**: half_glow_test.sh ... join, now with the fight's own shrinking and what follows it, draws into and over the edge of the shrunk
+  part, the tiny scene, the screen read into itself, and each buffer shown whole at the end: 14 seeds without or with 2x, on against off the same bit for bit;
+  on one of them the same pictures as test 368's renderer; two planted faults (nothing completed; the copy's memory reused under the held draws) fail it. Draws whose
+  vertices the GPU does are not in that test. VitaSDK's compiler passes the renderer, the platform and the camera files.
+- **The measurement, fixed before the test**: "2x anti-aliasing" off for the whole session. Replay 17 with "Fewer, smaller passes" on, off, on, "Record
+  GPU profile" started about 2 minutes after choosing the replay. Counted: the probe frames from 125 to 155 s after the battle is installed (Holy is
+  at 139-146). It stays if their median GPU time is at least 1.5 ms lower in both runs with it on than in the one without, and the game shows no new
+  fault. Otherwise all of it goes, test 368's part included.
+
+- **Test 369's log** (4f827c44; Replay 17 on, off, on, on; 2x off throughout; profiles started at different moments, lined up by the game thread's time each
+  second: the fight's clock agrees to 0.6-0.8 ms of it). **By the rule: missed.** Median of the probe frames 125-155 s into the fight 26.1 / 27.1 / 25.0 /
+  26.6 ms: 1.0, 2.1 and 0.5 lower, 1.5 wanted in each.
+  - The rule was a poor one: a probe frame every 2 s, so 13-15 of them, at other moments in each run, and the median lies between the fight (26-30) and
+    its end (19-22). The GPU time of every frame of the same stretch (about 730 a run; not what the rule named): 2.3, 1.8 and 2.4 ms lower.
+  - Slowest second 25.5 / 23.6 / 25.8 / 25.5 fps. The screen's scenes 20.4-21.4 ms against 23.5, the copy 0 against 1.2, the outline buffer's 3.7-4.0
+    against 2.6 (they take longer at the frame's start).
+  - The copy's strips drew on 512x512, not 512x288: complete's 8 pixels are too many (146 rows); 4 fit.
+  - **Kept** (the user), and its switch is out.
+  - Over the whole fight (all but the profiles have no GPU time) the frame rate is 29.82 / 29.74 / 29.78 / 29.81: both hold 30 but for 4-6 seconds, of which one or
+    two are the game thread's (38 ms) and three the GPU's.
+
+## Test 368 (the screen in fewer passes: the pipeline rewrite's first step)
+
+Made on test 367. Not a regeneration.
+
+- **Test 367's log** (b61fa404; the map with 2x on, off, on, off, on; Replays 23 and 17 once each).
+  - The map holds 30 fps either way; "to drawn" 4-6 ms with 2x, 3-5 without (under 25 wanted).
+  - Replay 23: 10 seconds of the fight under 28 fps (at most 14 wanted). **Replay 17: 9, at most 8 wanted: missed by one.** Two of the nine are at a
+    switch off (454.8 and 488.0 s); in the others 2x was off already or the game thread was the limit. Holy's orbs up close: 23.2 fps at the least in
+    Replay 17 and 24.5 in Replay 23, as without 2x. The user: keep it on.
+  - 2x was on for about half of each fight. Twice it came back for less than a second (497.2 and 541.9 s).
+  - Startup (the user: longer? then: maybe not): not in the log. The game starts at 5.6 s (5.7-6.1 in tests 363-366), the autosave message comes at 10.6 s
+    (10.6-11.3).
+
+- **Why**: the game leaves the screen several times a frame to draw into a buffer of its own. By the draw logs (test 323) and GPU profiles (352,
+  356, 363) a fight's frame is: stage and characters; [characters' outlines into 0x040CC000]; the characters' last parts; [that buffer
+  shrunk, from a copy of it]; the outlines taken off the screen; [the screen shrunk to 30x17]; effects; [the screen into 256x128]; HUD.
+  Each return is a scene of its own, which stores the screen's colour and depth and loads them again (0.5-1 ms with next to nothing in it, and twice
+  the depth with 2x multisampling). Only the last two need the screen as drawn so far.
+- **What** (gxm_renderer.cpp, ScreenList): the screen's batches are kept in a list instead of going to GXM. An off-screen buffer's scene is drawn at once,
+  before them. The list goes out as one scene when something reads the screen, when a buffer (or the copy) that it reads is about to change, when the glow
+  layer or EX Revenge's pass needs it, and at the flip. In a fight 4-5 screen scenes should become 2-3.
+  - Uniform values are written into the frame's own memory (the end of the index buffer) instead of GXM's ring, since the draw comes later.
+    The same values in a row are written once, across scenes too.
+  - The depth moves for ties count the game's passes as before, so the picture is the same.
+  - The GPU starts a frame later: "to drawn" will be longer in the log even where nothing is slower.
+- "Screen in fewer passes" in the settings (on at every start), and a log line: "screen passes: N in the game's frame, N given to the GPU".
+- **Checked on the PC**: half_glow_test.sh FRAMES SEED SAMPLES join: frames with buffers drawn, read, blurred into themselves and laid over the
+  screen in any order, on against off, without and with 2x: every picture the same, bit for bit; a planted fault (a buffer changed
+  under the list) fails it. The draws whose vertices the GPU does are not in that test.
+- **The measurement, fixed before the test** (changed before any run: the first form took the fight's first 40 seconds, which Holy is not in):
+  Replay 17 with it on, off and on, "Record GPU profile" (40 s) started about 2 minutes after the replay is chosen. Holy's orbs are up close
+  139-146 s after the battle is installed (tests 364-367's logs). It stays if the median of the probe frames' GPU time is at least 1.5 ms lower in
+  both runs with it on than in the one without, and the game shows no new fault. Looked at besides: the slowest seconds during Holy.
+
+## Test 367 (2x multisampling everywhere, off by itself while the GPU is behind)
+
+Made on test 366. Not a regeneration.
+
+- **Test 366's log** (e3c2c3d7; Replay 17 with 2x multisampling, then without; Replay 23 the same). **Missed in Replay 17** (at most 14
+  seconds under 28 fps wanted, 16 in Replay 23). The user: 2x looks fine.
+
+  | | 17, 2x | 17, off | 23, 2x | 23, off |
+  |---|---|---|---|---|
+  | seconds under 28 fps | 18 of 139 | 5 of 140 | 15 of 76 | 11 of 76 |
+  | seconds with a frame over 50 ms | 32 | 16 | 13 | 7 |
+  | slowest second, fps | 17.8 | 23.2 | 18.6 | 24.2 |
+  | mean fps | 29.3 | 29.7 | 28.7 | 29.4 |
+
+  Most of the difference is in the moments with much glow; between them both hold 30.
+- **The maps had lost their multisampling.** Their frames are split into several screen scenes like a battle's, and test 114 took 4x out of all
+  such frames because Replay 17 had slowed down; the map was not looked at. Every map since had none, while the README said "outside
+  battles".
+- **2x everywhere** (the user's idea): maps, battles, menus. 4x is out, and with it the second setting. "2x anti-aliasing" (render.msaa) is
+  the one setting. The depth buffer is half as large: 4 MB of video memory free, where two 1 MB off-screen buffers did not fit before.
+- **Off by itself while the GPU is behind** (msaa_has_room): from two slow frames close together on (the half-size glow layer's rule: over 36
+  ms, and drawn over 30 ms after the flip), until 150 frames in a row (5 s) were not. Slow again within 300 frames of coming back: twice as
+  long, up to a minute. The glow layer works as in test 364 then; its shape for 2x is out.
+  - The switch no longer waits for the GPU to finish, and programs are made for both kinds at once, so that it costs no frame.
+- **Checked on the PC**: half_glow_test.sh with 2x (the slow frames turn it off) and without: at most 0.73 of 255 apart, 0 misuses of GXM.
+  msaa_has_room on made-up frame times: stays on through single slow frames; a load that is slow only with 2x gets it 13 frames in 6,000.
+- **The measurement, fixed before the test**: the map for a minute, Replays 17 and 23 once each. 2x stays on by default if the seconds under 28
+  fps come to at most 8 in Replay 17 (5 without) and 14 in Replay 23 (11 without), and "to drawn" on the map stays under 25 ms.
+
+## Test 366 (2x multisampling in battles; the glow layer's weights back)
+
+Made on test 365. Not a regeneration.
+
+- **Test 365's log** (5b35bd0a; Replays 23 and 17, once each; the user: "almost", and the camera was very close in Replay 17's last Holy, so
+  that end is heavier than in test 364's log).
+  - **The music's reads**: fixed. sceIoReadAsync is gone from [hle-time] in the fights but for one line (0.27 ms). Seconds with a frame over 50
+    ms: Replay 17 19 of 146 (39 of 119), Replay 23 12 of 81 (18 of 70). The sound ran dry only while a replay loads, as before.
+  - **The layer's new weights: missed.** "To drawn" at the end 69.6 ms in Replay 23 and 44.6 in Replay 17 (at most 40 wanted; 47.0 and
+    43.9 before). The layer took 19 of 23.5 screens of glow in Replay 23, and the slowest seconds are still 24.7-24.9 fps. Test 364's weights and
+    thresholds are back, and the log line's screens are out.
+  - **0x08894B64 by hand: missed.** 0.19 ms a frame over the two fights (at most 0.15 wanted; the same two in test 364's log: 0.24). It
+    goes with the next regeneration.
+- **2x multisampling in battles** (the user: to see how it is). Battles had none: their frames are split into several screen scenes, and each
+  split stores and loads the depth of every sample. Now they get 2x; outside battles 4x as before.
+  - Settings: "2x anti-aliasing in battles", on. It can be changed in a fight, from the next frame.
+  - The half-size glow layer works with it: 2x keeps two depth samples a pixel, one above the other, so the layer is 480x544 there
+    (480x272 without) and loads the screen's depth as it is. It saves half of the glow's pixels then, not three quarters.
+  - Off-screen buffers' draws use programs without multisampling, as those buffers have none (before, they got the screen's).
+- **Checked on the PC**: half_glow_test.sh, now with either kind: 2x at most 0.68 of 255 apart, without 0.73, 0 misuses of GXM.
+- **The measurement, fixed before the test**: how it looks is the user's call. For the speed, Replays 17 and 23 once each: it stays on as the
+  default if the seconds under 28 fps come to at most 14 in Replay 17 (10 of 146 in test 365) and 16 in Replay 23 (12 of 81).
+
+## Test 365 (Terra's Holy: the glow layer, the music's reads, the stage's view test)
+
+Made on test 364. A REGENERATION.
+
+- **Test 364's log** (29a550d0; the map, Replays 20, 17 and 23, once each). Rule met, **the vector code stays**: Replay 17's game thread
+  28.7 ms a frame (at most 29.7 wanted, 30.7 before), Replay 23's 30.3 (at most 31.7, 31.7 before). 5-second windows over 33 ms:
+  Replay 17 2 of 29 (9 of 28 before), Replay 23 3 of 15 (5 of 16). The map 30.1 ms, none over 33.
+- **What is left** (the user: slow when Terra does Holy). In Replay 17 it is two things in a row:
+  - 250-251 s, 24-26 fps: the game thread, 39-40 ms.
+  - 255-258 s, 23-24 fps: the GPU ("to drawn" 43.9 ms), Holy's five orbs right in front of the camera, their glow
+    over the whole screen. Replay 23 ends the same way (45.7-47.0 ms). In tests 352 and 356's profiles that effect paints 14-18 million pixels, 28-32
+    ms of a 50-60 ms frame.
+- **The glow layer took only part of it**: 1.3-1.8 layers a frame, nearly all ended early. Replay 17's draw log (test 323) shows why: among
+  the effect's own sprites are two that subtract, which the layer can't hold (it has no negative colours). Each ends it, and what came after was often judged too
+  little for another: the weight was half the box around a draw, so a mesh folded over itself several times counted once.
+  - gxm_renderer.cpp, layer_weight: the triangles' own areas on the screen, overlapping ones each time (eight of a mesh's stand for
+    all). With that the least worth a layer is 220 (64ths of a screen; 330 before) and 400 where the screen's scene must be split (600);
+    a run taken last frame stays in down to three quarters of it.
+  - The log's "half-size glow" line says how many screens of glow a frame has and how many the layer took.
+  - half_glow_test: subtracting sprites among the glow, and every frame drawn twice (the layer goes by the frame before): at most 0.92 of
+    255 apart.
+- **The music's reads stopped the game**: about two sceIoReadAsync calls of 24 KiB every 5 seconds in a fight, each done in place with every guest
+  thread held, 10-55 ms each (0.19-0.78 ms a frame on average; about 109 ms of the 5 seconds with Holy). In Replay 17 39 of 119 seconds have a frame over
+  50 ms. hle_io.cpp: an asynchronous read of the disc now always goes to the reading thread, whatever its size, as those over 64 KB did.
+- **0x08894B64 by hand** (d012_native_visible.hpp): which stage parts are in view, five planes against each part's box; 0.33 ms a frame
+  in fights, 0.85 around Holy. All planes at once instead of one by one through the VFPU's registers. visible_test: 2.2 million boxes on x86
+  and 0.4 million on ARM (qemu) against the generated code, 0 different.
+- **The measurement, fixed before the test**: Replays 17 and 23, once each, watched to the end.
+  - The layer's new weights stay if "to drawn" in the slowest window at the end is at most 40 ms in both (43.9 and 47.0 in 364).
+  - 0x08894B64 stays if its [hot] share comes to at most 0.15 ms a frame over the two fights (0.33).
+  - The reads: sceIoReadAsync in [hle-time] near 0; seconds with a frame over 50 ms counted against 39 of 119 and 18 of 70. A fix, so it stays
+    unless something breaks.
+
+## Test 364 (the game's vector code: whole registers at once)
+
+Made on test 363. A REGENERATION.
+
+- **Test 363's log** (1cb084d2; Replay 20 sharp on, off, on, then Replays 20, 23 and 17):
+  - The heaviest 5 seconds of the EX finish: 34.2 / 34.2 / 34.0 ms on the GPU (at most 36.5 wanted): **the glow layer stays**.
+  - Plain edges are not faster: **sharp edges stay**; the depth copy, its shader and the "Sharp glow edges" setting are out.
+  - The sky's median 10.35 ms (at most 9.2 wanted, 10.23 before): **the alpha test without discard is out**.
+  - The layer went off and on inside heavy stretches (a picture drawn in under 22 ms ended the moment, but it was drawn that fast
+    because of the layer), with 38-45 ms frames in between. Now a moment ends after 60 frames that opened no layer.
+- **The other slow moments are the game thread, not the GPU** (the user: effects other than the EX Burst still slow things down).
+  In the 12 slow 5-second windows game code takes 36.9 ms a frame (28.8 in ordinary ones), the list reader 17-27, drawing 20-32.
+  What grows most is the effect engine, 3.0 to 5.4 ms (up to 9.4), and in it the particles' updating: 0x08950C58, a rotation
+  matrix from three angles, 1.5 ms on average in the 13 windows with the most effects, 157 of its 193 instructions vector ones.
+- **The cause**: the generated code did the PSP's vector unit (VFPU) lane by lane through arrays on the stack. A 3x3 product was
+  112 instructions and two calls to memset (now 48 and none), a 16-byte load or store four words with an address each, a rotation two sines and two
+  cosines (each angle is used twice), and many operations looked at the prefixes first, with the code for one behind.
+- **The fix**, for all generated code, effects or not:
+  - PortableKit/include/psprecomp/vfpu_quads.hpp (new): the products, transforms, sums, scalings, minima and copies on whole NEON registers,
+    straight from the register file. The same multiplications and additions in the same order.
+  - PortableKit/tools/vfpu_quads.py (new; regenerate.sh runs it after inline_leaves.py): rewrites 5,310 loads, 3,225 stores and about
+    2,400 operations of the main program to those forms, and the battle's 326 loads and stores; about 2,100 products, transforms, dot
+    products and scalings take them without a rewrite. Two rotations about one angle share its
+    sine and cosine (newlib's sincosf: the same bits as its sinf and cosf for 38.5 million angles).
+  - A prefix is always set right before its operation. The script follows every way one can go; where none can be set, the 2,085
+    checks for one are gone. With all of it 0x08950C58 is 11.6 KB of Vita code instead of 34.7. Nine files of the battle overlay (data read as code) keep theirs.
+  - The hand-written model drawer and 0x088DBE64 use the same forms.
+- **Virtual functions** (the effect engine calls its operations through tables): 971 calls go straight to the function's entry in the
+  table direct calls use (invoke_indirect), no longer through the runtime's general path.
+- **Checked on the PC**:
+  - tests/vfpu_quads_test.py (new): every operation with the registers the game uses, NEON (qemu) against the plain code, 885 in all, NaNs
+    and infinities where no arithmetic is done: 0 different; two planted faults caught.
+  - difftest, old generated code against new, the effect engine's 7 tasks on 17 captured battle and map frames: 0 different.
+  - difftest, all 8,862 functions of the main program on random registers and a real memory snapshot: 7 differ when run on their own, and
+    the same 7 differ between two builds of the old code (-O1 and -O2; the values are NaNs' bits where they were looked at).
+  - The hand-written ones: the model drawer on captured models, the sprite lists (x86 and ARM): 0 different.
+  - half_glow_test.sh with the layer's new rule: at most 0.52 of 255 apart. Every generated file passes VitaSDK's compiler.
+- **The measurement, fixed before the test**: Replays 17, 23 and 20, once each, watched to the end. The change stays if Replay 17's game
+  thread takes at most 29.7 ms a frame over its fight ([cores] lines; 30.8 and 30.7 in tests 362 and 363) and Replay 23's no more than
+  31.7 (363). There is no setting: it is compiled in.
+
+## Test 363 (half-size glow: characters stay out of it)
+
+Made on test 362. Not a regeneration.
+
+- **Test 362's log** (5dd264b0; Replay 20 on, off, on, on): the heaviest 5 seconds 37.6 / 41.5 / 38.7 / 37.4 ms a frame on the GPU:
+  3.9, 2.8 and 4.1 under "off". The rule wanted 5, so it was missed. The lowest fps in the finish 24.6 / 18.1 / 25.5 / 24.1; the
+  user: "Works", but the glow comes over the character. Kept on that, with this fix, and measured again.
+- **The cause**: characters' see-through parts (hair, cloth: 183 blended draws that write depth, a scene of their own) went into the
+  layer. Their depth went into the layer's own copy, which is dropped when the layer is laid down; the glow after them was
+  tested against a screen without them. They were also drawn at half size (the rough edges in the pictures).
+- **The fix** (gxm_renderer.cpp): a draw that writes depth never goes into the layer. In three logs' probes none of the glow the
+  GPU makes vertices for writes any.
+- **The depth way**: 362 chose the copy (28.5 ms against 30.1 in its test at start; 71.2 on the screen). Now the screen's own depth
+  with 4 samples a pixel (edges at full resolution); both were right on the hardware (0 of 53,751 points wrong), so the check
+  and the timing at start are gone. "Sharp glow edges" off (not saved) takes the copy, to compare: real glow has many
+  thin triangles, which may cost more with 4 samples.
+- **Which draws are worth a layer**: by the part of the screen they cover, not their number. 362 spent a layer on 183 tiny draws
+  (2.8 ms for 0.02 million pixels) and left scenes of 13 million pixels in 73 draws on the screen.
+- **When**: two slow frames close together start it. Three in a row never came at 36 ms, where frames alternate between 33 and 50.
+- **Laying it down alone** (before something reads the screen; 3.6 ms with nothing else in the scene): without loading and storing
+  the depth. The layer's picture is in video memory when 12 MiB are free, else main memory as before; the log says which.
+- **The swirl** and anything else drawn from the screen's own picture stays at full size.
+- **The alpha test without discard**: GPU-vertex draws that only add or blend by their alpha and write no depth give a failed pixel
+  alpha 0, which leaves the screen as it was. Two of the EX sky's three layers are such draws. A few new shaders are compiled the
+  first time they are needed (about half a second each, once).
+- **The EX sky's layers cannot be merged** (from the disc): org97, org98 and org99 in general_archive/field/field.bin hold domes of
+  1,200, 1,200 and 1,488 vertices, one inside another, not one mesh drawn three times as the plan had it.
+- **Host test** (half_glow_test.sh): characters added; 362's fault put back fails it (28 of 255 apart, 57% of the picture's blocks
+  wrong). Both ways: at most 0.7 apart, 0.3% of blocks. It covers draws whose vertices the CPU makes.
+- **The measurement, fixed before the test**: Replay 20 three times with "Half-size glow" on and "Sharp glow edges" on, off, on; a GPU
+  profile about 25 s into each. (1) The heaviest 5 seconds of both sharp runs at most 36.5 ms (5 under 362's "off" run): the glow
+  layer passes its rule. (2) Sharp edges stay unless the run without them is at least 3 ms under both. (3) The sky (screen#1 with 4
+  draws in the probe frames; 9.4-11.1 ms in 362's log): the discard change stays if its median is at most 9.2 ms.
+
+## Test 362 (glow at half size, in one layer, for a whole screen scene)
+
+Made on test 360 (361's trimming is out). Not a regeneration.
+
+- **Why again** (the user): Replay 20's EX finish is held by one screen scene of 434-447 see-through draws, 17 million pixels, 36-37
+  ms of its 58. Tests 260-269's layer gained nothing because it took only the added glows: alpha-blended draws between them
+  had to go on the screen in order, so the layer was laid down up to 9 times a frame, and each time split a screen
+  scene (about 2.5 ms). Its missing arcs were never explained. A likely cause, from the code, not proven: the
+  screen's depth is stored only while depth-tested draws follow a split; with those in the layer, storing stopped,
+  and the layer read old depth until a hit's own effects started it again. Draws into the new layer count as such draws.
+- **gxm_renderer.cpp, the layer** (480x272): added, alpha-blended and fixed-factor draws, 3D ones and full-screen 2D flashes, all
+  in the game's order. Its colour is what the draws add; its alpha is how much of the screen behind stays (each draw
+  multiplies it by its destination factor). It is laid over the screen once, by the next screen scene's first draw, so
+  no scene is split for it. Off-screen passes in between do not end it: the next run of draws goes on in the same layer.
+  Not in it: the HUD (2D draws that do not cover the screen), subtracting and masked draws, draws under a scissor.
+  Anything that reads the screen, a block transfer and the flip lay it down first.
+- **Depth**: 4 samples a pixel at half size are as many as the screen's pixels, so the layer's scene loads the screen's
+  stored depth as it is; edges against characters stay at full resolution. If that does not work on the hardware: a
+  copy of the depth made by a full-screen pass (the read test 264 checked on the Vita).
+- **At start** both ways are checked (known depths drawn, laid down and compared with the right picture) and timed (48
+  full-screen glows, against the same on the screen); the faster right one is used, none if neither is. "[gxm] half-size
+  glow" lines. With the copy, depth that see-through draws write is lost when the layer is laid down.
+- **When**: after 3 frames in a row over 36 ms apart whose picture took over 30 ms from flip to drawn, until 30 in a row take
+  under 22 ms. Which scenes: each part of the frame is judged by the same part of the last frame (40 fitting draws,
+  or 200 where an open scene would have to be split). A wrong guess costs a split, never a wrong picture.
+- **Difference to expect**: softer glow in those moments; where glow already saturates the screen and something dark is blended
+  over it, the result is a little brighter (the screen clamps at white in between, the layer does not).
+- **Setting** "Half-size glow" (on; not saved). Every 150 frames a "half-size glow" line: layers, draws in them, times laid down,
+  what did not fit and why. The GPU profile names the scene "half-size layer".
+- **Host test** gpu/tests/half_glow_test.sh (new): the renderer itself over a small software GXM, frames of random draws, the setting off
+  against on. Both ways right, 52 random frames: at most 0.9 of 255 apart on average and 0.1% of 8x8 blocks over 8, no
+  GXM call out of place; four planted faults of four caught (coverage, a read of the screen without the layer, vertices
+  overwritten, a misfit drawn into it). Only draws whose vertices the CPU works out: it has no vertex programs.
+- VitaSDK -O3: the renderer and the settings compile, no new warnings.
+- **The measurement, fixed before the test**: Replay 20 three times, the setting on, off, on, a GPU profile (bottom right) started about
+  25 s into the fight so its 40 s hold the EX finish. From each run's "[gpu] per frame" lines the heaviest 5 seconds (test
+  361: 42.2 / 41.9 / 42.0 ms). Kept if both "on" runs are at least 5 ms under the "off" one and the user is fine with the look.
+
+## Test 361 (3D glow quads cut to the part that adds something)
+
+Made on test 360. Not a regeneration.
+
+- **Why**: at its heaviest a frame of Replay 20's EX Burst is 58-60 ms on the GPU, 36-37 of it one screen scene of about 440 glow
+  draws, 17 million pixels (test 356's profiles). trim_quad cuts 2D quads to the part of their texture that adds something;
+  3D quads were always drawn whole.
+- **PortableKit/host/gpu/glow_quad.hpp** (new): the outline (eight sides: a rectangle with its corners cut at 45 degrees) of
+  a texture's texels that can change a pixel, widened by the filter's reach, and a flat quad cut to it in its own plane,
+  before the transform, so perspective stays exact. For draws added by their alpha: texels whose alpha times brightest
+  channel is under half a step of 255 (doubled when the draw doubles) count as nothing; for alpha blending: alpha 0.
+- **gxm_renderer.cpp** (cut_glow, called by submit_draw): a blended textured draw on the screen that is one quad (strip or fan of
+  4), unlit, without fog, bones or texture generation, is cut; its vertices are then worked out by the drawing thread
+  (draw_prep.cpp prepare_polygon). Nothing left: not drawn. Over 95% left, bent, repeating, or with several colours:
+  drawn whole by the GPU as before. A texture's outlines are worked out once, one texture a frame.
+- **Setting** "Cut 3D glow quads" (on; not saved). A "[cut]" line with the per-frame lines: how many a frame were cut, the part of
+  their area kept, and why the others weren't.
+- **Host test** gpu/tests/glow_quad_test.sh: 60,000 random textures and quads in perspective, whole against cut, pixel by pixel:
+  0 failures (nothing left out that adds half a step, what is kept samples the same place); six planted faults caught.
+- VitaSDK -O3: the renderer, draw_prep and the settings compile, no new warnings.
+- **The measurement, fixed before the test**: Replay 20 three times, the setting on, off, on, a GPU profile (bottom right) started about 25 s
+  into the fight so its 40 s hold the EX finish. From each run's "[gpu] per frame" lines the heaviest 5 seconds (test 356: 41.8 /
+  41.9 / 42.0 ms). Kept if both "on" runs are at least 1 ms under the "off" one and the picture is the same.
+- **Result (log 34645f75)**: out by its rule. The heaviest 5 seconds of Replay 20's EX finish, on / off / on: 42.2 / 41.9 / 42.0 ms on the
+  GPU. In the finish it cut nothing: 220-300 draws a frame are not one quad (meshes, or several quads in one draw) and about
+  100 are quads its state test refused. In ordinary fighting 3-11 quads a frame were cut, to 86% of their area, the
+  least an eight-sided outline of a round glow leaves. Letting the refused quads in would at best take 14% off about a
+  quarter of the glow draws. Taken out of the tree; goes out with the next build.
+
+## Test 360 (the list reader's loop)
+
+Made on test 359, with its step 3 (bones as one block) taken out. A REGENERATION.
+
+- **The user: any way to make the list reader faster, and was the bypass wrong?** Whole captured frames (map, Replay 17:
+  their complete display lists) run through the real reader on the PC (callgrind): 4.0 million instructions a map frame
+  for 51 thousand words; about 26 a word went into the loop itself before the word did anything, and 26 a state
+  command into entering and leaving handle_command. Few cache misses (5 thousand a frame, 32 KiB cache), so it is
+  instructions. Of 14,459 state commands a frame, 9,521 write the value their register already holds (Replay 17: 8,886
+  of 13,260). Step 3 of the packets has no fault that the tests can find; why it saved so much less on the Vita than
+  counted on the PC is not known.
+- **ge_state.cpp, execute_list**:
+  - A word that writes the value already held is left out (kClassRepeats, held_): only commands that set state from
+    their data alone and whose state nothing else sets; not addresses, matrices, the address halves, or commands
+    that act.
+  - Words are read from a whole region (RAM, video memory, a packet's list) looked up when the pc leaves it,
+    not page by page; the loop's variables stay in registers.
+  - What a waiting merged draw must go before is one bit in the command table instead of up to nine compares.
+  - A packed bone matrix is unpacked four values at a time and copied at once.
+  - The vertex size is kept for the vertex type instead of worked out for every draw; block transfers are out of
+    handle_command's body.
+- PC, instructions a frame: the map 3.98 -> 2.88 million (-28%), Replay 17 5.17 -> 4.04 (-22%).
+- **Host tests**: tests/reader_frame_test.sh (new): 17 captured frames, three times over each, through test 358's reader
+  and this one: every draw the same in every byte (state, bones, indices, versions, vertices' place); five planted
+  faults of five caught. packet_test (4 of 4 faults) and matrix_bypass_test (19 of 19) pass.
+- VitaSDK -O3: ge_state.cpp compiles, no new warnings.
+- **The measurement, fixed before the test**: no switch (the old loop is gone), so against tests 358 and 359 on the same spot
+  of the world map, "Model packets" on, a minute, the [cores] medians after the first 10 s. The reader was
+  28.3 / 28.5 (358). Kept if it is under 27.4 ms and the picture is the same.
+- **Result (log fac65a94)**, the world map 98-178 s: the reader 24.55 ms (median), the game thread 33.0, drawing 25.25,
+  median fps 29.9. Under 27.4: kept on the timing (the picture: the user's to say). With packets on it is now about where it
+  was with them off (23.0-23.5). Replay 19 against test 359's log, matched 5-second lines by eye: about 3-4 ms less.
+
+## Test 359 (model packets, step 3: a mesh's bones as one block)
+
+Made on test 358. A REGENERATION (d012_native_draw*.hpp and d012_model_packet.hpp changed).
+
+- **Test 358's log (2597ab95), the world map, packets on / off / on** (56-117 s, 129-228 s, 239-340 s; medians of
+  the [cores] lines after the first 10 s): game thread 33.0 / 33.9 / 33.0 ms, list reader 28.3 / 23.5 / 28.5, drawing
+  27.5 / 27.7 / 27.1; median fps 29.6 / 28.9 / 29.4. No model left out. **Packets stay** by the rule (the
+  user: nothing broken in the picture). The reader pays 4.9 ms for the game thread's 0.9.
+- **The change**: in a packet's list a mesh's bones are one block (GeState::kPaletteTag, 0xA9: up to 8 matrices,
+  copied into the reader's bone matrices at once) instead of a BOFS, BASE, CALL, run and RET each; the part's bones
+  are worked out once, without sub-lists (DrawT::bones, the expansion only). On the map models upload about 1,400
+  matrices a frame. The game thread's side is unchanged.
+- PC (callgrind, the map state, 40 models, instructions): reading the game's words 5.7 million; the packet, its
+  expansion included, about 8.2 in test 358 (words plus expansion) and 6.6 now: what packets add to the reader
+  is down by about two thirds.
+- **Host test** (packet_test.sh; versions now compared by where they move between draws, since a block moves them
+  once): 1,483 models, 0 different; eight planted faults of eight caught. matrix_bypass_test passes (19 of 19).
+- VitaSDK -O3: unit 0108 and ge_state.cpp compile.
+- **The measurement, fixed before the test**: as test 358's: the world map, "Model packets" on, off, on, a minute
+  each, the [cores] medians after the first 10 s of each. Step 3 stays if the list reader's cost of packets (on less
+  off) is under test 358's 4.9 ms in both "on" minutes and the picture is the same; packets themselves stay if the
+  game thread is again lower in both.
+- **Result (log 6df66481)**, the world map, on / off / on (59-104 s, 134-169 s, 187-226 s): game thread 32.5 / 33.2 / 32.15
+  ms, list reader 27.2 / 23.0 / 27.95, median fps 30.0 / 28.9 / 29.9. **Packets stay** (the game thread lower in both).
+  **Step 3 out** by its rule: packets cost the reader 4.2 and 4.95 ms, not under 4.9 in both. The block was in use
+  (matrix blocks 730 a frame against 1,717). The PC estimate (1.5-2 ms left) was wrong: it counted instructions; the
+  likelier cost on the Vita is the walk through model data not in that core's cache (not measured). Taken out of
+  the tree; goes out with the next build.
+
+## Test 358 (model packets, step 2: the game thread writes only the packet)
+
+Made on test 357. A REGENERATION.
+
+- **Test 357's log (e2f925fd)**: 397,311 models compared on the Vita, 0 different, 0 not comparable, 0 malformed
+  (the world map 498-1799 s, Replay 23). The fps drop on the map was the check: list reader 34.6 ms a frame with
+  it on, about 23 with it off (median fps 27.0 / 28.6; the run with it off only 49 s).
+- **The change**: the packet now stands in place of the model's words (DrawT::draw); the list reader works the
+  words out into a window outside guest memory (0x0E000000, 1 MiB) and runs them there (ge_state.cpp
+  execute_list, called for the packet's list), then goes on after the packet. The comparison is gone from the
+  build. A model whose draw hook would run, or a list with too little room, still gets the game's words.
+- **Cheaper expansion** (PC, callgrind, instructions, the same models): the walk itself 0.73 / 0.89 million (map /
+  battle state), writing the packet 0.19 / 0.23, the expansion 1.58 / 1.94: 2.2 times the walk, where test 357's was
+  about 5. The walk's own memory is reached without a search, a filter sends most reads straight to guest
+  memory, the stack is no longer cleared for each model.
+- **Fixed on the way**: a chosen-part list (on the caller's stack) is now copied into the packet; the small list
+  a null material calls is made by the game thread.
+- **Host test** (tests/packet_test.sh, rewritten): the game's words and the packet both through the real GE
+  reader, every draw compared (state, matrices, bones, indices, versions, vertices' place), whole and in
+  pieces, everything the game changes scribbled over first. Map, Replay 17 and battle states: 1,483 models,
+  0 different; five planted faults of five caught. It found a matrix block crossing a 4 KiB page in the
+  window being read from guest memory (the model cut short): fixed. matrix_bypass_test: passes, 19 of 19 faults.
+  The drawer without packets against test 356's: 44 states, 0 different.
+- VitaSDK -O3: unit 0108, ge_state.cpp, d012_camera.cpp compile, no new warnings.
+- **The measurement, fixed before the test**: the world map, standing still in one spot, "Model packets" (Engine
+  settings) on, off, on, a minute each. From the [cores] lines, leaving out the first 10 s after each switch:
+  packets stay if the game thread's median is lower in both "on" minutes than in the "off" one, the list
+  reader's median stays under 33 ms, and the picture is the same. Otherwise they come out.
+
+## Test 357 (model packets, step 1: the check)
+
+Made on test 356. A REGENERATION (the model drawer's native changed).
+
+- **Test 356's "clears as scene starts" taken out** (its result is under Test 356): folded_clear_depth, the
+  scene start depth, the setting and its host test are gone.
+- **vita/PLAN.md phase 1c, model packets** (the user: 1c, then 1b). On the PC (callgrind, real models from a
+  captured battle) the hand-written drawer spends about 75-80% of a big model's instructions walking parts and
+  primitives and writing their state, about 17% on bone matrices; on the map its whole subtree is 1.87 ms of the
+  game thread's 33.8 ms (test 352). The aim of step 2 is about 1.5 ms off the map's game thread; this build
+  only checks that the list reader can make the same words.
+- **vita/natives/d012_native_draw*.hpp**: the walk is one source, `DrawT<Mem>`, templated on where it reads
+  and writes; `Draw` (GuestMem) is the game thread's, as before. PC check: 60 entry states (draw_states.sh,
+  real models, random flags, chosen parts, short room) against test 356's drawer: 0 different.
+- **vita/natives/d012_model_packet.hpp** (new): in DrawT::draw, before the parts, the game thread writes a
+  packet at the list's write pointer (a NOP tagged 0xA8, the drawer's arguments, where the words start and
+  their room, and copies of what the walk reads that the game changes from frame to frame: the model's block
+  +0..+207, each drawn part's record +0..+47 and its matrix at +128, the matrices of the parts its bones name,
+  its morph weights, the module's draw hook and environment block at 0x09AF71A0). The game's words follow as
+  before; the packet's third word gets their length once they are written. None for a model whose draw hook
+  would run, or with under 16 KiB of room left after it.
+- **PortableKit/host/gpu/ge_state.cpp**: a NOP tagged 0xA8 is a packet: the reader waits until it is all
+  written, calls the port's d012_model_packet (a weak reference: without one the packet is skipped) and
+  carries on after it.
+- **The reader's side** (d012_model_packet): it runs the same walk on the packet (the copies read from it, a
+  stack of its own, the words into a buffer standing in for the list at the list's own addresses) and compares
+  them with the game's words, word for word; then the game's words are read as before. Nothing drawn changes.
+  A "[packets]" line every 4,096 models: compared, different, not comparable (the words ran out of room), cut
+  short (the walk wrote outside the list and its stack), malformed; the first eight differences with the
+  model, the flags and the words around the first different one.
+- **Engine settings > "Model packets: check"** (on; not saved): off, no packets.
+- **Host test** vita/natives/tests/packet_test.sh STATE: real models from a captured state, random flags,
+  chosen parts and room; the drawer runs with packets on, then every byte the packet copied is scribbled over
+  in memory (as the next frame would change it) and the packet is expanded and compared. Two battle states,
+  the map, Replay 17 (18, 19 and 99 models): 1,960 packets, all the same, 0 failures; planted faults: the
+  copies left out caught every time (where any part was drawn), the matrices in the copies changed caught
+  whenever the words hold a matrix.
+- VitaSDK -O3: the hooked unit 0108, ge_state.cpp and d012_camera.cpp compile (no new warnings).
+- **The cost**: this build is for correctness: the game thread copies each model's packet (a few KiB) and the
+  list reader walks every model a second time, so frame rates can be a little lower with the setting on.
+- **The user: the fps drops on the map.** Measured on the PC only after sending it (callgrind, 58 models, the map
+  state / a battle state), instructions: the drawer's walk 1.27 / 1.48 million, writing the packets 0.41 / 0.39,
+  the reader's expansion 8.2 / 8.7 (about 6 times the walk: every read searches the copies, and 32 KiB of stack
+  is cleared for each model). The likely cause, not confirmed by a log yet.
+- **Test**: the world map for a minute and a fight (any replay), with the setting on; the log's "[packets]"
+  lines. Step 2 (the game thread writing only the packet) is made when they show 0 different; a difference
+  names what the packet is missing.
+
+## Test 356 (clears as scene starts)
+
+Made on test 355. Not a regeneration.
+
+- **The change** (gxm_renderer.cpp folded_clear_depth, emit_draw, begin_scene): a whole-screen clear of depth
+  alone (no colour, no alpha) to depth 0 or 65535, made of through-mode sprites laid side by side in columns or
+  rows that cover the screen, which is a screen scene's first draw: the scene starts from that depth (GXM's
+  background depth) and loads none, and the clear draws nothing. A second such clear to the same depth before
+  anything is drawn is dropped too. Only 0 and 65535, because those are exactly 0.0 and 1.0 both ways; a
+  whole-screen depth clear to any other depth is drawn and logged once ("to neither the nearest nor the
+  farthest depth"). A scene that does not start with such a clear starts as before.
+- What it aims to save: each later screen scene's depth read (8 MiB of 4x depth) and the clear's 0.52 million
+  pixels; test 353 counted 3 whole-screen clears a frame in fights, 2 of them depth only, 1-2 first in their
+  scene. GPU time only: the map, held back by the game thread, gains nothing.
+- **Its check**: the per-frame log counts "clears as scene starts"; the setting "Clears as scene starts" (on;
+  not saved) turns it off for comparison and for a picture check. Host test tests/clear_fold_test.sh: 1,210
+  planted clears (strip counts 1-32, columns and rows; gaps, missing and short strips, other depths, colour or
+  alpha writes, short scissors, triangles), 0 failures; five planted faults in the function all caught.
+- **Test** (the rule, fixed now): Replay 20 three times, the setting on, off, on (SELECT page before each
+  fight), a GPU profile (bottom-right corner) at the same moment each time, as the fight starts. Kept if the
+  picture is the same as with it off (nothing missing or drawn through, the EX Burst included) and the GPU's
+  busy time a frame over each 40 seconds is lower in both runs with it on than in the run with it off; taken
+  out if the picture differs or either run with it on is busier.
+- **Result (log 93bcda85)**: taken out by the rule. GPU busy a frame over each profile, on / off / on: Replay 20
+  31.15 / 31.08 / 31.47 ms; Replay 23 (two profiles a run) 24.68, 26.44 / 24.80, 26.58 / 24.92, 26.87 ms. The fold
+  hardly happened: 0.0 clears a frame in 166 of 170 reports, 0.1-0.2 in the rest. No clear to any other depth was
+  logged, so the fights' depth-only clears are to 0 or 65535 but come after other draws in their scene (the
+  probe frames show them drawn in screen scene 5 and 3, behind other draws); a clear in the middle of a scene
+  cannot become its start. Removed from the tree (goes out with the next build): folded_clear_depth, the scene
+  start depth, the setting, the host test.
+  Also seen: about 1 probe frame in 12 has an empty screen scene (0 draws, its depth loaded and stored, 1.9-3.0
+  ms); small on average (about 0.2 ms a frame).
+
+## Test 355 (the blind mark kept: test 354's fix did not hold)
+
+Made on test 354. Not a regeneration.
+
+- **Test 354's log (0e3da086)**: Replay 20 three times in one install (78-317 s), the menu, the world map
+  (340-677 s).
+  - **The fix did not hold**: the menu's 512x32 texture at 0x096DFBF0 was marked eleven times, every 1.07 s,
+    that is every 32 frames. Every 32 frames the renderer frees textures idle for 300 frames and with them threw
+    away everything it knew about every texture, the mark included. Each texture was marked again at its own
+    frame in 32 and hashed in full from then until the next pass, so the background was drawn fresh for part of
+    every 32 frames (it was seen moving in 354) and could stand still for up to 31. The EX
+    Burst texture 0x095CD140 was caught in the first and second plays (the log's 16 lines ran out before the
+    third). Also caught: 0x08E33480 (256x256 format 5), 0x0992C4B0 and 0x0992E230 (512x32 CLUT4).
+  - That same clearing hashed every texture in full twice in 32 frames instead of once (the map: 7.3 full hashes
+    a frame with 119 textures, 119 / 32 x 2 = 7.4), and a texture whose own frame in 32 fell on the clearing
+    frame could never be marked.
+  - **The EX Burst on the GPU**: three plays, the same each time (136-139 s, 209-212 s, 298-301 s): 50-61 ms a
+    frame on the GPU for about 2 seconds, 17-19 fps. Screen scene 4 takes 27-36 ms of it: 390-460 blended
+    textured draws covering 12.7 million pixels (2.1 ns a pixel), the largest three 128x128 quads with 1.6
+    million. The rest of the replays: GPU busy 26-34 ms a frame.
+  - **The world map**: median 29.5 fps (mean 29.4), the game thread 33.2 ms a frame (median); drawing 28-30 ms on
+    its core, the list reader 23-25 ms. The low seconds (26-28 fps) are the game thread at 36-38 ms, not the
+    renderer. The map is held back by the game thread.
+- **The change** (gxm_renderer.cpp evict): what each texture state turned out to be is kept across the 32-frame
+  pass; only entries whose texture is freed go. The blind mark now stays until its texture has been unused for
+  300 frames (10 seconds). Full hashes: once in 32 frames per texture (half), and marked textures every time.
+- **Test**: Replay 20; does the EX Burst background move (at most a second's pause at its start)? The log should
+  name each texture once, and "full hashes" on the map should be near 3.7 a frame.
+- **Result (log 1639fc59)**: Replay 20 twice in one install (59-231 s), the world map (242-689 s). Each texture is
+  named once while it stays in use (the EX Burst texture once a play: it is forgotten after 10 seconds unused).
+  Full hashes a frame: the map 7.2 -> 3.8, the replays 2.6 -> 1.6; their time on the drawing core 0.25 -> 0.14 ms
+  (the map). The map otherwise as in 354: median 29.5 fps, the game thread 33.2 ms a frame, drawing 28.2 ms. The
+  EX Burst still drops to 17-20 fps for about 2 seconds (116-117 s, 211-212 s).
+  The user: the EX Burst background moved in both plays.
+
+## Test 354 (the EX Burst background: a texture the sampled hash misses, hashed in full)
+
+Made on test 353. Not a regeneration.
+
+- **Test 353's log (aba3c8cb)**:
+  - **The stale check found the EX Burst background**: in Replay 20's EX finish a 512x512 texture at 0x095CD140
+    (format 1, 5551) changed every frame while its sampled hash (192 words spread over its 512 KiB) stayed the
+    same. Outside a check the renderer hashes such a texture in full only one frame in 32, so the background
+    moves about once a second and looks stopped; whether the game's changes land on the sampled words depends on
+    what it draws into it, so it comes and goes. The check drew it fresh, which is why it did not show this time.
+    Also caught: the menu's 512x32 CLUT4 texture at 0x096DFBF0 (stale up to 31 frames at a time), one resident
+    vertex block (96 bytes, dropped from video memory at its next check as always).
+  - **The fps drop on the world map after the replays**: the check itself. A white flash at 820.8 s started one
+    just before the map loaded (829.9 s); for its 450 frames every texture was hashed in full (58 full hashes a
+    frame against 5 after), fps 18-25 until it ended at 838.8 s, 29-30 from 840 s. "Opaque by texels" made 1.4
+    draws a frame opaque there.
+  - **Opaque by texels**, Replay 17 on / off / on: median fps 30.0 / 29.9 / 30.0 (means 28.70 / 28.61 / 28.74);
+    28-30 draws a frame made opaque. Kept by the rule as written; the frame cap makes the frame rate a blunt
+    measure, so later GPU changes are measured by the GPU profile's times instead.
+  - **The screen's clears** in fights: 3 a frame, all whole-screen: 1 colour and depth, 2 depth only; 1 to 2 are
+    the first draw of their scene; 1.57 million pixels a frame (about a fifth of the screen's). Next: a depth-only
+    clear that starts a screen scene can be GXM's background depth instead (no pixels drawn).
+- **The fix** (gxm_renderer.cpp texture_for): a texture whose full hash once differs while its sampled hash
+  does not is marked and hashed in full every time it is used from then on. The first change still waits for
+  its frame in 32 (up to about a second), then it follows every frame. The log names each such texture once
+  ("changed where its sample does not look"). The stale check and the clears line are taken out.
+- **Test**: Replay 20 a few times, the first right after starting the game: does the EX Burst background move
+  (at most a second's pause at its start)? The world map for a minute.
+
+## Test 353 (opaque by texels; the stale check; the screen's clears)
+
+Made on test 352. Not a regeneration.
+
+- **Test 352's log (08688d17)**: no crashes. CPU profile on the world map: 35.7 ms a frame, game code 33.8 ms;
+  the model drawer and the graphics library about 5.3 ms of it. GPU profile: Replay 20 median 30.4 and 32.5 ms
+  (up to 67 in its EX finish), Replay 17 31.2 (up to 58), Replay 23 28.6 (up to 48); the screen's scenes 85-88%,
+  7.4-8.6 million pixels a frame at about 3.4 ns a pixel. Details in vita/PLAN.md. The EX Burst background stood
+  still in Replay 20's first play again (the user).
+- **vita/PLAN.md and vita/TRIED.md** replace vita/natives/PLAN_CORES.md: the plan from here (the renderer
+  first), and one line for each thing tried and how it came out.
+- **Opaque by texels** (gxm_renderer.cpp footprint_opaque, the setting "Opaque by texels", on at every start): a
+  2D draw is drawn opaque when every texel it can sample is opaque, not only when its whole texture is. Aimed at
+  the HUD's gauge masks (CLUT8 128x128, alpha-tested, 0.8-1.3 million pixels a frame in test 352). Written in
+  test 323 and held until the renderer was handed over. Host test PortableKit/host/gpu/tests/footprint_test.sh:
+  4,200 planted cases, and five planted faults each caught (one, a quad reaching the texture's right edge, added
+  now). The [gxm] "per frame" line gives how many draws a frame it made opaque ("opaque by their texels").
+- **The stale check**: from a white full-screen flash (the EX Burst's), for 450 frames (about 15 s), every texture
+  is hashed in full and every resident vertex block re-read at each use, and each one the usual shortcuts would
+  have shown from before it changed is logged ([stale-check] lines, the first 24, then a count). During the check
+  those are drawn fresh, so if the background moves for those 15 s in a first play, that is the cause too.
+- **The screen's clears**: a [gxm] line every 150 frames: how many clears a frame, what they clear (colour,
+  depth, depth only), how many cover the whole screen and how many are the first draw of their scene, and their
+  pixels.
+- **Test**: Replay 20 first (its EX finish: does the background move; the [stale-check] lines). Then Replay 17
+  three times: "Opaque by texels" on, off (Settings page), on. **Rule, set now**: kept if both "on" plays' median
+  [perf] fps over the fight is above the "off" play's.
+
+## Test 352 (0x088CBDFC's check off)
+
+Made on test 351.
+
+- **Test 351's log (dbdc5c2a)**: [slots-check] 69,615 calls compared over the world map and Replay 23, **0
+  different**. No crashes; hitches only at loads. With the check on (each call made twice): the world map's busy
+  stretch guest 32.9, list reader 22.8, drawing 22.6 ms a frame (medians); Replay 23's fight 31.5 / 19.5 / 19.4.
+- vita/natives/d012_native_slots.hpp: D012_SLOTS_CHECK now 0 by default. 0x088CBDFC runs hand-written only.
+- What it should save: on the PC 4.6-7.5% of 0x08A64400's instructions, which is about half a percent of the
+  map's frame: inside how much plays of the same scene move, so not measured on/off.
+- A REGENERATION.
+
+## Test 351 (0x088CBDFC by hand, with its check)
+
+Made on test 350.
+
+- **Test 350's log (6e857db3)**: Replay 17 list reader 22.9 / game 29.1 / drawing 20.5 ms a frame; Replay 23
+  19.5 / 33.8 / 21.3; the world map 23.3 / 34.0 / 22.2. No crashes; hitches only at loads.
+- **vita/natives/d012_native_slots.hpp: 0x088CBDFC by hand** (the battle overlay's 0x08A64400 calls it: a search
+  over an object's slot table, 12 single slots and 6 groups of 3), with the two lookups it calls in its loops
+  (0x088B7A88, 0x088B7AB8) folded in. Hooked by apply_hot_natives.py; "Hand-written functions" turns it off.
+- Checked on the PC (difftest): 1,000 random states and four captured world-map states of 0x08A64400 (test 297),
+  0 different. 0x08A64400's instructions on those four (callgrind): 141,526 -> 134,946, 113,772 -> 107,192,
+  142,934 -> 136,354, 87,880 -> 81,300 (4.6-7.5%). 0x08A64400 is about a tenth of the map's frame.
+- **Its check is on** (D012_SLOTS_CHECK): every call runs both ways, the generated code's result is kept, and v0
+  and every word the native wrote are compared. The log gets a [slots-check] line every 4,096 calls ("N calls:
+  N compared, N different") and a line for each of the first five differences. With the check on, the call
+  costs more than before; the gain shows once the check is off (next test, if it shows 0 different).
+- Tried and not shipped (PLAN_CORES items 11 and 12): register summaries at calls in the generated code (0.0 to
+  +0.2% with the hand-written functions on); 0x089B2974 by hand again (no faster, as in test 279); 14 more of the
+  overlay's functions by hand (all 0 different, but 1.8-3.5% more instructions together: they keep the guest
+  registers in the context, and the generated code's locals are cheaper). PortableKit is test 350's.
+- Test: the world map and a fight, like test 350; send the log. Look for [slots-check] lines.
+- A REGENERATION.
+
+## Test 350 (the library world matrices out; the list reader's commands cheaper)
+
+Made on test 349.
+
+- **Test 349's log (4389a1b3)**, the rule as written: **Replay 17 list reader on 25.1, off 22.8, on 25.5 ms a
+  frame: fails, the world blocks come out.** Replay 23 19.7 / 19.3 / 20.7; the world map (off then on, one pair)
+  24.2 / 23.8. The matrix words read as commands went from about 1,400-1,800 a frame to 0, about 4% of the
+  words, with no gain the reader shows. The first Replay 17 "on" play had a sleep in its window (693 s); the
+  third had none and was higher than "off" too.
+- The heap over 1,230 s with four sleeps: the renderer's caches level off (19 program variants, 72 fragment
+  programs, 24 KiB in the shader patcher, 6 offscreen buffers, 12 render textures from 740 s on); the C heap
+  117 -> 123 MiB at Replay 23's start, then 123-126 to the end, 128 in the last line. No growth from the sleeps.
+  The "[gxm] kept:" line and the patcher's counting came out again (gxm_renderer.cpp is test 348's).
+- Out: vita/natives/d012_native_upload.hpp, its hook (apply_hot_natives.py), its include, the "Bypass: library
+  world matrices" setting (d012_camera.cpp) and the test's upload side; the model drawer writes the library's
+  uploads as commands itself again (d012_native_draw.hpp, as in test 348). The bone runs stay.
+- **Where the reader's instructions go** (vita/natives/tests/reader_bench.cpp: a captured frame's list through
+  GeState on a PC, its draws handed over as ge_pipe_draw does; three Replay 23 frames captured in test 328, the
+  material sub-lists the game keeps in VRAM answered with a RET since VRAM isn't captured; callgrind): the
+  command loop 34%, handle_command 26%, a draw's handing over 17% (state pieces compared and copied), vertices
+  about 9%, matrix blocks 4%.
+- **PortableKit/host/gpu/ge_state.cpp**: handle_command looks up what a command does to the state and program
+  versions in a 256-entry table made at compile time, instead of testing it range by range; the
+  TRACE_MATERIAL/TRACE_LIGHTING checks behind one flag read once; the view matrix's source set in its own case
+  instead of a test on every word; ignored commands counted in an array instead of a std::map (hundreds a frame).
+  The same versions and state for every command, by construction.
+- Checked: reader_bench's digest of every draw (state bytes, versions, vertices, indices, raw vertices, bones)
+  identical before and after on all three frames; the reader's instructions per frame 6-8% fewer (callgrind,
+  without the bench's own sink: handle_command -15%, the loop -9%). matrix_bypass_test: passed, planted faults
+  19 of 19. VitaSDK -O3 -Wall -Wextra: ge_state.cpp compiles (one old warning, an unused parameter).
+- On the Vita that is about 1 ms of the reader's 20-26 ms in a fight if it scales: inside the 1-2 ms the
+  medians move between plays of the same replay, so not measured on/off.
+- A REGENERATION.
+
+## Test 349 (the display-list bypass, step 3: the library's world matrices as blocks; the heap's contents)
+
+Made on test 348.
+
+- **Test 348's log (3195972e)**, the rule as written (each play from the first [cores] line with the list
+  reader at 10 ms or more, that line and the next 12, the median): **Replay 17 on 23.8, off 26.2, on 25.9 ms
+  a frame: both "on" lower, the bone runs stay.** Replay 23 the same way: 20.0 / 21.0 / 20.2. Drawing (the
+  render core) Replay 17 20.3 / 23.1 / 21.8. Game code unchanged (29.0 / 29.1 / 29.4; core 0's cycles a frame
+  11.98 / 11.96 / 11.82 M: the medians' spread is the lines' noise, 14-40 ms each). Matrix words still read as
+  commands: about 5,000-8,700 a frame with runs off, 350-3,500 on. No stall; [hitch] lines only at loads.
+- The extra memory after each battle: 8,208 / 8,208 / 8,192 KiB (8,192 of it the two effect pools' joined
+  blocks); the sweep gave back 416-492 KiB a battle. No leak. The C heap (the port's own) 119 -> 126 MiB in use
+  over 1,150 s, rising with new content (Replay 17's start, Quest24's) and flat across the three Replay 17
+  plays; whether it levels off over a long session and sleeps isn't known yet.
+- Where the remaining matrix words come from: the reader counts WORLD (0x3B) and BONE (0x2B) data words; in
+  the main program the only code left that writes them as commands is 0x089A1508's world case (25 call sites
+  through 0x089A04F4 and directly); the battle overlay writes neither and doesn't call it directly.
+- **vita/natives/d012_native_upload.hpp**: 0x089A1508 by hand (registered in apply_hot_natives.py; a leaf). The
+  four kinds' words as the game's, and the registers it leaves (v0, v1, a3, t0-t3). A world matrix goes as the
+  matrix bypass's world block (marker with number 0, then the 12 floats: same size, same place), unless
+  Engine settings > "Bypass: library world matrices" is off (d012_camera.cpp; "[bypass] library world
+  matrices on/off" in the log). The hand-written model drawer uploads through it too.
+- **PortableKit/host/gpu/gxm_renderer.cpp**: a "[gxm] kept:" line every 150 frames: program variants, fragment
+  programs, the shader patcher's host memory (counted in its allocator), texture look-ups, the decode buffer,
+  offscreen buffers, render textures. Resume touches none of it (the system event handler only sets the clocks
+  again).
+- **vita/natives/tests/matrix_bypass_test**: an upload side: 100,000 cases (kinds 0-3, others, -1; aligned and
+  not; switch on and off) against the game's result written out from the instructions: words, v0, v1, a3,
+  t0-t3. Passed. Planted faults: 24 of 24 caught (5 new for the upload). difftest against the generated code
+  with the switches off: 0x089A1508 3,000 states (chain) and 1,000 (no-chain), 0x089A04F4 and 0x089A2568
+  1,000 each, 0x089B46F8 on real models 8 states: 0 different. VitaSDK -O3: d012_camera.cpp, units 0103 and
+  0108 compile, no new warnings.
+- The measurement, fixed before the test: play Replay 17 three times in one battle session ("watch again"), "Bypass: bone runs" on throughout: the first with Engine settings > "Bypass: library world matrices" on, the second off, the third on again (switched before each replay starts; the log marks it with a "[bypass]" line). For each play: the [cores] lines from the first one whose list reader is 10 ms or more after the play starts, the next 12 (60 s); their median list reader ms. The world blocks stay if both "on" medians are lower than the "off" one.
+- A REGENERATION.
+
+## Test 348 (the display-list bypass, step 2: bone runs)
+
+Made on test 347.
+
+- **Test 347's log (fb3b27b7)**: Replay 17 then Replay 23: "[draw-check]" 28,672 calls, 28,650 compared, 0
+  different, none left to the game (the 22 not compared: the generated run didn't come back to the caller in
+  one go). No stall, no error. The check is off from this build (D012_DRAW_CHECK 0; it stays in the file).
+- The same log, Replay 17: the list reader 18-29 ms a frame, 36-57 thousand words a frame; matrices: 3,300-8,300
+  words a frame still read as commands. Those are the bone matrices in the model drawer's sub-lists (12 BONE
+  words and a RET each, called after a BOFS), which the matrix bypass left alone.
+- **vita/natives/d012_matrix_bypass.hpp**: bones() takes the sub-list mode: its 12 words become a bone run, a
+  NOP with data 0xA70000, the 12 values packed three bytes each in 9 words, and two zero words; the RET after
+  it is the game's as before. Same size, same addresses; t2-t4 left as the game's code leaves them. Both the
+  hand-written drawer and the generated 0x089B2DE8's splice call it. "Bypass: bone runs" (Engine settings,
+  port-src/port/host/d012_camera.cpp) turns it off, logged as "[bypass] bone runs on/off".
+- **PortableKit/host/gpu/ge_state.cpp / .hpp**: GeState::kBoneRunTag; the reader takes a bone run in one step
+  (stored at the bone index the last BOFS set, as the 12 BONE commands would be; registers_[BONE] the last
+  value; a merged draw flushed before it; stopped at the marker when the stall is inside it). It counts in the
+  "[reader]" line's "blocks as floats".
+- **vita/natives/tests/matrix_bypass_test**: the game side expects bone runs in the sub-list mode; the reader's
+  random lists put most of their sub-list bone matrices as runs. 200,000 game-side cases and 192 list runs
+  (162,508 draws, every combination of merging, versions, refills and stalls): passed. Planted faults: 19 of
+  19 caught (new: a run read short, unpacked wrong, packed from the wrong bytes, written over the RET, the
+  stall inside a run ignored). A missing flush before a run can't be told apart: a BOFS always comes first and
+  flushes already.
+- VitaSDK -O3: d012_camera.cpp and the hooked unit 0108 compile (no new warnings).
+- The measurement, fixed before the test: play Replay 17 three times in one battle session ("watch again"): the first with Engine settings > "Bypass: bone runs" on, the second with it off, the third on again (switch it before each replay starts; the log marks it with a "[bypass]" line). For each play: the [cores] lines from the first one whose list reader is 10 ms or more after the play starts, the next 12 (60 s); their median list reader ms. The bone runs stay if both "on" medians are lower than the "off" one.
+- A REGENERATION.
+
+## Test 347 (the display-list bypass, step 1: the model drawer's whole subtree by hand)
+
+Made on test 346.
+
+- **Test 346's log (46402ef7)**, five profiles: four in Replay 23 (game code 35.5 / 31.2 / 26.5 / 31.3 ms a
+  frame) and one in a stretch that waited on the GPU (14.8 ms a frame waiting). 0x089B2DE8 on its own
+  0.66 / 0.59 / 0.56 / 0.52 ms a frame, the matrix upload 0x089A1508 0.33 / 0.24 / 0.14 / 0.23, the whole
+  graphics library on its own 3.72 / 3.07 / 2.67 / 3.08 (0x089A12FC, already by hand, 0.61-0.77 of it).
+  The model drawer alone can save about 1 ms a frame; it is what the bypass builds on.
+- **vita/natives/d012_native_draw.hpp** (+ d012_native_draw_part.hpp, d012_native_draw_texture.hpp):
+  0x089B46F8 by hand with everything under it: 0x089B4480, 0x089B2DE8 (1,313 instructions), 0x089BD8CC
+  (745), the list writers 0x089B2C1C/2C5C/2C94/2D64/2D90/2DBC/2DD0, the VFPU helpers 0x089BA200/240/280/
+  2C4/318/3F0/430, 0x089B1828, 0x089BCD18/CD70/CDA8/CDC0, 0x08935524, and the graphics library's
+  0x089A0144/0180/04F4/1508/2568/25C0/296C/2B3C. The same words in the same places, the same overflow
+  handling, the matrix bypass as before; the draw hook ([0x09AF71A0]) is called through the runtime.
+- The check is on (D012_DRAW_CHECK, as test 331's): each call is made both ways and the generated code's
+  result kept; v0, v1, hi/lo, the FPU condition, the VFPU and every address the native wrote are compared.
+  A "[draw-check]" line every 4,096 calls; the first five differences are logged and the next two calls
+  captured (state_089B46F8_N.bin). Calls for models with flag 0x100 while a draw hook is set are left to
+  the game (counted in the line). The check costs time: this build is for correctness, not speed.
+- **PC check** (vita/natives/tests/draw_states.{py,sh}, difftest --abi-vfpu against the generated code):
+  the real models in a captured battle state (18 found), random flags, chosen-part lists, short or no list
+  room: 90 states on three captures of one battle (the same 18-19 models), 0 different. A deliberately wrong closing word is caught.
+- Registered in vita/apply_hot_natives.py (NATIVES, NATIVES_WITH_RUNTIME) and d012_hot_natives.hpp.
+  0x089B46F8 is not a unit's start (the generator put it in one unit after 0x089B46E8, entry 2), and the
+  first 347 stopped the regeneration ("a hand-written function's unit was not found"): apply_hot_natives
+  now hooks a native at any entry of a unit, with that entry's number. On a copy of the generated code:
+  28 of 28 hooked, --check passes; the PC check rerun through the script's hook: 0 different.
+  VitaSDK -O3: the hooked unit (0108) compiles with -Wall, no warnings.
+- A REGENERATION.
+
+## Test 346 (the display-list bypass, step 0: where the graphics library's time is)
+
+Made on test 345.
+
+- The user: rewrite it (PLAN_CORES item 6). What is known: in Replay 23's slow stretch (test 327's
+  profiles, 7ee48b01) the graphics library (0899E270-089A5FFF) is 3.72 / 3.05 ms a frame on its own, of
+  36.2 / 31.9 ms of game code; its largest function, 0x089A12FC (0.78 / 0.66), is already by hand; the
+  rest is spread over functions the profile's top-20 list doesn't show. The list reader isn't what holds
+  that fight (5-7 ms a frame there; the game thread and drawing are).
+- **PortableKit/host/kernel/stall_watchdog.cpp**: the CPU profile adds two lines: every graphics-library
+  function with its own time (0.01 ms a frame or more), and the functions outside the library that call
+  into it (the nearest caller outside it in the call paths) with the library time under each (top 25).
+  These pick the rewrite's first targets. VitaSDK -O3: compiles, no warnings.
+- Not a regeneration (PortableKit/host isn't in the fingerprint); 345's regeneration still applies if 345
+  wasn't built.
+
+## Test 345 (the sprite natives back: test 343's rule says they stay)
+
+Made on test 344.
+
+- **Test 343's log (6d25c246)**: Replay 17 once, then Replay 23 three times in one battle session ("watch
+  again", so the battle overlay stayed and only the first play has a "[sprites] battle in" line; plays 2
+  and 3 are timed from the switch's line instead, the rule otherwise as written). Each fight from its first
+  [pmu] line of 10 M cycles or more (11-12 s in, the same point of the replay in all three), 15 lines:
+  **on 13.2, off 13.4, on 13.2 M cycles a frame** (means 13.25 / 13.54 / 13.28). Lower in each "on" play:
+  **0x088D16F4 and 0x088DBE64 stay.** Test 344 had taken them out by test 341's 30 s rule, which test 343
+  replaced.
+- The natives, their hooks and extract, tests, and d012_camera.cpp are test 342's again (no setting; they
+  follow "Hand-written functions"). sprites_test (host g++ -O2, 20,000 elements): 126,365 quads, 0 different.
+- A REGENERATION.
+
+## Test 344 (the sprite natives out, by test 341's rule)
+
+Made on test 343 (not run: its measurement was dropped).
+
+- Test 341's rule, fixed before its test, failed on the clean rerun (test 343's entry): **0x088D16F4 and
+  0x088DBE64 come out.** The whole-fight numbers that favoured them were read after seeing the data and
+  don't decide it.
+- Out: vita/natives/d012_native_088D16F4.hpp, d012_native_088DBE64.hpp, make_sprite_quads.py,
+  tests/sprites_test.{cpp,sh}, tests/parts_states.{py,sh}; their hooks and the quads extract in
+  vita/apply_hot_natives.py; their includes in d012_hot_natives.hpp; the "Hand-written: sprite lists"
+  setting and the "[sprites]" lines in d012_camera.cpp (test 342's file again). VMIDT's faster path (test
+  331, PortableKit) stays: all generated code uses it.
+- apply_hot_natives.py on a copy of generated code: runs, nothing left for the two; VitaSDK -O3:
+  d012_camera.cpp compiles, and a hooked unit with the natives' headers.
+- A REGENERATION.
+
+## Test 343 (the sprite natives measured again, with a rule over the whole fight)
+
+Made on test 342.
+
+- **Test 341's second log (ecbf407f)**, on / off / on, all three fights starting 12-14 s after "battle in":
+  the rule as written (median of the [pmu] cycles 20-50 s after "battle in", lower in each "on" play)
+  **fails**: 14.07 / 14.29 / 14.61 M. Test 342 had kept the natives on the first log's re-aligned windows
+  (a comparison chosen after seeing the data): wrong. Over the whole fight (12-87 s, 15 lines, again
+  chosen after seeing the data): 13.41 / 13.78 / 13.18. The [hot] shares over the fight: 0x088D16F4 2.2 /
+  3.8 / 2.3%, 0x088DBE64 1.1 / 0.7 / 1.1%: about 1.2% of the game core less with them. At the same point of
+  the same replay the [pmu] lines differ by 1-2 M between plays, so a 30 s window (6 lines) can't settle a
+  1-3% change. The heap guard failed again (6.11 / 6.40 / 6.12 ms a second): out, as in 342.
+- **Tried, not kept**: the quad loop's rounding (round.w.s) in single precision where exact. The test over
+  all 2^32 floats (tests/round_word_test.cpp) found one wrong value at first (0x3EFFFFFF, where x + 0.5 isn't
+  exact in floats), then none; sprites_test 0 different in 312,990 quads. But on the PC the loop ran
+  16.10 M instructions instead of 15.98 M (5,000 elements), and on the Vita's Cortex-A9 a double add costs
+  about what a single one does: no gain shown, so reverted with its test. The rest of what the natives run
+  (the parts' rotations, multiplies and identities) is exact VFPU emulation through the context; plain
+  float versions would need the random-state cycle again for about 0.2% of the frame: not done.
+- **The setting is back**: "Hand-written: sprite lists" and the "[sprites] ..." lines, as in test 341
+  (d012_camera.cpp, d012_native_088D16F4.hpp, d012_native_088DBE64.hpp: test 341's again).
+- **Rule, fixed before the test**: three plays of Replay 23, on / off / on. Each play's fight starts at its
+  first [pmu] line of 10 M cycles a frame or more after "[sprites] battle in"; from that line, the next 15
+  [pmu] lines (75 s). The natives stay if that median is lower in each "on" play than in the "off" play;
+  otherwise they come out.
+- A REGENERATION (the natives' headers changed from 342).
+
+## Test 342 (the sprite natives stay, their switch out; the heap guard out)
+
+Made on test 341.
+
+- **Test 341's log (7f18bc30)**, three plays of Replay 23, on / off / on:
+  - **The rule's anchor failed**: the replays reached the fight 15, 26 and 42 s after "[sprites] battle
+    in" (loading and the intro took longer each time), so in the third play the 20-50 s window held 6 s of
+    fight (median 1.93 M cycles a frame) and can't be compared. The three plays show the same sequence of
+    [pmu] values once the fight starts, so the medians were taken over the fight's first 30 s instead (6
+    lines each; a change made after seeing the data): **on 13.65, off 14.5, on 13.85 M cycles a frame**.
+    Each "on" is lower, by about 5%: **0x088D16F4 and 0x088DBE64 stay**. fps median 29.4 / 29.5 / 30.0.
+  - **The heap guard**: in the first play its window does hold the fight; its median there was **6.16 ms
+    a second**, over the 6.0 limit (the other two: 1.29, 3.17, their windows partly before the fight).
+    Each call cost about 0.6 ms (its walks of whole heap lists); while a battle loads, up to 82 ms a
+    second. **It comes out.** No header was put back in this log.
+- **d012_heap_overflow.cpp**: the header guard and its cost line out; the extra memory's freed-block sweep
+  (test 337) stays, and the stall's heap walk (test 332) too.
+- **d012_camera.cpp, d012_native_088D16F4.hpp, d012_native_088DBE64.hpp**: the "Hand-written: sprite
+  lists" setting and g_sprites_on out (the two natives follow "Hand-written functions" like the others),
+  and the "[sprites]" log lines with them.
+- Checked: sprites_test (host g++ -O2, 20,000 random elements): 126,365 quads, 0 different. The native
+  headers compile on the host; VitaSDK -O3: d012_heap_overflow.cpp and d012_camera.cpp compile (the one
+  warning is the old one in hle_extension.hpp).
+- A REGENERATION (the natives' headers changed).
+
+## Test 341 (the sweep's log line; what the heap guard costs; the sprite natives measured)
+
+Made on test 340.
+
+- **Test 340's log (2a9ef2b9)**: six battles in 29 minutes, no stall, no crash. The first battle took
+  1033 KiB from the extra memory for GRAPHICS::GRAPHICS (9225 KiB in use with the effect pools); at the
+  start of the second and third the sweep gave back 222 blocks (1257 KiB) and 217 blocks (1184 KiB): what
+  the earlier builds lost each battle. No heap logged out of room after the first battle.
+- The sweep's line printed "zu blocks": the Vita's printf has no %zu, so the arguments after it shifted
+  (its "1 KiB (0 KiB extra in use)" lines are a block count and a size, not sizes). Its numbers above are
+  read with that shift. Its limit (the first 8, then every 50th) also hid battles 4-6.
+- **d012_heap_overflow.cpp**: the count printed with %u; the line logged whenever a sweep gives back
+  64 KiB or more (once a battle, about), the small ones not at all.
+- **The heap guard's cost**: "[heap] guard: X ms a second over N s (C alloc and free calls a second)",
+  every 5 s while it runs (its check and copy timed with the steady clock). **Rule, fixed before the
+  test**: the guard stays if the median of its lines from 20 to 50 s after each battle starts is under
+  6 ms a second (0.2 ms a frame at 30 fps); otherwise it comes out.
+- **The sprite natives (0x088D16F4, 0x088DBE64; item 4a)**: measured with the setting "Hand-written:
+  sprite lists", three plays of Replay 23: on, off, on (the "[sprites] battle in; ... on/off" line marks
+  each battle's start). **Rule, fixed before the test**: they stay if the median of the [pmu] lines' "a
+  frame X M cycles" from 20 to 50 s after the battle starts is lower in each "on" play than in the "off"
+  play; otherwise they come out.
+- VitaSDK -O3: compiles, no warnings. Not a regeneration.
+
+## Test 340 (the leak fix back; the diagnostic log lines out)
+
+Made on test 339.
+
+- **Test 339's log (fec576c0)** settles both questions:
+  - The assists: "assist character 7 asked in costume 8 ...: objentry has assist rows for costumes 1 2 3
+    9 (NOT this one: the game loads costume 1)". The look the user had picked has no assist model; with
+    costume 9 (which has one) the assist loaded in it. Not the port's doing, nor test 337's.
+  - The leak, with test 336's heap code: extra memory in use 9236 KiB after the second battle, up to
+    10240 KiB in the third, and GRAPHICS::GRAPHICS again saying 6462 KiB in use with no gap (the inlined
+    free taking the extra blocks' sizes off its count). Test 337's fix is needed.
+- **d012_heap_overflow.cpp**: test 338's again (test 337's fix: blocks the game frees with its inlined free
+  are marked and given back).
+- **d012_costume.cpp**: the assist lookup log (test 338) and the log of Square in the menus off CPU Select
+  (test 333) are out: both answered what they were for.
+- heap_free_test.py: 0 of 32 wrong. VitaSDK -O3: both files compile, no warnings. Not a regeneration.
+
+## Test 339 (test 338 with test 337's heap change taken out, to compare)
+
+Made on test 338.
+
+- The user: the assists' looks were fine before test 337. The code doesn't show how (test 337's new code
+  runs only once a heap has run out, and none did in its log), so this build settles it:
+  port-src/port/host/d012_heap_overflow.cpp is test 336's again (the extra memory freed by the game's
+  inlined free is not given back; the header guard walks its copy). Test 338's file is kept at
+  /home/claude/work/held/d012_heap_overflow_test338.cpp, out of the tree. The assist lookup log stays.
+- Assist looks right here and wrong on 338: test 337's change is the cause. Wrong on both: it isn't.
+- VitaSDK -O3: the file compiles. Not a regeneration.
+
+## Test 338 (each assist's look lookup logged, with the assist rows objentry has)
+
+Made on test 337.
+
+- **Test 337's log (69bc78e4)**: three battles; the user: the assists' looks chosen in the menu show in
+  the menu but the assists load in their default look. Nothing of the port's touched an assist: the hook
+  at 0x088FB934 leaves assist lookups alone except in the game's same-look check, which didn't fire (no
+  "same-look" line); no heap ran out, so test 337's dressed blocks never ran. Cause not found.
+- The game looks up an assist's object row by character, costume and the assist flag; without an assist
+  row for that costume it loads costume 1. Model mods only replace model files; the rows come from the
+  game and its DLC. In test 230's battle snapshot, fighter and assist rows differ (Cloud: fighter 0-3, 8, 9,
+  assist 0-3, 9; Terra: fighter 0-5, 8, 9, 11, assist 0-4, 11); whether that matters here isn't known.
+- **d012_costume.cpp**: every assist lookup (0x088FB934 with the assist flag) is logged once per character
+  and costume: "[costume] assist character C asked in costume K from 0x...: objentry has assist rows for
+  costumes ... (this one included / NOT this one: the game loads costume 1)". Only while the hook is armed
+  (Identical costumes on, the default, or a CPU look chosen). VitaSDK -O3: the file compiles.
+- Not a regeneration.
+
+## Test 337 (blocks from the extra memory freed by the game's inlined free are given back)
+
+Made on test 336.
+
+- **The cause of the ~1 MiB a battle** (test 336's second log): the recompiler copies the game's heap free
+  (main 0x0885C538) into its callers, 140 places in the generated code; those frees never reach the port's
+  hook. For a block taken from the extra memory, such a free (1) never gave it back, (2) took the block's
+  size off the heap's count of bytes in use (GRAPHICS::GRAPHICS said 5133 KiB in use with no gap left), and
+  (3) wrote zeros to guest addresses 0 and 4 (its unlink, through the block's header of zeros).
+- **d012_heap_overflow.cpp**: each block taken for a heap gets, at every distance from its pointer that the
+  free may use (16, the heap's alignment's, the block's own; up to 256 bytes), a header whose next and
+  previous both point at an 8-byte freed mark before it and whose size is 0. The copied free's unlink then
+  only writes the mark's address into the mark (and takes 0 off the count). Before the extra memory is used
+  again (each time a heap runs out), the blocks whose mark is set are given back, logged ("N blocks the game
+  freed by its inlined free given back"). Frees through the hook give back as before. A heap whose
+  alignment puts the header further back than 256 bytes is logged, not covered.
+- The header guard walks the heap's list as it is (a block unlinked by a copied free is left alone) and
+  puts back only a header still in the list. Its table of who asked for each block is cleared at 65,536
+  entries (copied frees never erase theirs).
+- **vita/natives/tests/heap_free_test.py**: the free modelled from its disassembly, on 32 cases (block
+  alignment 16-128, heap alignment 4-128, the free given 0 or the block's alignment): test 336's blocks,
+  all 32 changed the count and wrote to 0 and 4; test 337's, 0 of 32 wrote anything but the mark, and every
+  mark was set. VitaSDK -O3 and host g++: the file compiles, no warnings. Not checked on the Vita.
+- Not a regeneration.
+
+## Test 336's second log (690f5368): the fixed mods, four battles, no overrun
+
+- The user fixed the Cloud mod (two mods had been merged into one). Four battles, 629 s: no header put back,
+  no stall, no crash; the look picker worked each time (Terra DLC 1, Cloud DLC 5). So the overrun of test 334
+  and 336's first log came from the broken mod's data.
+- GRAPHICS::GRAPHICS ran out in every battle and took blocks from the extra memory: extra in use 9473 KiB
+  after the 2nd battle, 10497 KiB after the 3rd, 11520 KiB after the 4th (8192 KiB of it the effect
+  pools). About 1 MiB more each battle; whether that is the game keeping things or blocks not given back
+  isn't shown. At that rate the 24 MiB left lasts about 13 more battles in one session.
+
+## Test 336's result (log be810cd0): the guard caught the overrun; the battle ran, then a jump to 0
+
+- The guard put back one header, at 78.79 s while the battle loaded: FIELD::MEMORY block 0974B3B0's header read 0027B3F0 09740028 00000040 002A8A10 (was 0974B3F0 0974AE00 00000040
+  0A238A10): the low halves kept, the high halves replaced by 16-bit numbers counting up (0x27, 0x28, 0x2A),
+  every 4 bytes. The block before it: data 0974AE10, 1440 bytes asked, asked for from return address
+  0x0884212C moments before; it was written past its end. No hang: the battle loaded and ran at 30 fps.
+- At 100.6 s the game jumped to address 0 (ra 0x08834C70, v0 0) and the runtime stopped. Not shown to be
+  from the overrun (its data past the header stayed where it landed), but likely.
+- The user: Cloud's mod came out as two mods merged into one; a broken mod would explain data larger than
+  the block the game sized for it. Checking the mods first.
+
+## Test 336 (a guard on the game heaps' block headers: a header written over is put back and its culprit logged)
+
+Made on test 335.
+
+- **Test 335's result (log 08475972)**: the look picker works (CPU Terra stepped to Alt 1, Alt 2, DLC 1 and
+  loaded in DLC 1). The battle load with the four high-poly mods hung as in test 331: GRAPHICS::GRAPHICS got
+  9 MiB from the extra memory (no effect allocator ran out this time), then from 61 s the game thread looped
+  in heap alloc (0x0885C6CC, ra 0x088DB070). Test 332's stall report says why: **FIELD::MEMORY (095CD080)'s
+  block list breaks at block 09788CF0, whose header reads 00278D30 09780028 00000040 002A0010** and goes on
+  002C002B 002E002D 0030002F: 16-bit numbers counting up, written over the header. The block before it ran
+  past its end. Which data that is, and who wrote it, the log doesn't say.
+- **port-src/port/host/d012_heap_overflow.cpp, the header guard**: after each of the game's alloc and free
+  calls on a heap (main 0x0885C6CC, 0x0885C538), a copy of its block headers (16 bytes each) is kept; before
+  the next call they are compared. A header whose link no longer points forward within the heap is put back
+  from the copy (the hang's cause), and logged: its words before and after, when the heap was last called,
+  and the block before it (the one that ran over) with its size and the return address that asked for it
+  (every alloc's return address is kept by its data pointer until freed). A link that changed but still
+  points forward is taken into the copy without a word. Heaps of more than 8192 blocks, or already broken
+  when copied, aren't guarded (logged once each). At most 16 lines.
+- What it does not do: the data that ran over stays where it landed past the header (in the next block's
+  data); the game may still misbehave there. It keeps the allocator out of the loop and names the writer,
+  for a real fix (a bigger block for that caller, or the cause of the overrun).
+- Cost: two walks of the heap's list for each alloc and free, not measured. VitaSDK -O3: the file compiles,
+  no warnings. Not checked on the PC.
+- Not a regeneration.
+
+## Test 335 (the look picker finds the select screen through the menu's scene, not at a fixed address)
+
+Made on test 334.
+
+- **Test 334's result (log 206fc4c6)**: both effect allocators got their 4 MiB joined on (09396000 and
+  09B85700 kept, extra at 0A000040 and 0A400080); no out-of-room line, no stall. The look picker still did
+  nothing, and its prompt was gone. Its new line says why: at 312 s the words at the fixed screen address
+  were not a screen (phase 0x09745540, list ffff,a12f,5e); at 301 s they were a stale one (phase 2).
+- **The cause** (not test 332's pools; that diagnosis was wrong): the select screen object is menu heap
+  memory and moves when what the menu allocates before it changes. The picker read it at 0x09705540. One of
+  test 234's own snapshots (z1/snap_4) already has it at 0x09745580; with DLC model mods it moves every time.
+- **d012_costume.cpp**: the screen is found through the menu's scene object, [0x08A87EAC] (menu data), at
+  [[scene + 0x864] + 0x92C] (the builder called at menu 0x08AA0F10), else [[scene + 0x14C] + 0x920] (the one
+  called at menu 0x08A87B28; read from the code only). A candidate counts only if its +0x28 points at a
+  workspace whose layout row list starts 0, 1, 2. The fixed addresses 0x09705540 and 0x097055C0 are gone.
+  The other three builders (menu 0x08A5BAB0, 0x08A69F10, 0x08B2F4CC; other modes) aren't covered.
+- Checked (x86, the same rules in Python) on the 17 menu snapshots of tests 233-235: the screen found on all
+  14 with the menu in, including the moved one; CPU Select (character 5, 3, 5, 3) on exactly the four CPU
+  Select ones; Player Select and the others not. VitaSDK -O3: the file compiles, no warnings.
+- Test 333's Square log line now also gives the screen's address. Test 334's effect pools stay.
+- Not a regeneration.
+
+## Test 334 (the effect allocators keep their pools; 4 MiB joined on after each)
+
+Made on test 333 (which kept 0x09B4CF80 out of it; not tested).
+
+- **port-src/port/host/d012_heap_overflow.cpp**: both effect allocators are set up over the game's own pool
+  again, at its own address; then 4 MiB from the extra memory is joined on to the end of its block list. The
+  pool's last 64 bytes become a locked block of size 0 that links to a free block in the extra memory, closed
+  by another locked block. The allocator (alloc, free, compaction, lock; disassembled, its block layout in the
+  file's comment) only follows links and sizes, takes the first block that fits, never moves or joins a
+  locked block, and sizes free space by the next header's address, so nothing spans the gap. Alloc only
+  reaches the extra memory when nothing in the pool fits: what the game puts in its pool stays where it is
+  on the PSP (the pool is 64 bytes shorter). Test 332 moved whole pools, and the look picker lost the select
+  screen. The extra memory goes back at tear-down or a second set-up. If the pool isn't one free block
+  right after the game's set-up, nothing is joined, and the log line says so.
+- **vita/natives/tests/effect_join_sim.py**: the allocator modelled in Python from its disassembly, run over
+  the joined layout: 40 runs of 4,000 random allocs (8 B-600 KiB), frees, locks and compactions; after each
+  step, the list links back and forth, every block lies in the pool or the extra memory, the blocks are
+  contiguous except across the gap, and each live block's first and last bytes are where its header says.
+  0 failures; 9,757 blocks went to the extra memory; failed allocs 5,789 joined vs 8,363 with the pool alone.
+- d012_costume.cpp's Square log and wider range checks stay from test 333.
+- VitaSDK -O3: d012_heap_overflow.cpp compiles, no warnings. Not checked on the PC or the Vita.
+- Not a regeneration.
+
+## Test 333 (the CPU look picker back: the per-mode effect allocator keeps its own pool)
+
+Made on test 332.
+
+- **port-src/port/host/d012_heap_overflow.cpp**: only the start-up effect allocator (0x09B4D420) gets a
+  bigger pool from the extra memory; 0x09B4CF80 is set up over the game's own pool again, as before test 332.
+  Both set-up lines now give the game's own pool address.
+- **d012_costume.cpp**: Square in the menus that isn't taken as CPU Select logs the screen's words (at most 8
+  lines), so a failure next time shows which check missed. The look list's range checks reach 0x0C000000
+  (the end of the extra memory); d012_test_switches.cpp's too.
+- VitaSDK -O3: the three files compile, no new warnings. Not checked on the PC.
+- Not a regeneration.
+
+## Test 332's result (log c2b55968): the CPU look picker broken
+
+- Square on CPU Select did nothing: no "[costume] CPU character" line in the log (test 331's log has 19).
+  From test 331 to 332 only d012_heap_overflow.cpp could change it (the other changed files are the
+  natives' check, the stall watchdog and paperwork). The picker reads the select screen at fixed addresses
+  (0x09705540, workspace 0x097055C0). Test 332 moved both effect pools into the extra memory, so whatever the
+  game puts in them moved too. 0x09B4D420's pool (0x09B85700-0x09F62700 in test 328's captures) can't hold
+  those addresses; 0x09B4CF80's pool in the menus wasn't captured. That it holds the select screen is the
+  likely cause, not shown; test 333's log says (the picker's lines, and the pools' addresses).
+- Set-up was called once for each allocator in the whole log (6.28 s and 6.31 s), a battle included.
+- No hang, no stall, no out-of-room line in this log (one battle).
+
+## Test 332 (the effect allocators get bigger pools; a stall walks the heaps; the parts check out)
+
+Made on test 331.
+
+- **The effect allocators** (port-src/port/host/d012_heap_overflow.cpp): set up over a pool of their own size
+  plus 4 MiB from the extra memory (main 0x08867310 hooked), whole, so their blocks stay contiguous (they are
+  numbered, and moved to close gaps). 0x09B4D420 (3.86 MiB, set up once at start-up) becomes 7.86 MiB;
+  0x09B4CF80 (2.2 MiB, set up each mode) 6.2 MiB, given back when torn down (0x08867338 hooked) or set up
+  again. The game's own memory for each is still taken and freed as before (unused). A "[heap] the effect
+  allocator at ..." line says what each got; the "out of room" line stays. Before: only logged.
+- **Heap blocks up in the extra memory that aren't the port's** (a heap made inside one of its blocks, or in
+  an effect pool) now go to the game's free and usable-size; before, free skipped them and usable-size said
+  0. Heaps there may take extra blocks too (the check was "below 0x0A000000").
+- **A stall walks the heaps**: the stall watchdog calls the port once a stall (d012_stall_report, weak in
+  PortableKit/host/kernel/stall_watchdog.cpp); it walks every heap the game made (from the start and from
+  alloc's search start) and both effect allocators' lists, and logs where one breaks (a link out of memory,
+  a loop) with the block's words, or that they all end where they should.
+- **0x088DBE64's check is out** (test 331's result below); the native stays, hooked without the runtime.
+  difftest on test 328's states and 60 more random states: 0 differ. VitaSDK -O3: unit 0053,
+  d012_heap_overflow.cpp and stall_watchdog.cpp compile, no warnings.
+- Not checked on the PC: the pools (the game's own set-up and allocator on a bigger range) and the stall
+  report. The next log says.
+- A REGENERATION.
+
+## Test 331's result (log ee241c96): the check clean; a hang with two heavy DLC mods
+
+- [parts-check]: 968,192 calls, 968,107 compared, 0 different (the rest: the generated code didn't come back
+  to the caller, not compared). Replays 23, 20, 19, 17 and several fights.
+- **The hang** (979.6 s on): Cloud's DLC 1 costume replaced by a KH model mod against Lightning's DLC 6
+  replaced by a 2B model, both with assists. Loading the battle, GRAPHICS::GRAPHICS ran out and got 2.6 MiB
+  from the extra memory, and **the effect allocators ran out for the first time in any
+  log** (10 times in 1.2 s: 30-192 KiB from 0x09B4D420, 563 KiB from 0x09B4CF80; only logged, the game got
+  nothing). 0.1 s later the game thread stuck for good in the heap allocator (0x0885C6CC, called from
+  0x088DB068 with [0x089D7830]+8 or +4): no frame from 983.6 s to the end of the log (1086 s), no HLE call,
+  no preemption. The allocator walks a heap's block list until its end; a list that never reaches its end
+  loops forever (a link of 0 reads guest address 0 here, which the PSP would fault on). Which heap and what
+  broke it the log doesn't say: the effect allocators running dry just before is the likely cause, not shown.
+  The caller allocates from the object at [0x089D7830], the one 0x088DBE64 takes its records from; with the
+  check on, 0x088DBE64's writes were the game's own, and 0x088D16F4's native allocates nothing.
+- The mods: .edat files (encrypted; the model files 2.0 and 2.2 MB); not opened.
+
+## Test 331 (0x088DBE64's subtree by hand, check on; VMIDT faster for all code; the quad loop tightened)
+
+Made on test 330. Its result had the rule (frame-level cycles) unable to see a change this size; the
+function's own share had halved. Asked for a better rewrite: the subtree it calls, then.
+
+- **0x088DBE64 and everything it calls, by hand** (natives/d012_native_088DBE64.hpp, new; 9 functions, 1,391
+  instructions, nothing calling out): the sprite parts' animation walk. Per track, the key whose span holds
+  the time (or a looping one), its position eased, the part's matrix built (0x088DB650: offset and scale
+  eased, a sine wobble for kinds 2 and 3, three rotations), multiplied by the parent's; children recursed
+  into, or an 80-byte record taken (at most 170) and the quads' vertices counted. The VFPU is used through
+  the same context calls as the generated code (exact, prefixes included); the identity is written directly
+  when no prefix is pending; the sine (0x089A2C70) and everything else is plain C++. The frames are the game's.
+  Hooked at its entry, with the runtime (for the check); the same setting as 0x088D16F4 switches it.
+- **The check is on** (kCheck): each call runs the native with its writes logged, undoes them, runs the
+  generated code from the same registers and keeps its result; v0, v1, the VFPU and its control registers,
+  the FPU condition and every address the native wrote are compared. [parts-check] line every 512 calls;
+  after a difference the next two calls are captured (state_088DBE64_N.bin). Slower while on.
+- **VMIDT (AllegrexContext::execute_vfpu_matrix_init)**: with no prefix pending it writes the identity,
+  zeros or ones directly instead of going through the prefix rewrite. For every game function using it (108
+  places in the main code). 921,600 random cases (every register, size, operation, with and without
+  prefixes) the same as test 330's; a planted fault caught. 88 -> 37 ns a call on the PC.
+- **The quad loop** (d012_native_088D16F4.hpp): trunc.w.s cast directly in range; the matrix's zero terms
+  left out when the z column is finite (they change only a zero's sign, which the rounding loses).
+- **Checked on the PC**:
+  - difftest on test 328's three states (0x088D16F4, so 0x088DBE64 inside it): 0 differ, VFPU and FPU
+    condition included (--abi-vfpu, new in PortableKit/tools/difftest);
+  - 0x088DBE64 alone on 700 random states (tests/parts_states.py, new: trees of tracks and keys of every
+    kind and flag, children three deep, records near and at the limit, a parent matrix or none, prefixes
+    pending 5% of the time): 0 different. One kind of difference was left out of the random data: NaN
+    weights, where only the NaN's payload differs (which operand an add passes on: the compiler's choice);
+  - its sine against the generated one on 4,000,000 inputs (any bit pattern): 0 different (it found a
+    constant typed wrong at first);
+  - 27 planted faults: 22 caught; not caught: two 1-ulp changes in the sine's polynomials (rounded away),
+    the records running out when nothing was counted yet, a period of 0 (inf either way), and one FPU
+    condition write later overwritten;
+  - the check itself: on, the three states and 40 random ones 0 differ (the generated result kept, the
+    native's writes undone); with two planted faults it reported "memory differ" and "VFPU differ";
+  - tests/sprites_test.sh still 0 different; VitaSDK -O3: unit 0053 compiles with the check and without.
+- **Host instructions** (callgrind, x86, test 328's state 2, the same 102 runs; 0x088D16F4 with its callees):
+  test 328's code 57.7 M; the generated code with the new VMIDT 44.9 M; this build (check off) 31.9 M.
+  0x088DBE64's subtree: 18.3 M, 11.8 M, 9.8 M: most of its gain is the VMIDT change, which the generated
+  code gets too; by hand it is 17% under that. State 1: 15.7 M, 13.2 M, 7.3 M.
+- The measurement rule for the test after this one is still open (see test 330's result).
+- A REGENERATION (PortableKit/include changed: every unit is rebuilt).
+
+## Test 330's result (log 8a0763bd): the rule says out; the function's own share says it works
+
+- Three plays of Replay 23 without leaving the battle (one "battle in" line, at 113.9 s; the setting turned
+  off at 235.8 s and on at 357.7 s). Each play's fight starts with the same 0.33 s hitch (game code at
+  0x08AA7298): 117.9, 240.1, 360.7 s; each ends with an autosave: 225.2, 343.3, 455.5 s. The windows are taken
+  from those starts (play 1 from "battle in" gives the same median).
+- **The rule** (game core median cycles a frame, [pmu], 20-50 s in): on 14.44 M, off 14.02 M, on 13.90 M.
+  The first "on" play is not lower: by the rule, taken out.
+- **But the rule can't see a change this size**: the 5-s values run from 10.2 to 17.1 M within each window,
+  and what the rewrite aims to save is about 0.3 M a frame. Over the whole fights the medians are 12.84 /
+  13.08 / 13.31 M (on / off / on), and fps 28.42 / 28.47 / 28.19, all within that noise.
+- **The function's own share** ([hot], 0x088D16F4 with its callees, the whole fights): median 1.95% on,
+  3.8% off, 2.1% on (means 1.95 / 3.49 / 1.91%): roughly halved in both "on" plays, about 0.5 ms of a 33-ms
+  frame, as the PC measurement said. Not the rule fixed beforehand.
+- Nothing else in the log out of the ordinary (menus, the replay load, three autosaves).
+
+## Test 330 (0x088D16F4 by hand: the check out, its own setting, measured in three plays of Replay 23)
+
+Made on test 329.
+
+- **The check is out** (natives/d012_native_088D16F4.hpp). The quad loop's statements stay for a pending VFPU
+  prefix. tests/sprites_test.cpp now does the comparison itself (both on the same memory, frame and VFPU
+  restored between): seeds 1, 7, 8 at -O3 and 9 at -O2, 50,000 elements each: 0 different; five planted
+  faults caught again. difftest on test 328's three states: 0 differ (VFPU and FPU condition included), and
+  with each of four callees made to fail: 0 differ. VitaSDK -O3: unit 0051 and d012_camera.cpp compile.
+- **New setting**: "Hand-written: sprite lists" (the Developer page, under "Hand-written functions"; on at
+  every start): off, 0x088D16F4 declines and the generated code runs. The log gets "[sprites] hand-written
+  sprite lists on/off" when it changes and "[sprites] battle in; ... on/off" when a battle starts.
+- **To do on the Vita**: Replay 23 three times from the start, with the setting on, then off, then on (hold
+  SELECT between plays). Let each play run past 50 s.
+- **Rule, set before the test** (as in test 329): for each play, the median of the [pmu] core 0 "a frame N M
+  cycles" values between 20 and 50 s after its "battle in" line. Kept if both "on" plays are lower than the
+  "off" play; otherwise taken out.
+- A REGENERATION.
+
+## Test 329's result (log 0d3d73f3): the check, 0 different
+
+- [sprites-check]: 25,600 calls, 587,225 elements (2,257,111 quads) built both ways and compared, 0
+  different; none by the game's statements (no VFPU prefix was ever pending); nothing captured. Replay 23
+  (82-183 s), then Replay 17 (190-342 s) and its results screen to the end (about 4 elements a call). The
+  function is also called on the menus with nothing to draw (0 elements).
+- Nothing broke. Speed isn't comparable (both versions ran): the [hot] share of 0x088D16F4 rose from 3.1% to
+  4.9% in Replay 23 and from 4.0% to 7.5% in Replay 17 (test 327's log 80514b07 against this one). Replay 23:
+  fps 28.0 (28.1 in 327), game core 12.26 M cycles a frame (12.17); Replay 17's fight: 28.5 (29.0), 12.82
+  (11.89). The GRAPHICS heap's "out of room" at Replay 17's start is in 327's log too.
+
+## Test 329 (0x088D16F4, the battle's sprite lists, by hand, shipped with its check on)
+
+Made on test 328.
+
+- **What 0x088D16F4 does** (read from its code): for each sprite list of a battle object (a chain through
+  +36; skipped when hidden or flagged), 0x088DBE64 counts each part's quads, vertex memory for all of them is
+  taken from the display list (0x089A00F4), and each element's quads (10-byte records: flags, a texture rect
+  index, two corners) become four vertices: texture coordinates from the rect (flags 1 and 2 flip them), a
+  colour per corner (one colour, the material's, or the material's times the rect's corner colours), and the
+  corners either offset (and scaled) or put through the element's 4x4 matrix (0x089A3F40, VTFM4). The quads go
+  out in batches with 0x089A05F0 (sceGuDrawArrayN, strips of 4); a batch ends when the blend mode changes
+  (blend state written first, 0x089A12A4) or an element draws with flag 4. In the three states: 50-200 quads
+  a call, every corner path used.
+- **By hand** (vita/natives/d012_native_088D16F4.hpp, new, hooked at its entry; behind "Hand-written
+  functions"): the whole function, the GE helpers it inlines included; every call out goes through the
+  runtime with the frame and the callee-saved registers as the game's code has them, so a call that doesn't
+  come back leaves a state the generated code carries on from. The quad loop is the part that counts: values
+  stay in host registers, VTFM4 is done on floats in the runtime's order (sums from 0, column by column) and
+  the VFPU is written once per element as the last VTFM leaves it, round.w.s without the library floor. With a
+  VFPU prefix pending (never seen), the loop runs the game's own statements, extracted from the generated
+  code at build time (make_sprite_quads.py, run by apply_hot_natives.py; not in the source tree).
+- **The check is on** (kCheck): every element's quads are built both ways and the game's statements' result
+  is kept; the vertices, the colour slots, the vertex and batch counts, f20/f22 and every VFPU lane are
+  compared. The log's [sprites-check] line, every 512 calls, gives the elements and quads compared and how
+  many differed (with each of the first five differences on a line of its own); after a difference the next
+  two calls are captured as ux0:data/D012/state_088D16F4_N.bin. Slower than 328 while it is on (both run).
+- **Checked on the PC**:
+  - difftest on test 328's three states against the generated code: 0 differ, at the return v0, v1, s0-s7,
+    gp, sp, fp, f20-f31, every VFPU lane and its control registers and the FPU condition, every call's
+    arguments, and all memory outside the frame; with each of its six callees made to fail in turn (the
+    generated code finishing from the native's hand-over): 0 differ;
+  - vita/natives/tests/sprites_test.sh (new): the quad loop on random elements (every corner and colour path,
+    flips, rects past the table, NaN, infinity, signed zeros, values past the int range, prefixes pending)
+    through the check: x86 -O2 and -O3, seeds 7-9, 50,000 elements each: 0 different; ARM (Cortex-A9, NEON,
+    -O3, under qemu): 6,000, 0 different;
+  - 27 planted faults caught (flips, colour shifts and clamps, the corner paths, the matrix's columns and
+    its zero term, the rounding's range, the depth counter, z, the blend command's v1, the colour blend, the
+    vertex memory's size, the batch's start, the VFPU left behind, f20, the counts). Two were seen by neither
+    test: the FPU condition bit not set (later calls overwrite it in these states) and the matrix sums started
+    from -0 (different only when every term is -0);
+  - host instructions in the function itself (callgrind, x86): 13.7 M -> 6.4 M (state 1), 31.1 M -> 14.9 M
+    (state 2) over the same runs; a whole call, callees included: 11.4 -> 7.2 us, 43.8 -> 32.3 us.
+  - VitaSDK -O3: the hooked unit compiles with the check and without it, no warnings.
+- **Out**: test 328's capture native (d012_capture_points.hpp) and d012_battle_seconds (d012_camera.cpp).
+- apply_hot_natives.py: the extracted statements generalized (EXTRACTS); a hook whose arguments changed is
+  replaced.
+- The decision rule for the measurement (the next test: the check out, a setting for this rewrite alone),
+  fixed now: three plays of Replay 23 from the start, on / off / on; it stays if the game core's median cycles
+  a frame ([pmu]) over 20-50 s after the battle starts are lower in each "on" play than in the "off" play.
+- A REGENERATION.
+
+## Test 328's result (log, three state files)
+
+- The battle overlay went in at 72.7 s; the states were written at 101.6, 120.0 and 135.5 s. All three are
+  whole (212 registers, 64 MB of RAM) and replay on the PC: the generated code against itself 0 differ.
+
+## Test 328 (0x088D16F4's entry states captured in Replay 23)
+
+Made on test 327.
+
+- **What**: three entry states of 0x088D16F4 for writing it by hand on the PC (difftest, then the rewrite
+  with its check on in the next build). natives/d012_capture_points.hpp (new) hooks it with a native that only
+  captures and declines, so the generated code runs as before. It writes one call each at about 20, 35 and
+  50 s after the battle overlay goes in (d012_battle_seconds, from d012_camera.cpp's overlay hook), first
+  battle only, as ux0:data/D012/state_088D16F4_<n>.bin.
+- **To do on the Vita**: from the start, load Replay 23 and let it play; three files, each a pause of several
+  seconds while it is written. Don't read speed from this run. The files hold game memory: kept local.
+- Removed once the files are in. VitaSDK -O3: the hooked unit (0051) and d012_camera.cpp compile.
+- A REGENERATION.
+
+## Test 327's result (logs 80514b07 and 7ee48b01)
+
+- Nothing broke. Log 80514b07: 19 fights. Most are near 30 during the fight and GPU-bound at the finish
+  (flip 5-15 ms, the picture 40-85 ms behind). Replay 23 (and the live fight it was saved from) is held by the
+  game thread: 25 of its 31 slow seconds had the game thread at 33-45 ms a frame while the renderer had room
+  (the game waited 0.02 ms a frame for it; list reader 18-29 ms, drawing 17-27 ms). Its finish is GPU-bound.
+  The two draw logs (1132 and 1648 s) were taps while wiping the screen: each held the game 5-10 s.
+- Log 7ee48b01: three CPU profiles in Replay 23. The two in the slow stretch (26.2 and 29.0 fps; game code
+  36.2 and 31.9 ms a frame): 0x089B1994 1.84 / 1.90 ms on its own, **0x088D16F4 1.67 / 1.54 ms on its own
+  (2.74 / 2.44 with its callees)**, the second largest; the graphics library 3.72 / 3.05 ms in all; the model
+  module 3.35 / 3.07; collision 1.75 / 0.99. 0x08B37604 only 2.3-2.5 ms. 0x088D16F4 is entered mostly through
+  0x088D15BC > 0x088CED50 (about 1 ms) and 0x088D15E0 > 0x088CEE0C (about 0.55 ms); 1,187 instructions, it
+  writes GE state through the graphics library and many 16-bit values: a draw builder, battles only.
+- Next: 0x088D16F4 by hand (test 328 captures its states), then the display-list bypass for battles.
+
+## Test 327 (measuring code removed, comments shortened)
+
+Nothing new to measure: play as usual and check nothing broke (pictures, menus, music, the Settings page,
+the corner taps).
+
+- **Timed tests gone.** host/bench/timed_tests.* (the SELECT menu's map draw test, loops A/B, render-memory
+  A/B, the contention modes) replaced by host/bench/cpu_profile.*: the top-right corner tap and the menu's
+  CPU profile still record 30 s after 5 s of settling ([cpu-profile] lines; a stall of 1 s or more discards
+  it). The test's PC test (tests/timed_tests_tests.cpp) is gone too.
+- **Renderer** (gxm_renderer.cpp, 6,849 -> about 6,040 lines). Switches nothing set any more are fixed at
+  their only value and their off paths removed: pipe-index cache, grouped draws, half precision, direct
+  reads, effect trimming, palette expansion, opaque draws (and by vertices), short off-screen targets,
+  exact alpha, strip batches, 16-bit textures, EX Revenge filter, resident vertices, GPU vertices (all on);
+  the batch census (off); vertex buffers in uncached memory, the depth buffer in video memory (the memory
+  moves at a flip are gone). Removed with them: the GPU-off and draw-dropping test modes, the 150-frame
+  report lines nobody read any more (vertex kinds, reuse, render to texture, effect trim reasons, HUD hold,
+  opaque reasons, resident slabs, texture decode costs, EX Revenge, palette reads, merges, the compiler
+  shadow, unshown buffers, hand-off bytes, state changes, the census, buffer copies) and their counters in
+  the draw paths, and the full-screen flash log. Kept: the per-frame timing lines ([gxm] per frame,
+  scenes, textures, rendering thread, files), the GPU profile, the draw log and the stage sampler.
+- **List reader** (ge_state.cpp): the display-list compiler's shadow run removed (it checked 1 call in
+  1,009 and tracked every command of every list), the per-command program-change counters and the merge
+  counters too. The list depth for merging is now a counter. tests/compiler_shadow_tests.cpp is gone; the
+  merge test and the matrix bypass test no longer read the merge counters (the bypass test's planted
+  faults 12-15 were also updated to the current code: 15 of 15 caught).
+- **Elsewhere:** the [dialog] redraw timing and thread clocks (vita_platform.cpp), the block-sampling
+  build (count_blocks.py --sample and its sampler in stall_watchdog.cpp), the costume screen's diagnostic
+  log lines (Square, cursor, battle sides, hook calls; the "CPU character loads in" line stays), the ATRAC
+  first-45-s failure log and the 5-s [atrac] decode-ahead tally, the media pipe's contention-test drops
+  and reader timing, and draw_prep's unlit-material switch (fixed on).
+- **Comments:** the renderer's rewritten whole (shorter, no history); the longest comments in
+  codegen_main.cpp, corpus_abi.hpp, runtime.hpp, hle_extension.hpp, hle_media, hle_io, hle_threadman,
+  hle_atrac, vita_platform, profile.hpp, d012_camera and three natives shortened; misplaced comments left
+  over from earlier removals moved or dropped. Comment-only edits were checked with comments stripped.
+  About 167 KB and 3,100 lines less source than test 326. The rest of the comment pass is still to do.
+- Checked: every changed Vita file compiles (-O3); the renderer's switch folding compared function by
+  function with the old code compiled with the switches as constants (only the expected functions differ);
+  the PC tests that build pass (merge draws, GE versions, GXM geometry, held depth, texture decode and the
+  rest; savedata needs keys, loop_locals and the host-check targets failed the same way before); the
+  matrix bypass test passes with 15 of 15 faults caught.
+- A REGENERATION (the natives' test files changed).
+
+## Test 326 (the key prefetch kept, always on)
+
+- **Comment cleanup, continued** (after 326 was packaged; goes into the next build): vita scripts and lists,
+  build.sh, vita.cmake and port-src's d012_camera.cpp rewritten in plain language. apply_hot_natives.py also
+  lost two dead parts: the removal of test 66's old inserts (every regeneration starts from a fresh folder)
+  and the local-context copy (its list has been empty since test 205); its output on a generated tree is
+  byte-for-byte the same. Every other file: comments only (compared with comments stripped).
+- Then every comment outside the renderer that cited tests, the reviewer or past sessions was rewritten
+  (port-src, PortableKit's host, include, src, tools and tests, the natives' tests): what the code does and
+  why, with history left here. One-line pointers to CHANGELOG remain where they stop a failed idea being
+  retried (gen_env.sh). The renderer (PortableKit/host/gpu) is left as it is until it's handed over.
+  Comments only (checked with comments stripped), except apply_hot_natives.py above.
+
+- natives/d012_native_089B1994.hpp prefetches the next channel's keys at its cursor every time; the switch
+  `d012_anim_keys` is gone.
+- Measuring removed: the lower left corner tap (vita_platform.cpp is back to test 324's), the per-second
+  reports (back to every 5 s), the setting on the [pmu] lines, and the 0x089B1994 slot in
+  pmu_functions.txt.
+- Checked: difftest against the generated code on test 319's three states, 0 differ; compiles for the Vita.
+- A REGENERATION.
+
+## Test 325's result
+
+Log 4c92579c. Replay 17 three times: twice with the key prefetch off, once on. (Taps at 204-211 s switched
+it a few times on the results screen; nothing was measured there.) Each run: about 15 s of intro, 127 s of
+fight, then the results screen. The runs line up second for second (best offset 0 s by calls a frame).
+
+- **Second off run against the on run (the rule)**: 136 matched seconds. On used fewer cycles a frame in
+  102 (75%), median -2.75%, total -2.9%. Passes: kept.
+- First off run against the on run: on lower in 108 of 136 (79%), median -2.9%.
+- The two off runs against each other, as a check of the noise: lower in 70 of 136 (51%), median -0.3%.
+- Where both runs had the same calls a frame within 0.5 (57 seconds), on was lower in 50, median -2.6%.
+
+## Test 325 (the key prefetch re-measured: Replay 17 once off, once on)
+
+- **Why**: test 324's Replay 17 windows weren't comparable (see its result). The user's design: play the
+  replay twice, once with the key prefetch off and once on, and compare the same moments.
+- **What**: PortableKit/host/bench/pmu.cpp reports every second instead of every 5 s and prints the setting
+  on the [pmu] and [pmu-fn] lines. The key prefetch starts off; a tap in the touch screen's lower left corner
+  (160 x 136 pixels) switches it and logs "[anim-keys] key prefetch on/off"
+  (PortableKit/host/platform/vita_platform.cpp). Nothing else changes.
+- **The rule (fixed before the test)**: the two runs are lined up by the battle overlay's install time, then
+  shifted by up to 3 s to whichever offset best matches 0x089B1994's calls a frame (the workload, which the
+  prefetch doesn't change). Matched seconds are pairs, leaving out each run's first 5 s. The key prefetch
+  stays if 0x089B1994 has fewer cycles a frame in at least two thirds of the pairs and the median difference
+  is at least 1% lower. Otherwise it comes out. The map already passed in test 324. Either way the switch,
+  the slot and the per-second reporting come out afterwards.
+- Not a regeneration.
+
+## Test 324's result
+
+Log d5e6998e: the world map (69-254 s, running and dodging through the forest), then Replay 17 (262 s on).
+
+- **Map**: with the key prefetch on, 0x089B1994 used fewer cycles a frame in 13 of 18 window pairs, median
+  -5.7%. Passes. Its data stall share dropped from about 19% to 13% in every pair.
+- **Replay 17**: on was higher in 10 of 16 pairs, median +25%. Fails the rule as written. But the windows
+  weren't comparable: the animation's calls a frame swing from 2 to 63 between 5-s windows of the replay,
+  and the "on" windows happened to hold more work. The data stall share dropped from about 19% to 13% there
+  too. The rule compared cycles a frame between neighbouring windows, which works where the load is steady
+  (the map) and not in a replay. The user chose a re-test (325) over removing it.
+- **Frame rate**: the user saw small dips running and dodging through the forest as leaves come up, not
+  really felt, otherwise around 30. On the map the game thread needs 32-35 ms a frame against 33.3, with
+  single frames of 45-50 ms; the seconds with them show 28-29 fps.
+
+## Test 324 (animation: the next channel's keys prefetched, measured; cleanup)
+
+Made on test 323 with its capture points removed.
+
+- **Why**: the animation evaluator (0x089B1994) spends much of its time waiting on memory. It already
+  prefetches the next channel's bone (test 217). A channel takes over a thousand cycles on the Vita (about
+  1.2-1.3 M cycles a frame for about 1,100 channels), so one channel ahead is early enough; what isn't
+  prefetched is each channel's keys, read at a random place per channel. Test 275 prefetched the first 64
+  bytes of the next channel's key array, but the key search starts at the channel's cursor, which in a long
+  clip is far from the start. This prefetches the two lines at the cursor instead.
+- **What**: natives/d012_native_089B1994.hpp, with `d012_anim_keys` set, prefetches the next channel's keys
+  at keys + cursor (two 32-byte lines). PortableKit/host/bench/pmu.cpp flips `d012_anim_keys` after every
+  5-second report and prints it on the [pmu] and [pmu-fn] lines; [pmu-fn] now also prints cycles a frame.
+  Slot: 0x089B1994.
+- **The rule (fixed before the test)**: windows paired with their neighbour, 0x089B1994's cycles a frame
+  compared (cycles a call can't be used: it hands calls back). Keep the key prefetch if, on the world map,
+  it's lower in at least two thirds of the pairs and the median paired difference is at least 1% lower, and
+  in Replay 17 the median isn't more than 1% higher. Otherwise it goes. Either way the switch and the slot
+  come out afterwards.
+- **Checked**: difftest with the new code against the generated code on test 319's three map states:
+  0 differences.
+- **Cleanup in the animation code** (no change to what it computes):
+  - Removed the old single-key and slerp paths (`evaluate_single_key`, `slerp_keys`, and the slerp hook
+    make_evaluate.py added to the extracted statements). They only ran with mask bits that have been off
+    since test 270, and evaluate_native already covers them.
+  - Removed the leftover measuring switches and counters: `d012_fast_on`, `d012_prefetch_on`,
+    `d012_fast_mask` (the volume loop's prefetch is now always on, as it already was), `d012_anim_counts`,
+    `d012_layer_counts` and the [anim] log line.
+  - evaluate_channel split into evaluate_native and evaluate_statements, so tests can compare the two
+    directly. tests/single_key_test.cpp, statements_compare_test.cpp and statements_native_test.cpp
+    deleted (they tested the removed paths or were one-off checks from test 224).
+  - Checked: tests/native_eval_test.cpp, seeds 1-3, 30,000 cases each, 0 differ; its three planted faults
+    caught. tri, ground, lookup, points, collision, GU state and model tests: 0 differ. Volume test on the
+    PC and under qemu-arm (NEON): 0 differ, the planted fault caught. All 15 hooked units compile for the
+    Vita at -O3.
+- **Comments** in the hand-written functions (vita/natives/*.hpp) rewritten in plain language; test numbers
+  and history are left to this file. The rest of the tree follows in later builds.
+  A script compares each file with comments stripped against the previous version; only the files listed
+  above changed code.
+- A REGENERATION.
+
+## Test 323's result
+
+Logs and states from the map and Replay 17 (the user did the GPU recording in Replay 17).
+
+- **The states**: 64 MB each (not 24 as written), and each held the game for about 10 s, not 1 s.
+- **GPU, Replay 17**: about 30 ms of GPU work a frame, so the GPU sets the pace there. The HUD's own scene
+  costs about 8 ms. In it, the gauges' masks (2D quads of up to a third of the screen, colour masked, writing
+  depth, alpha-tested on one opaque texel of a mostly clear atlas) cover 1.5-2 million pixels a frame. The
+  sparks were not a visible GPU cost. A renderer change (gpu/gxm_renderer.cpp footprint_opaque: the opaque
+  path widened from whole textures to the texels a 2D draw samples; host test gpu/tests/footprint_test.sh,
+  four planted faults caught) is written and held back: the user is wary of renderer changes until the
+  renderer is handed over. Not in a build.
+- **The sparks callback (0x0884CF64)**: both captured calls did the triangle test (native since test 313)
+  and left; no sparks made. The emitter runs only on a hit: its rewrite is dropped.
+- **PC profiles** (sampled, difftest --time from the states; a local difftest copy restores only the pages a
+  run changed):
+  - 0x0880EA20 (swing bones): 8 us a call on the PC, all in the hand-written swing code, spread over
+    update, along, aim_local, limit_local, angle, body_local (8-15% each). No single hot path.
+  - 0x0883AF80: mostly in two natives already written (0x0889CF04 22%, 0x088976E4 16%); the generated code
+    left is spread thin.
+  - 0x08B37604 (battle overlay update): 14-22 us a call, spread over many small functions and the calls
+    between them; no function over 5%.
+- **Swing bones' unused work**: none that can go exactly. Both callers (0x08806178, 0x088281C0) run it for
+  every character each frame without a visibility test, and the node positions it writes are read the next
+  frame: skipping it for an unseen character changes its hair and cloth later.
+- Taken out after the results: the capture points (natives/d012_capture_points.hpp deleted, its two natives
+  out of apply_hot_natives.py, 0x08B37604 out of capture_functions.txt) and the renderer change (kept locally
+  for later, with its test).
+
+## Test 323 (entry states of plan items 1-4, for the PC)
+
+Made on test 322 with its placement taken out (build.sh, vita.cmake as in test 321; make_section_order.py and
+hot_order.txt deleted).
+
+- **What**: the plan's items 1-4 together (the user). Each needs real entry states to be profiled and replayed on
+  the PC before anything is written: two calls each of 0x0880EA20 (swing bones; calls 3,000 and 9,000),
+  0x0883AF80 (2,000 and 6,000), 0x0884CF64 (the wall-contact callback; 3,000 and 9,000), written as
+  ux0:data/D012/state_<address>_<n>.bin. natives/d012_capture_points.hpp (new): capture_at and two natives
+  that only capture and decline (the generated code runs as before). 0x08B37604 (battle overlay) through
+  capture_functions.txt (calls 1,000 and 3,000 of each scene, up to six).
+- Each file is 24 MB and holds the game for about a second while it is written: up to 12 short hitches.
+  The files hold game memory: kept local, never distributed.
+- **The sparks on the GPU** (the user: do the spark work whole, CPU and GPU, in one go). The callback's rewrite
+  makes the same draws, so it only helps the game thread. Whether the GPU's battle time goes to effect draws is
+  read with what the renderer already has: the GPU profile (lower right corner: each scene's GPU time, the
+  batches covering most pixels) and the draw log (right edge: three frames' draws, each with its state).
+  Test 273's battle profile had one scene of 445 batches from 446 draws, 413 blended, 0.011 million pixels
+  and 3.3 ms (306 ns a pixel): many tiny blended draws costing by their number, not their pixels. If the
+  sparks are those, they are merged in the renderer (what breaks them apart is read from the draw log; the
+  earlier batch census, tests 112-113, found programs and textures, not transforms, breaking battle batches).
+- Nothing else changes in what runs. The capture points are removed in the next build.
+- A REGENERATION.
+
+## Test 322's result (log a818ee6d): the code placement fails its rule; taken out
+
+- The build linked and ran (the ordering file accepted).
+- The world map (115-144 s, 30 s: 6 windows, not the two minutes asked): instruction-cache stalls median 14.4%
+  (13.6-14.9) against test 321's "skip on" windows' 15.1% (14.1-15.2): 0.7 points lower, the rule asked for
+  1.5. Cycles a frame 13.66 M against 13.90 M (not higher). The fps: min 28.3, 5% 28.4, median 29.8.
+- The run then had three battle stretches (187-232, 248-313, 731-791 s): 9.7-10.7 M cycles a frame, the
+  instruction-cache stalls 16.0-16.7%; test 321's Replay 17 (a different fight, 12.9 M cycles) had 15.4%: not
+  comparable.
+- Replay 17 (1,576-1,753 s; first missed, the first analysis read only three of the six battle-overlay
+  stretches): instruction-cache stalls 15.6% against test 321's 15.4%; 12.80 M cycles a frame against 12.88 M;
+  fps min 17.4, 5% 25.1, median 29.9, mean 28.86 (321: 17.4, 24.2, 29.9, 28.87). No gain there either.
+- The other stretches (187-232, 248-313, 731-791, 858-1,281 s) are fights on lighter stages (the user): 30 fps
+  median, the game thread 24-26 ms; no earlier log of them.
+- By the rule: taken out (build.sh's -ffunction-sections and the make_section_order.py step,
+  port-src/port/vita/vita.cmake's --section-ordering-file, vita/make_section_order.py, vita/hot_order.txt). The
+  map sample was short, so the result is weak either way; recorded so it can be tried again with a longer run.
+
+## Test 322 (the most used code placed together, for the instruction cache)
+
+Made on test 321.
+
+- **Why**: on the world map 14-15% of the game thread's cycles are instruction-cache stalls in every log
+  (0b51de1b, 2a406b34, 257c0b84, e39346e0, 73044f96), slow windows or not; the game's code and the natives are
+  spread over megabytes, and a frame runs from many places in them (the [hot] lines: 76 functions above 0.1%
+  of the samples). The slow stretch the user saw (near the gates: an info panel, the gate's lights, a dodge's
+  light effects, sand) is game-thread work spread thin over the draw setup (0x089A12FC, the GU library's
+  command writer), vector transforms, culling and an effect dispatch, each 1-3%: no one function to rewrite.
+- **Where code sits** (no change to what runs):
+  - build.sh compiles every unit with -ffunction-sections (CMAKE_CXX_FLAGS: every unit compiles once) and runs
+    vita/make_section_order.py (new) before CMake: it finds each address of vita/hot_order.txt (new: the 76
+    functions at 0.1% or more of the [hot] samples in logs 73044f96, e13848fd, 257c0b84, most used first) by
+    the generated code's register_function line and writes build/section_order.ld: the natives
+    (.text._ZN4d012*) first, then each hot unit's functions (by name pattern: the unit, its _entry and
+    _measured).
+  - port-src/port/vita/vita.cmake passes it to the linker (--section-ordering-file, VitaSDK ld 2.46.1).
+  - Checked here: the VitaSDK links a small program with this very file (the listed sections first, the rest
+    after) and vita-elf-create converts it; the generated units and pmu.cpp compile with -ffunction-sections;
+    the script finds all 76 addresses in the local generated code. The full link only happens in the user's
+    build: a mistake there stops the build, it cannot change the game.
+  - The overlay corpora built as their own modules (over 1 MiB: the battle overlay) are not reordered.
+- **Rule, set before the test**: against test 321's "skip on" windows on the map (instruction-cache stalls
+  15.1%, 14.1-15.2; 13.90 M cycles a frame): kept if this build's map windows have their median instruction-cache
+  stall share at least 1.5 points lower and cycles a frame not higher in the median. Otherwise taken out.
+- **Taken out** (test 321 read): d012_layer_skip, pmu.cpp's flip and labels, 0x089B1994's slot; the skip is
+  always on.
+- A REGENERATION, and every unit compiles again (new compile flag).
+
+## Test 321's result (log 73044f96): the zero-weight layer skip kept
+
+- [pmu-fn] 0x089B1994, cycles a frame in paired windows (on, off):
+  - the world map (97-288 s): lower with the skip on in 16 of 19 pairs; medians 1,279k on, 1,322k off; median
+    pair difference -52k cycles a frame (about 0.4% of the frame);
+  - Replay 17 (336 s on): lower in 16 of 17; medians 460k on, 882k off; median pair difference -417k (about
+    3.2% of the frame).
+  - The rule (two thirds of the pairs) is met in both: kept.
+- Frame rates by window (each second assigned to the window it fell in):
+  - the map, skip on 95 s: min 27.9, 5% 28.2, median 29.2, mean 29.20; off 94 s: min 26.4, 5% 27.1, median
+    28.9, mean 28.83;
+  - Replay 17, on 83 s: min 21.2, 5% 25.4, median 30.0; off 87 s: min 17.4, 5% 24.0, median 29.8.
+  The whole run's map minimum (26.4) is an "off" window's.
+- Next build: the switch (d012_layer_skip), its labels and the slot come out; the skip stays on.
+
+## Test 321 (the zero-weight layer skip, check out, measured in alternating windows)
+
+Made on test 320.
+
+- **Test 320's result** (log e13848fd): [anim] on the map 8-18 zero-weight layers a frame (1,400-3,100
+  channels skipped, against about 1,100 evaluated), in Replay 17 9-23 (1,400-3,800); check failures 0 in every
+  report (about 9 minutes). Frame rates against tests 312-318 (seconds after each scene's first 6 s):
+  the map min 26.8 fps (24.9-26.3 before), 5% 27.8 (26.6-27.8), median 29.5 (28.7-29.0), but 55 s of map
+  only; Replay 17 min 17.4 (the same render-bound moment in every run), 5% 26.2 (23.2-25.5), the game
+  thread's median 28.3 ms (31.0-32.6). The check still read every skipped channel's head, which costs less
+  than the loop it replaced.
+- **The check is out** (natives/d012_native_089B1994.hpp): a zero-weight layer's call leaves at once.
+- **Measured**: d012_layer_skip (weak; defined in pmu.cpp, which flips it after every report) switches the
+  skip; the [pmu] and [pmu-fn] lines say "layer skip on/off". pmu_functions.txt: 0x089B1994. It calls into
+  the game through the runtime (0x089B9150, 0x08935828), so cycles a call are not comparable when a call
+  hands back (test 315): the rule compares its cycles a frame.
+- **Rule, set before the test**: adjacent windows on the map paired (on, off). Kept if 0x089B1994's cycles a
+  frame (calls a frame times cycles a call) are lower with the skip on in at least two thirds of the pairs.
+  Otherwise taken out.
+- Checked: difftest on test 319's three states against the generated code: 0 differ (call 3, the zero-weight
+  layer: about 0.4 us against 2.1 us best); tests/model_test.sh seed 5, 4,000 cases: 0 differ. VitaSDK -O3:
+  unit 0107 and pmu.cpp compile.
+- A REGENERATION.
+
+## Test 320 (animation layers at zero weight skipped whole, check on)
+
+Made on test 319.
+
+- **Test 319's states** (D012.zip: three calls of 0x089B1994 on the map, at 111, 137 and 161 s), replayed on
+  the PC (difftest, the main and battle corpora with every rewrite, against the generated code: 0 differ):
+  - call 1: blend mode 0, 160 channels on 65 bones, evaluated (about 9 us on the PC);
+  - call 2: blend mode 1, 195 channels, none evaluated, each updating its bone's slots (about 3 us);
+  - call 3: blend mode 0, 163 channels, none evaluated: the layer's default weight is 0, so every channel is
+    skipped, but the loop still reads each record and its bone (about 2 us on the PC; on the Vita the bones
+    are scattered 256-byte records: a cache miss each).
+  So a large share of the calls are layers fading in or out at weight 0, walked channel by channel for
+  nothing.
+- **natives/d012_native_089B1994.hpp**: in blend mode 0, without flag 0x1000, with the default weight +-0
+  (c.eq.s), every channel is skipped (a bone not yet written gets the default weight, 0, and the zero-weight
+  check skips it; a bone already written is skipped because flag 0x1000 is clear) and a skipped channel in
+  mode 0 writes nothing: the call leaves as the loop's end would (v0 = v1 = the count), without the loop.
+- **The check is on** (kZeroLayerCheck): when the shortcut applies, the heads are still read as the loop
+  would, and a channel that would not be skipped is counted and the loop runs as before: the game is
+  unaffected either way. [anim] gives the zero-weight layers a frame, their channels, and the check's
+  failures (a total from the start).
+- **Checked on the PC**: difftest against the generated code on test 319's three states, with the check and
+  without it: 0 differ; call 3 without the check 0.6 us against 3.0 us (the generated code) and 1.7 us (the
+  hand-written loop). tests/model_test.sh seed 3, 4,000 cases: 0 differ. VitaSDK -O3: unit 0107 and pmu.cpp
+  compile. The capture is out.
+- A REGENERATION (the natives changed).
+
+## Test 319 (three animation states captured for the PC)
+
+Made on test 318.
+
+- **Test 318's result** (log e39346e0), the world map:
+  - [anim]: about 1,081 channels a frame (578-1,144), only 16 slerps a frame reaching asinf and sinf (8-34;
+    15 of them the second asinf too). Test 222's 274 slerps a frame were channels of the slerp type; most of
+    them take the "nearly the same key" lerp and never reach the library.
+  - [math-bench]: asinf 7,915 ns a call, sinf 625 ns (about 3,500 and 280 cycles). The asinf figure is not to
+    be trusted: newlib's __ieee754_asinf is about 70 VFP instructions with a hardware square root (vitasdk
+    libm.a), and the bench timed wall-clock time once during boot, when the loading threads share the core.
+  - Either way the slerp's library calls are small: at the measured figures about 0.28 ms a frame
+    (31 asinf, 48 sinf), at the likely ones about 0.05 ms, against 0x089B1994's 8.9% of the game thread's time
+    ([hot], median). Not where the animation's time goes.
+- **On the PC, ARM instructions a channel** (tests/anim_bench.cpp for cortex-a9 -O3, counted under qemu): a
+  single key 257, a slerp 900, a lerp 465. The map's mix gives about 400 a channel, about 430,000 a frame, which
+  at the measured IPC (0.62) explains roughly half of 0x089B1994's time: the rest is outside the channel
+  evaluation (the loop over records, the bones, the key search) or in memory the bench keeps cached.
+- **Captured** (natives/d012_native_089B1994.hpp): the entry state of calls 15,000, 30,000 and 45,000 of
+  0x089B1994 (about 30, 60 and 90 s into the map), as ux0:data/D012/state_089B1994_N.bin (24 MB each; each
+  holds the game for about a second while it is written). With them the whole call is profiled on the PC with
+  the map's real channels.
+- **Out** (read): [math-bench] and the slerp counts in [anim].
+- VitaSDK -O3: unit 0107 and pmu.cpp compile. A REGENERATION (the natives changed).
+
+## Test 318 (the animation's slerp: what its library calls cost on the Vita)
+
+Made on test 317.
+
+- **Why**: the map's slow seconds are the ones with more characters animating (PLAN_CORES item 4, from the
+  [hot] lines of logs 0b51de1b, 5bc53868, 2a406b34). 0x089B1994, hand-written, takes about 3.9-4.8 ms of a map
+  frame; on the Vita a channel averages about 1,400 cycles against 230-770 x86 instructions on the PC. In
+  the Vita build its only calls are the slerp's asinf (up to two) and sinf (three), newlib's, which the
+  generated code's VFPU emulation also uses. Their cost on the Vita was never measured.
+- **[math-bench]** (PortableKit/host/bench/pmu.cpp): once, at the first flip, on the game thread: 100,000
+  calls each of asinf (arguments 0-1) and sinf (0-pi/2) against an empty loop of the same shape, timed with
+  sceKernelGetProcessTimeWide; ns and cycles a call. Runs with or without the PMU plugin. About 0.1-0.2 s at
+  boot.
+- **[anim]** now also gives the slerps a frame that reach asinf and sinf, and how many of them take the second
+  asinf (natives/d012_native_089B1994.hpp, counts 6 and 7). With the two, the calls' share of the
+  evaluation's time follows.
+- **Out** (test 317's measurement read): d012_ray_counts and the [ray-count] line.
+- Checked: collision_test x86 -O2 seed 6 (9,000): 0 differ; VitaSDK -O3: units 0037 and 0107, pmu.cpp with and
+  without the plugin compile.
+- Not a change to the game's behaviour. A REGENERATION (the natives changed).
+
+## Test 317's result (log 257c0b84): neither cells nor repeats; the faces themselves
+
+- [ray-count], medians (range):
+  - the world map (82-134 s): 24.6 calls a frame; a call: 1.9 cells in its box (1.7-40), 1.7 past the box
+    test, 42.7 list entries, 42.7 faces tested, 2.8 of them repeats; 9.5% of calls hit;
+  - Replay 17 (141-309 s): 13.6 calls a frame; a call: 1.6 cells, 1.5 past the box test, 166 list entries
+    (65-290), 115 faces tested (31-268), 1.8 repeats; 3% hit.
+- So a call's box covers one or two cells, and skipping cells or repeated faces would save little (repeats
+  are 2-6% of the faces). The cost is the face test itself, run on 40-270 faces a call of which almost none
+  are hit: about 300 cycles a face (test 316: 38k cycles a call in the replay), with three vertices read
+  from three places each time.
+- What could cut it: reject a face from its stored plane (the normal and offset the sphere test reads, one
+  read) when the ray's start and its end at the best distance so far are both clearly on one side, before
+  reading its vertices. Exact only if that never rejects a face the full test would hit closer than the best,
+  so it needs a margin and a check that runs the full test on every rejected face and counts any it would
+  have hit. The user: no.
+
+## Test 317 (what the ray test does a call, counted)
+
+Made on test 316.
+
+- **Test 316's result** (log 2a406b34), [pmu-fn] 0x0889BEB0 (the slot's own 2,000-2,500 cycles a call
+  included):
+  - the world map (59-402 s): 24 calls a frame (not test 297's 71), 2.5% of the frame (about 2.1% without
+    the slot), 32% stalled on data, about 14,900 cycles and 6,700 instructions a call;
+  - Replay 17 (409-702 s): 13.4 calls a frame, 4.2% of the frame (0.3-8.0%), 30% stalled, about 37,800 cycles
+    and 19,300 instructions a call.
+  - So the hand-written ray test is now 2-4% of the frame and mostly computation (about 70% not stalled), and
+    a call does far more work in battle than on the map.
+- **What decides how to make it cheaper** is where a call's work goes: it tests every cell of the ray's box
+  (y, x, z) with the box test, and every face of the cells it passes. A long ray across a wide box tests
+  many cells its line never touches; a face in several cells is tested once in each (the same result each
+  time, which cannot change the nearest hit: skipping repeats would give the same answer).
+- **Counted** (natives/d012_native_collision.hpp, d012_ray_counts; pmu.cpp prints and clears them every
+  report as [ray-count]): calls a frame, and a call's cells in its box, cells past the box test, list
+  entries, faces tested, faces tested before in the same call (up to 64 remembered), calls stopping at the
+  first hit, calls with a hit. Includes the final ray of 0x0889CF04 (the same query).
+- **pmu_functions.txt**: 0x0889BEB0 out (measured). No slots.
+- Checked: collision_test.sh x86 -O2 seed 5, 20,000: 0 differ. VitaSDK -O3: the unit compiles.
+- A REGENERATION.
+
+## Test 316 (the hand-written ray test measured on the Vita)
+
+Made on test 315.
+
+- **Where 0x08A64400's time goes now** (on the PC): its states 1, 2, 4 and 5 from test 297 replayed under
+  callgrind with every current rewrite (the main and battle corpora at -O2 as one difftest library; valgrind
+  needs GLIBC_TUNABLES=glibc.malloc.mmap_threshold=4096:glibc.malloc.arena_max=1, or difftest's allocations run
+  out of brk and the replay crashes): about 175k host instructions a call. The largest pieces are our own
+  natives: the ray test 0x0889BEB0 21% (about 2.3 calls a call, about 15k host instructions each), the ground
+  probe 0x08896CBC 5.9%, the ground height 0x088976E4 4.6%. The generated functions after them are 3.6% and
+  below each. States 3 and 6 return at once.
+- **pmu_functions.txt**: 0x0889BEB0, to get its share of the frame, its data stalls and its cycles a call on the
+  Vita before working on it. It is called about 71 times a frame (test 297's count) from everywhere, so the
+  slot's own cost, about 2,000-2,500 cycles a call, is about 1.1% of the frame: its figures are read with that
+  taken off. Its callees never hand back (it calls nothing in the runtime), so cycles a call hold here.
+- **Taken out** (test 315's measurement): d012_tri_on, pmu.cpp's flip and labels, the callback's slot.
+- A REGENERATION (the natives and the profiled function list changed).
+
+## Test 315's result (log 5bc53868): kept; the rule's measure was the wrong one
+
+- The callback 0x0884CF64 ran in 21 windows (the first two map stretches), 10 pairs (on, off).
+- **Cycles a call (the rule's measure): higher with it on in all 10 pairs** (about 13,500-15,000 on, 8,600-
+  10,800 off). But calls a frame were about half with it on (7.8-9.3 against 16-21.6), and the game calls the
+  callback the same number of times either way. With it off, the generated 0x08860230 hands back to the
+  dispatch loop (at 0x08860000, test 313), and the callback's code is entered again through its slot's wrapper
+  when the loop resumes it: each resumption counts as a call. So off, "a call" is a piece of one, and cycles a
+  call cannot be compared. (Test 312's 19.6 calls a frame and 9.5k cycles a call had the same fault; the true
+  count is nearer 8-9 a frame.)
+- **Cycles a frame in the callback** (calls a frame times cycles a call; the resumptions add up): lower with it
+  on in 9 of 10 pairs; medians 121k on, 181k off; median pair difference about -50k cycles a frame, about
+  0.35% of a 14.2M-cycle frame. The off figure leaves out the dispatch loop's own time between the pieces, so
+  the real saving is at least this.
+- By the rule as written it would come out; it stays, because the rule measured something the hand-backs
+  break and the measure that holds shows a clear gain. Recorded so the decision can be overruled.
+- The measuring code is taken out (d012_tri_on, pmu.cpp's flip and labels, the slot). In the next build.
+
+## Test 315 (the triangle test by hand, check out, measured in alternating windows)
+
+Made on test 314.
+
+- **Test 314's result** (log in D012.zip, about 15 minutes, the world map): [tri-check] 0x08860230 254,445
+  compared, 0 different, 95 not compared; 0x0886871C 69,652 compared, 0 different, 5 not compared. The check
+  now reached the crossing path (the compared count 15 times 313's). So the check is taken out
+  (vita/natives/d012_native_tri.hpp: check(), the [tri-check] line, the counters, the capture; the natives no
+  longer take a runtime). The zip also held snap_1.bin: the memory snapshot of a lower-left tap (below).
+- **Measured**: d012_tri_on (weak in the natives; defined in pmu.cpp) switches both natives; pmu.cpp flips it
+  after every 5-second report, and the [pmu] and [pmu-fn] lines say "triangles by hand on/off" for the window
+  they cover. pmu_functions.txt: the callback 0x0884CF64 (test 312: about 1.0% of the map's frame, 1.3% with
+  its slot, 19.6 calls a frame, about 9.5k cycles a call).
+- **Rule, set before the test**: adjacent windows on the map paired (on, off). Kept if 0x0884CF64's cycles a
+  call are lower with it on in at least two thirds of the pairs. What it saves is the median pair difference
+  times its calls a frame. Otherwise taken out.
+- **The memory snapshot tap is gone** (PortableKit/host/kernel/stall_watchdog.cpp/.hpp, vita_platform.cpp): a tap
+  in the touch screen's lower left corner wrote 24 MB of game RAM to ux0:data/D012/snap_N.bin, for the costume
+  search of tests 225-231, long finished; it also holds up the game while it writes. The rest of the left half
+  still swaps the status screen and the game's picture.
+- Checked: tri_test.sh x86 -O2 seed 1 (20,000) and -O3 seed 7 (50,000): 0 differ; the natives' entries (half
+  the cases) leave v0, the outputs, every VFPU lane, the condition register, sp and the return as the generated
+  code, and decline with d012_tri_on 0; planted faults 3, 5, 7, 8 caught. VitaSDK -O3: the two units, pmu.cpp,
+  stall_watchdog.cpp and vita_platform.cpp compile.
+- A REGENERATION (the natives and the profiled function list changed).
+
+## Test 314 (the triangle test's check carried to the end of every call)
+
+Made on test 313.
+
+- **Test 313's result** (log 3620160b, the world map about five minutes): [tri-check] 0x08860230 17,349
+  compared, 0 different, 31,183 not compared; 0x0886871C 13,383 compared, 0 different. No captures.
+- **But 64% of 0x08860230's calls were not compared**: the generated code hands back at 0x08860000, inside
+  0x0885FE94, where that function crosses into another generated unit; the check took a hand-back as "not
+  compared". 0x0885FE94 runs only when both triangles cross the other's plane, so the calls compared were
+  mostly the ones that stop early: the intervals, the overlap and its ends (v0 = 1) were hardly checked on the
+  Vita. (The PC tests cover them, but the check is there for what they can't.)
+- **The check now carries a handed-back call on** (vita/natives/d012_native_tri.hpp): invoke_chained_call
+  again from where it stopped, up to 64 rounds, until it returns to ra (each round returns before the next:
+  the host stack does not grow). "Not compared" is left only for a call still not back after that.
+- Checked: tri_test.sh x86 -O2, 20,000: 0 differ, and the natives' entries through the test's runtime now 0
+  handed back (3,342 of 10,000 before); planted faults 2, 5, 7, 8 caught; VitaSDK -O3: both units compile.
+- Still no slots. A REGENERATION (the natives changed).
+
+## Test 313 (the wall-contact callback's triangle test by hand, shipped with its check on)
+
+Made on test 312.
+
+- **What the callback 0x0884CF64 does** (read from its code): for a face the sphere test hands it (skipped
+  when the face's flag 0x200000 is set, the global at 0x089D6AC8+1232 is not -1, or the object at a1 has
+  already seen this face or ten faces), it tests the face's triangles (one or two) against two triangles made
+  from four points of the object (+80, +96, +176, +192) with 0x08860230, joins the crossing segments that
+  meet within 0.01, orders the segment's ends by distance to the object's segment (0x0886871C), and then
+  spawns sparks (0x0884CA90: the random generator at 0x09AFB89C, a particle pool), a mark (0x0884B458 with
+  0x0884C5E8) and an effect (0x08896B40 > 0x088A24D4, which allocates). It always returns 0, so the sphere test
+  never takes its face as a result.
+- **By hand** (vita/natives/d012_native_tri.hpp, new; hooked at their entries, behind "Hand-written
+  functions"): 0x08860230, two triangles against each other (each plane against the other's corners, near
+  zero snapped to the table at 0x09AF84C0, the intervals on the planes' common line by 0x0885FE94, written
+  into it; v0 and the overlap's ends), and 0x0886871C, a segment's nearest point. They only compute and write
+  their outputs. The vector helpers they call are done with the library's own VFPU operations on a local
+  file, in the same order; mul.s by psprecomp_mul_s. One VFPU file for the whole call, copied in at the entry
+  and back at the return, every helper loading and leaving the same registers as the library's, so the VFPU
+  and its condition register come out as the generated code leaves them (test 293: later game code may read
+  them; a review of the first package found its helpers each used a file of their own and left the VFPU as
+  found, which the check did not compare). 0x08860230 runs two to four times a callback. The spawning
+  functions stay on the generated code (they change game state: the random generator, the pools).
+- **The check is on** (kCheck): every call runs the native into locals, then the generated code (its result
+  kept), and compares v0, the words written, every VFPU lane and the condition register. The [tri-check] line (pmu.cpp) gives, from the start, the
+  calls compared, different, and not compared (the generated code handed back before its return: a nested
+  call at the chain depth limit); the first two differences of each function are captured as
+  ux0:data/D012/state_08860230_N.bin / state_0886871C_N.bin. Slower than 312 while it is on (both run).
+- **Checked on the PC** (vita/natives/tests/tri_test.sh, new): the generated functions with the vector helpers
+  against the natives, bit for bit, on random triangle pairs (apart, crossing, a shared corner or edge, one
+  plane, degenerate, a corner within 1e-6 of the other's plane, both orders, fourth lanes 1, random, infinite
+  or NaN, the snap table zero or not) and segments (the point on an end, equal ends, before, inside and past):
+  - every VFPU lane and the condition register compared too, from a random VFPU at the entry;
+  - x86 -O3 seeds 7-9, 50,000 each: 0 differ (about 53% of the triangle pairs cross);
+  - ARM (cortex-a9, -O3, qemu) seed 11, 6,000: 0 differ;
+  - the natives' entries with the check, through the test's runtime, on half the cases: the generated code's
+    result left, the call counted;
+  - planted faults, all caught: the line's axis `<` for `<=` (377 of 10,000), the second end's `<` for `<=`
+    (113), the first case of 0x0885FE94 dropped (1,960), the plane's offset by VDOT.T for VDOT.Q (50, with
+    fourth lanes that reach it), the segment's `<` for `<=` (84), the snap to zero for the table (742), the
+    transpose's fourth row not loaded into C030 (seen only in the VFPU), the equality test without its VCMP
+    (seen only in the condition register).
+  - VitaSDK -O3: both units compile without warnings.
+- **pmu_functions.txt**: no slots (nothing is measured in a check build).
+- A REGENERATION (new hooks).
+
+## Test 312's result (log 0b51de1b): the callback is most of 0x0884D658
+
+- The world map (41-166 s), [pmu-fn]: 0x08B2D524 2.0% of the frame (17% stalled); 0x0884D658 1.5% (19%);
+  the callback 0x0884CF64 1.3% (7% stalled, about 9.5k cycles and 4.8k instructions a call, 19.6 calls a
+  frame). Its slot costs about 2,000-2,500 cycles a call, about 0.3% of the frame at 19.6 calls, so the
+  callback's own share is about 1.0% and the rest of 0x0884D658 (the generated grid walk and its own code)
+  about 0.2-0.5%.
+- The replay (176-352 s): 0x08B2D524 0.4%, 0x0884D658 0.1%; the callback not called.
+- So the hand-written sphere test taking callbacks is not worth it (at most about 0.2-0.5%). The callback is
+  the piece: compute-bound (7% stalled), 36 functions, about 3,000 instructions, on the map only.
+
+## Test 312 (0x0884D658 split: the sphere test's callback measured)
+
+Made on test 311.
+
+- **Test 311's result** (log 2accc820), [pmu-fn]:
+  - The world map (139-386 s): 0x08B2D524 2.1% of the frame (17% stalled on data, about 49k cycles a call,
+    6 calls a frame); 0x0884D658 inside it 1.5% (20% stalled, about 27k cycles a call, 7.8 calls a frame);
+    0x0885436C 0.2%; 0x08ACB208 about 1.8k cycles a call (mostly the slot itself); 0x0884F5D8 not called.
+  - Replay 17 (395 s on): 0x08B2D524 0.5%, 0x0884D658 0.2%.
+  - So 0x0884D658 is about 70% of 0x08B2D524 on the map, and neither is memory-bound (17-20% stalled).
+- **What 0x0884D658 does** (read from its code): 215 instructions of its own; for each entry of a list it
+  calls the sphere test (0x088978C4 > 0x0889C708) with a callback, 0x0884CF64 (36 functions, 2,988
+  instructions; 0x0884D658 is its only user). The hand-written sphere test declines a query with a callback,
+  so these queries run the generated 0x0889C708, with a runtime call per cell, face and vector operation. These
+  are test 297's "about 5 of 11 sphere tests a frame with a callback". Its other callees are small, apart from
+  0x08899300 (a singleton getter: its large subtree is the one-time set-up).
+- **The callback's path in 0x0889C708** (read from its code): a face within the sphere's radius (compared with
+  the radius each time, not with the best so far) gets the hit record in the game's frame (sp+80: the face,
+  the distance at +4, the list at +8, the point at +12) and the callback (a0 the record, a1 its argument);
+  a non-zero answer makes it the result. The cells are culled with the radius only. So which faces reach the
+  callback, and in what order, does not depend on its answers: the native sphere test can make the same
+  calls (the next step, if the callback is not most of the cost).
+- **pmu_functions.txt**: 0x08B2D524 (kept), 0x0884D658 and 0x0884CF64 (the callback). 0x0884D658 minus the
+  callback is the grid walk the hand-written sphere test would take over. Out: 0x08ACB208, 0x0885436C,
+  0x0884F5D8.
+- A REGENERATION (the profiled function list changed).
+
+## Test 311 (0x08B2D524 measured by subtree)
+
+Made on test 310 (its load ahead taken out; the mask-first order kept).
+
+- **The next target, 0x08B2D524** (PLAN_CORES.md item 4: the world map object's method +56, in the battle
+  overlay, which is the one installed on the map). Its static subtree is 1,666 functions, about 106,000
+  instructions and 314 indirect calls: far too large to rewrite whole. The 1.8% in the plan has no log on
+  record, and its data-stall share was never measured, so (the standing rule) it is measured first.
+- **pmu_functions.txt**: slots for 0x08B2D524 (total) and its largest pieces by static subtree: 0x08ACB208
+  (battle overlay; 1,648 functions, nearly all of it), and in the main program 0x0884F5D8 (1,449 functions,
+  92,910 instructions), 0x0885436C (248, 19,641), 0x0884D658 (166, 12,503). Out: 0x0889CF04 (done),
+  0x08B37604 and 0x08A64400 (not needed here). Each slot costs about 2,000-2,500 cycles a call; if one of
+  these turns out to be called hundreds of times a frame, its figure is mostly the slot's (the rule from
+  test 309) and it goes.
+- What decides the next step: the share, stall share and cycles a call of each piece; the largest piece small
+  enough to write by hand (or split again) is next.
+- A REGENERATION (the profiled function list changed).
+
+## Test 310's result (log 6d7cd35c): the load ahead fails its rule and is taken out
+
+- Three stretches with the battle overlay (78-262 s, 268-440 s, 450-626 s), [pmu-fn] 0x0889CF04 in adjacent
+  on / off windows, 50 pairs:
+  - cycles a call lower with it on in 9 of 16, 10 of 17 and 14 of 17 pairs (33 of 50: just under the two
+    thirds the rule asked); median pair difference -1.5%, -2.0%, -10.7%;
+  - data stalls a call clearly lower (medians 618 / 1,189, 2,422 / 8,840, 1,203 / 3,219 on / off), but
+    instructions a call up by about 1,000-1,400 (the extra loads and requests), which ate most of the gain;
+  - the game core's cycles a frame: median pair +1.46, -0.47, -0.17 M (window-to-window noise far larger than
+    0x0889CF04's 0.5-1.4% share).
+- By the rule set beforehand: taken out (the requests, d012_collision_ahead, pmu.cpp's flip and labels). The
+  mask-before-material order stays: it ran in both kinds of window and only removes reads. Harness after the
+  removal: x86 -O3 seed 9, 20,000 queries, 0 differ.
+- What it shows: the stalls are real and can be moved, but the whole of 0x0889CF04 is about 1% of the frame,
+  so even a clean win here is worth about 0.1%. Not worth another test.
+
+## Test 310 (the collision queries load ahead; measured in alternating windows)
+
+Made on test 309.
+
+- **A second rewrite of 0x0889CF04 was started and dropped.** 0x0889CF04, 0x0889C708 and 0x0889BEB0 have been
+  hand-written since test 272 (natives/d012_native_collision.hpp), so test 309's 0.6-2.2% is the native's own
+  cost. Found when the new grid search disagreed with the "reference" in its PC test, which was the existing
+  native. Its files are deleted (nothing of it shipped).
+- **What is left there is memory stalls** (27-42% of its cycles, test 309). natives/d012_native_collision.hpp:
+  - in the sphere query's and the ray query's face loops, a cache-line request (pld) for the face record two
+    entries on, and for the next face's plane (sphere query) or corners (ray query); the next cell along z
+    is requested at each cell;
+  - a face's own first word (the mask) is tested before its material is read. Both are only read, so the
+    result is the same; a face the mask rejects no longer reads its material.
+  - All behind d012_collision_ahead (weak; absent: on).
+- **pmu.cpp** flips d012_collision_ahead after every 5-second report; the [pmu] and [pmu-fn] lines say
+  "collision load ahead on/off" for the window they cover (the animation's fixed "fast paths" label is out
+  of [pmu-fn]).
+- **pmu_functions.txt**: 0x0883AF80 and 0x0883B470 out (measured); 0x0889CF04 kept. (0x0889BEB0 has no slot:
+  about 71 calls a frame.)
+- **Checked on the PC**: tests/collision_test.sh, x86 -O3 seeds 7 and 8, 20,000 queries each (ray, sphere,
+  movement): 0 differ. VitaSDK -O3: compiles, 27 pld in the unit with the three natives.
+- **Expected size**: at most the stall share of 0x0889CF04 (and of 0x0889BEB0, unmeasured): up to 0.2-0.9%
+  of the frame if every stall went, which a pld never achieves. It may show nothing.
+- **Rule, set before the test**: adjacent windows on the same scene are paired (on, off). Kept if
+  0x0889CF04's cycles a call are lower with load ahead on in at least two thirds of the pairs, its data
+  stalls a call lower in the median, and the game core's cycles a frame not higher in the median pair.
+  Otherwise the load ahead is taken out.
+
+## Test 309's result (log f8ae34c4)
+
+- [pmu-fn], the world map (86-140 s) and Replay 17 / 20:
+  - 0x0889CF04: 3-12 calls a frame; 0.6-1.4% of the map's frame, 1.0-2.2% of the battle's; 27-42% stalled on
+    data (memory-bound); 10-50k cycles a call. The largest piece of 0x0883B470 in the battle.
+  - 0x08899300 and 0x0881BAA8: **what was measured is the slot itself.** Both are getters of a singleton
+    (0x09AEF8D8 and 0x08B63290) made on the first call: about 10-15 instructions a call afterwards; their
+    2,100-instruction static subtrees are the one-time set-up (0x08992F6C). The 400-530 instructions and 0.9-1.5k
+    cycles "a call" are the slot's own system calls (test 229: about 2,000-2,500 cycles a pair). Up to 157
+    calls a frame, so the slots cost up to 0.3 M cycles a frame. Nothing to rewrite there: their slots go.
+    (Read wrongly at first as instruction-bound functions worth a rewrite.)
+- The user: in Replay 20 the background stopped moving the first time it was played and moved the second time.
+  Nothing in the log marks it; not yet known whether a hand-written function or something older is the cause.
+  (Test 313: the user places it in the renderer: it showed up first on the renderer's thread. Not followed here.)
+
+## Test 309 (0x0883B470 measured by subtree)
+
+Made on test 308.
+
+- **Test 308's result** (log a1082365), [pmu-fn]:
+  - 0x0883AF80: the world map 2.6-3.0% of the frame, 21% stalled on data, about 70k cycles and 27k
+    instructions a call, 3-6 calls a frame; the battle 2.4-2.5%, 34-38% stalled, about 165k cycles a call.
+  - 0x0883B470 (inside it): the map 1.5-1.7% (24% stalled, about 40k cycles a call); the battle 1.7-1.8% (37-43%
+    stalled, about 115k cycles). Most of 0x0883AF80.
+  - 0x08832EB8: 0.1-0.2% (9% stalled, 6-7k cycles a call). 0x08832244: under 0.1% (1.7k cycles). Not worth a
+    rewrite on their own: their slots are out.
+  - (For the overlay's targets: 0x08B37604 13-16% of the map's frame, 9-12% of the battle's; 0x08A64400 inside it
+    8-10% and 6-9%.)
+- **0x0883B470 split by subtree** (the standing rule): it is 118 functions with indirect calls, too large to
+  rewrite whole. Slots for its three largest direct callees: 0x08899300 (48 functions, 2,155 instructions),
+  0x0889CF04 (22, 2,134), 0x0881BAA8 (52, 2,107). Collision 0x0889BEB0 (plan.md's item, 12 functions) has no
+  slot: called about 71 times a frame (test 229), a slot would cost more than it does; it is in what the three
+  leave of 0x0883B470. The ground query 0x088976E4 inside it is already by hand.
+
+## Test 308 (0x0883AF80 measured by subtree; the core-3 code out; audio decoding checked)
+
+Made on test 307.
+
+- **The core-3 code is out** (see test 307's result below): the game as in test 304 plus the points kept.
+- **Audio decoding is already off core 0**: the user asked to move it to core 3, and it has been there since
+  test 192 (decoded ahead on the system core, priority 0x61). The [atrac] lines of tests 303 and 307: 0 frames
+  decoded on the game thread; the game waited 0-1.25 ms a second for the decoder (0.04 ms a frame at most).
+  Nothing left to move. (The 1.2% in PLAN_CORES.md is test 267's sampled time, which counted that waiting.)
+- **0x0883AF80 split by subtree** (PLAN_CORES.md item 4; the standing rule: a target's pieces measured before
+  they are rewritten): [pmu-fn] slots for 0x0883AF80 (total) and its three largest direct callees, 0x0883B470
+  (118 functions, 6,703 instructions; collision 0x0889BEB0 and the ground query 0x088976E4 are inside it),
+  0x08832EB8 (24, 1,233) and 0x08832244 (6, 173). Each slot costs about 2,000-2,500 cycles a call, so this
+  build's frame is a little slower.
+
+## Test 307's result (log f2c33f58): swing bones stay on core 0; the core-3 code is taken out
+
+- The game core with "Second core: swing bones" on: 16.1-16.9 M cycles a frame on the world map, against 14.2
+  with it off in test 306 (the user did not switch it this time: "no go").
+- What changed from 306 ([defer]): the copy routines no longer joined (0; about 4,500 passed in every 5 s). But
+  core 3 took 2.0 ms a call (306: 1.3 ms; the one-block cache did not help, and core 3 is shared with audio
+  and file I/O), so at the first join a frame (0x08882530, about 125 in 5 s) and at system calls the game
+  thread waited a median 3.5-4 ms, about 0.6 s in every 5 s. Five calls a frame at 2 ms each do not fit in the
+  time before the game reads their results.
+- Third failure of moving work to core 3 (280-281, 306, 307): the core is too slow and too shared for work the
+  game needs in the same frame. **Taken out**: d012_defer.hpp/.cpp, the worker, the joins (runtime.cpp, the
+  labels in apply_hot_natives.py), the setting, defer_test; swing bones' memory access back to the plain form
+  (the six captures replay identically against the generated code, difftest --state --abi). Corpus ABI stays
+  12. These removals ship with the next test that changes something.
+
+## Test 307 (swing bones on core 3, second try: joins only where needed, a faster run there)
+
+Made on test 306 (its result below). The user: "try it".
+
+- **The copy and fill routines join only when their range holds a block a call out writes.** In 306 the game's
+  copy routine right after each swing call joined 599 of 600 calls at once. Now each job carries the blocks its
+  controller's calls write (recorded by the controller's first call on the game thread, grown by what later
+  calls wrote: counted as "wrote a block not marked"); the host keeps one bit a 256-byte block for the jobs
+  out, and a copy or fill routine checks its source and destination against them. The [defer] line counts the
+  routines that passed without a join. System calls still join every time (306: 1-5 in 5 s).
+- **The run on core 3 looks up a block only when it leaves the last one** (one compare on most accesses
+  instead of a hash lookup): in 306 core 3 took 1.3 ms a call, slower than the game thread.
+- Everything else as 306: the copy at the call, the order of the jobs, the five join labels, a system call
+  joining, a swing call on the game thread joining first.
+- **Checked on the PC** (defer_test.sh, the six swing captures, -O2 and -O3): two calls out, then one join,
+  memory byte for byte as two calls on the game thread; while they are out a copy routine's range elsewhere
+  passes and one over the nodes joins. The captures replay identically with the setting off (difftest).
+- The decision rule as in 306: it stays on if, at the usual spot on the world map, the game core's median cycles
+  a frame in each "on" window are below the "off" window's.
+
+## Test 306's result (log e70de518)
+
+- "Second core: swing bones" on / off / on (world map): the game core 17.1 / 14.2 / 17.1 M cycles a frame
+  (on: 16.7-17.4, off: 13.8-14.4). **Slower by about 3 M cycles a frame (20%): the rule fails.**
+- Why ([defer]): 599 of 600 calls were joined at once by the native copy or fill routine, which the game calls
+  right after each swing call; so the game thread waited for core 3 almost every call (median 620 us, about
+  0.8 s in every 5 s). Core 3 took 1.3 ms a call (the copy's lookups on every access), slower than the game
+  thread's own run; the copy added 0.1 ms a call. Core 0 read 98% because it spun at the joins; core 3 rose to
+  70%. The same failure as tests 280-281: the work came back to core 0 almost at once.
+- Test 305's watch had found no early touch because a copy routine's range never overlapped swing's data;
+  joining at every copy was too broad. A join only on overlap, and a faster run on core 3, could change this:
+  not pursued without the user's word.
+
+## Test 306 (swing bones on core 3, measured on / off / on; the watch out)
+
+Made on test 305. Corpus ABI 12. A REGENERATION.
+
+- **Test 305's result** (log 953262f1), the world map and Replay 17. The watch made the game run at 7-9 fps (every
+  guest access went out to a function while a window was open, most of each frame): a measuring tool far too
+  heavy; its times are stretched with it, its counts are not.
+  - 15,575 swing calls were run again on core 3 from a copy taken at the call: **0 different**. 341 of them (2%)
+    read one word outside the copy, always 0x089C6D50.
+  - The first touch of swing's results came once a frame, 40-50% of a frame after the frame's last swing call
+    (in this build about 45-50 ms of a 120-130 ms frame, in the battle 39 of 60): always a load of a bone matrix
+    (a few of nodes), never a store; never the random seed. Where: after a call through a register returned, at
+    0x08882530 (5,488 of 5,562 windows), 0x088411B4 (69), 0x089B472C, 0x0886A428 (2 each), 0x0886AD18 (1).
+  - The first system call in a window (sceKernelDcacheWritebackRange mostly, sceKernelWaitSema,
+    sceAtracDecodeData) came about 80% of the way to the first touch.
+  - Core 3 took 1.2 ms a call there (0.4 ms in the battle), the copy 0.1 ms; five calls a frame on the map fit
+    well inside the time before the first touch.
+- **The memory watch is out** again (corpus_abi.hpp, runtime.cpp, the generator, gen_env.sh; ABI 12 so no
+  corpus of 11 loads).
+- **Swing bones on core 3** (vita/natives/d012_defer.hpp, d012_native_swing.hpp; port-src/port/host/
+  d012_defer.cpp), with **"Second core: swing bones"** on the Developer page (on at every start) for the
+  on / off / on:
+  - a call takes a copy of the blocks its controller's calls read (learned by the controller's first call, run on
+    the game thread; a block a later call read outside the copy is added) and goes to the worker on core 3; the
+    game thread goes on at once;
+  - the worker runs the calls in the order sent, each from its copy with the results of the calls before it put
+    in first (the random seed, the nodes when two calls of a controller come before a join), and writes into the
+    copy;
+  - the game thread joins (waits for the worker, then copies the results into memory, in order): at every
+    system call and in the native copy and fill routines; right after the five return points above (the labels
+    in the generated code, vita/apply_hot_natives.py, JOINS); before any swing call it runs itself (the
+    controller's first, one left to the generated code, the setting off);
+  - 0x0880EA20 returns nothing its callers read: the registers and the VFPU are left as the call found them;
+  - a call whose run on core 3 gives up (the hand-written code hands back; 0 of 15,575 in 305) is lost for that
+    frame and counted.
+  - The log's [defer] line every 5 s: calls sent and run on the game thread, the joins by place, how long the
+    game thread waited at them, core 3's time a call, the copy's, reads and writes outside the copy.
+- **Checked on the PC** (vita/natives/tests/defer_test.sh, the six swing captures, -O2 and -O3): two calls sent to
+  core 3 one after the other with no join between, then one join, leave memory byte for byte as two calls on the
+  game thread do. A planted fault (the earlier call's results not passed to the next) shows as different. The
+  captures replay identically against the generated code with the setting off (difftest --state --abi).
+- The decision rule, fixed now: it stays on if, at the usual spot on the world map, the game core's median cycles
+  a frame in each "on" window are below the "off" window's. Otherwise it stays in the build switched off and the
+  next test looks at why ([defer]'s wait times first).
+
+## Test 305 (swing bones on core 3: the check first; the points kept)
+
+Made on test 304. Corpus ABI 11. A REGENERATION.
+
+- **Test 304's result** (log 4a4b4801), the world map at the usual spot, "Hand-written: points" on, off, on: the
+  game core's median 14.25 / 14.45 / 14.29 M cycles a frame; 29.0 / 28.5 / 28.8 fps. The rule holds (both "on"
+  windows below "off"): 0x08831994 by hand stays on, about 0.18 M cycles a frame (1.3%). Its setting is taken
+  out; it follows "Hand-written functions".
+- **Moving swing bones (0x0880EA20) to core 3, checked before it is done** (the user: cores 1 and 2 at about
+  70%, core 3 at about 50%, core 0 at 98%). A deferred call has two conditions: what it reads must be what it
+  would have read at the call, and the game's code must not touch what it writes before it is finished. This
+  test measures both without changing what the game does:
+  - the game thread runs every call as before (its result is the game's) and records the 256-byte blocks the
+    call touches; the same call then runs again on core 3 (a worker thread, priority below audio and file I/O)
+    from a copy of the blocks the same controller's last two calls touched, taken before the game thread's run,
+    and the worker compares what it wrote with the game thread's result, byte for byte; it counts reads and
+    writes outside the copy (vita/natives/d012_defer.hpp, the swing side in d012_native_swing.hpp);
+  - **a memory watch** (corpus_abi.hpp, PSPRECOMP_AOT_WATCH; port-src/port/host/d012_defer.cpp): every guest
+    load and store of the generated code (main program and overlays) and of the hand-written functions checks
+    a switch; while a call's written ranges are open, each access is checked against them, and the first one
+    the game's code makes closes the window: how long after the call, by which code (the dispatcher's last
+    address), loading or storing, and which of swing's data (nodes, tables, flags, gusts, the random seed, bone
+    matrices). The first system call in a window is noted too (a deferred call would be waited for there).
+    The native copy and fill routines report their ranges to it.
+  - The log's [defer-check] lines every 5 s give all of this. The watch costs every access a load and a
+    branch, and the game thread's recording run is slower than the plain one: this build's frame times are
+    not a measure.
+- **Checked on the PC**: the six swing captures replay identically against the generated code (difftest
+  --state --abi, swing's memory access rewritten for the copy); vita/natives/tests/defer_test.sh on the same
+  captures: the checked run leaves the same memory and registers, the worker's run from the copy gives the same
+  bytes with nothing outside the copy, and the watch closes on a load of a node and not on an unrelated load. A
+  planted fault (one block left out of the copy) shows as different and outside the copy.
+- What comes next depends on the numbers: if the windows are longer than the worker's run, the next test defers
+  the calls (the game thread waits only where the watch says the game touches them) and measures it on / off /
+  on.
+
+## Test 304 (the points: check out, measured on / off / on)
+
+Made on test 303.
+
+- **Test 303's result** (log 63605e0f): [points-check] compared 106,492 calls of 0x08831994 over the world map
+  and Replay 17: 0 different, nothing captured (429 not compared: cut off by the call depth limit). The check
+  is taken out (the native's, the [points-check] line and its counters; the PC harness's check build).
+- **"Hand-written: points"** (Developer page, on at every start): the rewrite alone, for this test's
+  on / off / on; out again once measured.
+- The decision rule, fixed in test 303: it stays on if, at the usual spot on the world map, the game core's
+  median cycles a frame in each "on" window are below the "off" window's. Otherwise it stays in the build
+  switched off, and the next test looks at why.
+- Checked again on the PC without the check: points_test.sh, 19,054 cases at -O3, 0 differ; the 40 captured
+  states, 0 differences.
+
+## Test 303 (0x08831994 by hand, with its check; 301's switch out)
+
+Made on test 302.
+
+- **Test 301's result** (log 90851d35), the world map at the usual spot, "Hand-written: state setter, lookup"
+  on, off, on: the game core 14.27 / 14.71 / 14.37 M cycles a frame; 28.8 / 28.1 / 28.8 fps; the runtime's
+  dispatcher entered about 3,637 times a frame with them on against 5,343 off. The rule holds (both "on"
+  windows below "off"): both stay on. Their setting is taken out; they follow "Hand-written functions". With
+  everything on (log 875c68f6): the map 13.91 M cycles a frame, 29.4 fps; a battle 12.84 M, 30.0 fps.
+- **0x08831994 by hand** (vita/natives/d012_native_points.hpp; PLAN_CORES.md item 4, part of the object pass
+  0x0883C2E8): an object's points, records of its model placed by bone matrices, for its ten point lists and
+  for two points of its own (+256 and +272). Test 287: 2.0% of the frame, 20% of it stalled on the data cache,
+  about 30k cycles a call, 10 calls a frame. The whole subtree (24 functions, no indirect calls) is one native;
+  the VFPU in a local file with the library's own operations, as swing bones. A list's first call, which
+  allocates its record pointers through the game's allocator, is left to the generated code (checked before
+  anything is written).
+- **It ships with its check on**: every call runs both ways and the generated code's result is kept; v0, v1,
+  the VFPU and every word the rewrite wrote are compared. The log's [points-check] line gives the calls
+  compared and different since the start; the first two differences are captured as
+  ux0:data/D012/state_08831994_N.bin.
+- **Checked on the PC** (vita/natives/tests/points_test.sh): random objects, models, record tables, masks,
+  bones (the model's own matrix, the identity, bone matrices inside and past the count, no bone set) and lists
+  (0-255 records; not allocated with nothing to point at), NaN, infinity and signed zeros: about 80,000 cases
+  at -O2 and -O3 on x86, 0 differ (any NaN equal to any NaN, as on the Vita; bit for bit, x86 picks another
+  NaN's payload in 519 of 18,998); 7,627 on ARM (Cortex-A9, NEON, -O3, under qemu), 0 differ with NaNs compared
+  bit for bit; the allocating call declined every time with nothing written. With the check built in: 9,504
+  calls compared, 0 different. 12 planted faults, all caught. The captured states (test 297's six, test 294's
+  two) entered at 0x08831994 on the objects found in their RAM, outputs overwritten first: the same result
+  both ways, by points_test --state and by difftest --state --abi.
+- The decision rule for the measurement (the next test: the check out, a setting for this rewrite alone,
+  on / off / on), fixed now: it stays on if, at the usual spot on the world map, the game core's median cycles a frame
+  in each "on" window are below the "off" window's.
+
+## Test 302 (one build.bat for every way of getting the source)
+
+Made on test 301. No game code changed.
+
+- **build.bat** is now the package-building one (with line tables), and builds whatever source it finds: a
+  package dropped onto it or d012-vita-src.tar.gz beside it; a GitHub release's "Source code (zip)", dropped
+  onto it or beside it; or, with no archive, the source folder it sits in (an unzipped release). The game files
+  go beside it or in a game folder beside it. The first time, setup-wsl.sh installs the build tools, the VitaSDK
+  and FFmpeg, then builds; later runs skip what is done. It still shows the test number first, deletes the old
+  VPK first, cleans the build folder when an older test follows a newer one, and copies D012Native.vpk and
+  D012Native_lines.elf back beside itself.
+
+## Test 301 (the state setter and the lookup: checks out, measured on / off / on)
+
+Made on test 300.
+
+- **Test 300's result** (log 4687d61c): [check] compared 11,841,853 calls of the state setter 0x089A12FC and
+  1,678,876 of the lookup 0x088BF4CC over the world map and Replay 17: 0 different (1,081 and 303 not compared:
+  cut off by the call depth limit). Both checks are taken out (the natives, the [check] line and its counters).
+  With every call run twice the frame was slower than in 299 (the map at 16.9 M game-core cycles a frame, 24.5
+  fps), as a check costs.
+- **"Hand-written: state setter, lookup"** (Developer page, on at every start): the two rewrites alone, for
+  this test's on / off / on; out again once measured.
+- The decision rule, fixed before the test (as in test 299): both stay on if, at the usual spot on the world
+  map, the game core's median cycles a frame in each "on" window are below the "off" window's. Otherwise they
+  stay in the build switched off, and the next test looks at why.
+- README.md: the user's version.
+
+## Test 300 (two more rewrites with their checks; the settings menu cleaned up; the ground queries stay on)
+
+Made on test 299.
+
+- **0x089A12FC by hand** (vita/natives/d012_native_gu_state.hpp; plan.md's "smaller ones"): the graphics
+  library's state setter, one GE command for a state number. 2.3% of the game core on the map by the sampler
+  for a few instructions of work: the recompiler made each case of its jump table a unit of its own, so every
+  call went out to the runtime's dispatcher and back (its cases are seven of test 299's twelve most-entered
+  addresses, about 900 entries a frame). The rewrite reads the table from memory as the game does and leaves
+  a target it doesn't know to the generated code.
+- **0x088BF4CC by hand** (vita/natives/d012_native_lookup.hpp; PLAN_CORES.md item 1, the next piece of
+  0x08A64400): an object's value for a key, two binary searches (a word-keyed table at +1496, then a
+  halfword-keyed one behind a bitmap at +8). The largest piece of 0x08A64400 still generated after the ground
+  queries, and the most-entered address in test 299's [dispatch] line (about 220 a frame: the battle overlay
+  calls it from 274 places, each crossing into the main program). A call whose reads would fall in the 32 bytes
+  under the caller's sp (where the game's code keeps its frames while it searches) is left to the generated
+  code.
+- **Both ship with their check on**: every call runs both ways and the generated code's result is kept; the
+  log's [check] line gives, for each, the calls compared and different; the first two differences are
+  captured as ux0:data/D012/state_089A12FC_N.bin / state_088BF4CC_N.bin.
+- **Checked on the PC**: vita/natives/tests/gu_test.sh (every state number, values 0, 1 and others, changed
+  jump tables; 400,000 cases at -O1 and -O3, 0 differ; 4 planted faults caught; with the check built in, 0 found
+  different, and a planted fault found by it) and lookup_test.sh (sorted and unsorted tables, empty, negative
+  and odd sizes, keys present, absent and past the ends, halfword keys with high bits; 200,000 cases, 0 differ,
+  with the check 0 different; planted faults caught where they can show).
+
+- **Test 299's result** (log 9fe85e75), the world map at the usual spot, "Hand-written: ground queries" on,
+  off, on: the game core 14.64 / 14.94 / 14.77 M cycles a frame; 0x08A64400 10.0% / 11.0% / 10.1% of the frame
+  (247k / 275k / 247k cycles a call, 6 calls a frame); 28.5 / 27.9 / 28.3 fps. The rule holds (both "on"
+  windows below "off" on both counts): the rewrite stays on. About 0.17 M cycles a frame (1.2%) off the
+  game core on the map.
+- **The settings menu** keeps what a player uses (anti-aliasing, clocks, Cross confirms, identical costumes,
+  the world map camera) and one developer switch: "Hand-written functions" (every rewrite at once, for
+  on / off / on). Taken out, each with the code behind it:
+  - "Depth ties" and "Overlays only": test 278's result (the user: the labyrinth's ground at the foot of the
+    scenery right, Replay 20's ground as before) was never written here; both stay on, without switches.
+  - "Hand-written: ground queries" and "Hand-written: swing bones": both measured and kept; their natives now
+    follow "Hand-written functions" alone.
+  - "Bypass: model matrices": always on (decided in test 285), so its switch, its [bypass] line and counters
+    are out.
+  - Two switches with no menu entry, off since tests 280 and 282: the model drawer's hand-written
+    0x089B2974 / 0x089B2CCC (no faster, test 280) and "Second core: animation" (the frame slower, test 281):
+    the natives, their hooks, d012_split.hpp, the [split] line and their cases in model_test.cpp are gone.
+    "Hand-written: animation" (on since 279, no menu entry) is now just part of "Hand-written functions".
+  - Test 191's call counters (the [calls] line: 0x089B1994 and 0x089B2DE8 calls a frame) and an empty stub
+    for 0x0889DDBC.
+- A setting changed in the menu was already in the log ("[settings] KEY on/off"); test 299's second line
+  for it is out again.
+- Checked: every generated unit that includes the natives compiles; the natives' tests pass (model,
+  matrix bypass, collision, ground).
+
+## Test 299 (ground queries: the check out, measured on / off / on)
+
+Made on test 298.
+
+- **Test 298's result** (log 1722673d): [ground-check] compared 52,847 probes (0x08896CBC) and 85,585 ground
+  heights (0x088976E4) over the world map and Replay 17: 0 different (38 and 280 not compared: the generated
+  code cut off by the call depth limit). The rewrite stays; its check is taken out (the natives, the
+  [ground-check] line and its counters).
+- **"Hand-written: ground queries"** (new setting, on at every start): the two natives alone, for this test's
+  on / off / on. A setting changed in the menu is now written to the log ("[settings] NAME: On/Off"), so the
+  windows can be found.
+- The decision rule, fixed before the test: the rewrite stays switched on if, at the usual spot on the world
+  map, the game core's median cycles a frame ([pmu] core 0) in each of the two "on" windows are below the
+  "off" window's, and 0x08A64400's share ([pmu-fn]) is lower on than off. Otherwise it stays in the build
+  switched off, and the next test looks at why.
+
+## Test 298 (0x08A64400's two ground queries written by hand, shipped with their check on)
+
+Made on test 297.
+
+- **Test 297's result** (log D012_5): map frame 14.34 M game-core cycles (296: 14.66 M; before swing bones'
+  rewrite, tests 279-284: 15.6-16.5 M), 29.0 fps on the map. Collision queries with a callback: only the
+  sphere test, about 5 of its 11 calls a frame; the ray and moving-sphere tests never. The six captures of
+  0x08A64400 all came from the world map: writing a file stops the game for about 8 s, which restarted the
+  scene count (the capture's own bug). Enough for this rewrite: the map is where 0x08A64400 costs most.
+- **Where 0x08A64400's time goes** (the six states replayed on the PC under callgrind, with the other
+  hand-written functions on): about a third in two queries of the stage collision module, called from the
+  battle overlay's 0x08A95CC4: 0x08896CBC (a probe mesh's face under a point; 5 functions, 346
+  instructions) and 0x088976E4 (the ground height under a point; 17 functions, 1,005 instructions); the
+  hand-written ray test 0x0889BEB0 most of the rest of the collision share.
+- **Both written by hand, whole** (vita/natives/d012_native_ground.hpp, hooked at their starts): everything
+  they call in them, no runtime call, nothing written to guest stack frames; v0 as each callee leaves it, f0,
+  the hit record, C430 and S733 as the generated code leaves them. Behind "Hand-written functions".
+- **The check is on** (d012_native_ground.hpp, kCheck): every call runs both ways, the generated code's result
+  kept; the log's [ground-check] line gives the calls compared and different, and the first two differences
+  of each are captured as ux0:data/D012/state_08896CBC_N.bin / state_088976E4_N.bin.
+- **Checked on the PC** (vita/natives/tests/ground_test.sh, new): random probe meshes in every mode and random
+  stages (see REWRITE_COLLISION.md); x86 -O3 two seeds, 20,000 of each query: 0 differ; with the check built
+  in: 0 found different; planted faults caught. The six states of 0x08A64400 replay identically with the
+  rewrite (RAM and registers at its return); 0x08A64400 runs about a fifth fewer host instructions.
+- difftest: an overlay's call into the main program (it crosses modules through the host) now runs the callee
+  for real in chain mode, and the dispatching after a call that hands back somewhere else goes on to the
+  return, as the port's dispatch loop does; before, those calls were answered with made-up values. The
+  byte copy and fill the generated code calls (psprecomp_native_copy_bytes / _fill_bytes) do their work in
+  the harness's libraries instead of nothing. `--events` lists the calls the harness answered.
+- Taken out: the [collision] line and its counters (answered), 0x08A64400 from vita/capture_functions.txt
+  (captured).
+
+## Test 297 (0x08A64400 captured for its rewrite; collision callbacks counted)
+
+Made on test 296.
+
+- **Test 296's result** (log 2f25631f), share of the frame with callees, map / battle: 0x08B37604 17.3% /
+  9.6%; of that 0x08A64400 10.6% / 5.2% (18.5% stalled on data, 111k instructions a call) and 0x08B3526C
+  2.5% / 1.4%; the other six callees under 1%. 0x08A64400 is the next rewrite (PLAN_CORES.md, item 1). The
+  six small slots are taken out; 0x08B37604 and 0x08A64400 keep theirs.
+- **Overlay state capture.** An overlay imports nothing, so CorpusHostApi gains capture_state and switch_on
+  (corpus ABI 10; every overlay is regenerated). vita/apply_capture.py wraps each function listed in
+  vita/capture_functions.txt (now 0x08A64400, battle overlay) so its entry passes the context to the host;
+  stall_watchdog.cpp writes calls 1000 and 3000 of each scene (the count restarts after two seconds without
+  a call), at most six files, as ux0:data/D012/state_08A64400_N.bin. Each one is a short freeze.
+- **switch_on(id)**: the module's way to read a setting; id 0 is "Hand-written" (d012_camera.cpp). Used by
+  the rewrite that follows.
+- **difftest** builds the main corpus and the battle overlay's as one library, so the captured states can
+  be replayed here.
+- **[collision] line**: calls a frame of the three hand-written collision queries (0x0889BEB0, 0x0889C708,
+  0x0889CF04) and how many pass a callback, for plan.md's collision item. Removed once read.
+- apply_capture.py and apply_pmu_bracket.py find the entry-id case anywhere in the unit (a function already
+  wrapped by the other script was missed).
+
 ## Test 296 (swing bones finished and its check taken out; 0x08B37604 split by its callees)
 
 Made on test 295.

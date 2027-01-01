@@ -1,15 +1,9 @@
 #pragma once
 
-// What the framework has to ask a game rather than assume about it.
-//
-// Everything under host/ is meant to work for any PSP title. Wherever it used
-// to name Monster Hunter Portable 3rd, its disc, its memory layout or its save
-// folders, it now reads one of these fields instead. A port supplies exactly
-// one definition of portablekit::game() and the framework links against it.
-//
-// The rule for what belongs here: a value the framework needs but cannot
-// derive from the executable it was given. Anything the ELF already says (its
-// entry point, its segments, its imports) is read from the ELF, not declared.
+// What the framework must ask a game rather than assume. Everything under host/ is meant to work for any PSP
+// title; a port supplies exactly one definition of portablekit::game(). What belongs here: values the
+// framework needs but cannot derive from the executable. What the ELF says (entry point, segments, imports)
+// is read from the ELF.
 
 #include "input/bindings.hpp"
 
@@ -62,12 +56,10 @@ struct TiltControls {
     const char *note;
 };
 
-// Another region's disc of the same game that holds the same executable, byte
-// for byte, in its own encrypted EBOOT.BIN (Dissidia 012's European disc
-// against its North American one). The installer takes it like the profile's
-// own release and the same corpus runs it. A game that reads its own disc id
-// from its data names its saves and downloads by this disc id, so they follow
-// it; textures and the ad hoc product code stay the profile's.
+// Another region's disc holding the same executable byte for byte in its own encrypted EBOOT.BIN (Dissidia
+// 012's European disc against the North American one). The installer accepts it and the same corpus runs it.
+// A game that reads its disc id from its data names its saves and downloads by this id; textures and the ad
+// hoc product code stay the profile's.
 struct RegionRelease {
     const char *disc_id;                     // DISC_ID in its PARAM.SFO, e.g. "ULES01505"
     const char *disc_id_display;             // the same, as it is printed
@@ -234,13 +226,9 @@ struct GameProfile {
     // next, so the last entry is the end of the load image. Empty for a game
     // that loads no overlays.
     std::span<const std::uint32_t> overlay_slots;
-    // Overlay libraries export <prefix>_overlay_info and
-    // <prefix>_register_overlay. The framework's own are "portablekit_"; a
-    // port that built its overlay libraries before it moved onto the framework
-    // names the prefix they were built with, so they load without being
-    // rebuilt. Null: only the framework's own names are looked for.
-    // Temporary: meant to go at a port's next planned rebuild of its overlays
-    // (for Yakumo, the next release build), and then from here as well.
+    // Overlay libraries export <prefix>_overlay_info and <prefix>_register_overlay. The framework's prefix is
+    // "portablekit_"; a port whose overlay libraries were built under another prefix names it here so they load
+    // without a rebuild. Null: only the framework's names.
     const char *legacy_overlay_symbol_prefix = nullptr;
 
     // --- Save data ---------------------------------------------------------

@@ -6,6 +6,7 @@
 #include "kernel/load_trace.hpp"
 #include "perf/frame_stats.hpp"
 #include "settings/settings.hpp"
+#include "state/save_state.hpp"
 #include "psprecomp/common.hpp"
 
 #include <algorithm>
@@ -106,7 +107,6 @@ void Kernel::install(Runtime &runtime, std::uint32_t gp, std::uint32_t image_end
     if (const char *text = portablekit::env("STARVATION_INTERVAL")) interval = std::strtoull(text, nullptr, 0);
     psprecomp::set_runtime_starvation_hook(&native_starvation, interval);
     stall_watchdog::set_runtime(runtime);
-    stall_watchdog::setup_block_counting(runtime);
 }
 
 // ---------------------------------------------------------------------------
@@ -410,34 +410,18 @@ void Kernel::wait_host(AllegrexContext &ctx, std::optional<std::uint64_t> timeou
 void Kernel::schedule(AllegrexContext &ctx) {
     if (poll_hook_) poll_hook_();
     load_trace::run_as("idle");
-    // A stretch with nothing to run: from the first pass that found no thread
-    // ready to whatever ended it (an interrupt, or the thread that became
-    // ready, by what it had waited for): the [idle] line.
-    bool idle = false;
-    std::chrono::steady_clock::time_point idle_since;
-    const auto ended = [&](const char *cause) {
-        if (idle) stall_watchdog::idle_ended(std::chrono::steady_clock::now() - idle_since, cause);
-    };
     for (;;) {
         if (runtime_->stopped()) return;
         process_timers();
         if (interrupts_enabled_ && !pending_interrupts_.empty()) {
             interrupted_idle_ = true;
-            if (begin_pending_interrupt(ctx)) {
-                ended("an interrupt");
-                return;
-            }
+            if (begin_pending_interrupt(ctx)) return;
         }
         if (Thread *best = best_ready_thread()) {
-            ended(wait_name(best->last_wait));
             switch_to(ctx, *best);
             return;
         }
 
-        if (!idle) {
-            idle = true;
-            idle_since = std::chrono::steady_clock::now();
-        }
         stall_watchdog::idle(*this);
         const auto next = next_event_us();
         if (!next || idle_vblanks_ > kIdleVBlankLimit) {
@@ -760,14 +744,12 @@ void Kernel::on_starvation(AllegrexContext &ctx) {
     if (interrupt_active_ || current_thread() == nullptr) return;
     advance_clock(now_us_ + kStarvationQuantumUs);
     process_timers();
-    // Delays whose end has passed in real time (test 209). The kernel's clock falls behind real time
-    // while the game runs a long stretch of code (loading, a heavy frame): a thread sleeping in a
-    // short delay -- the game's audio thread, between its outputs -- was woken only when that clock
-    // caught up, tens or hundreds of ms late, and the audio output ran dry (the music's stutter:
-    // 230-930 ms of silence in test 208's log, each during a stall without frames). Such a thread is
-    // made ready here, and the preemption below gives it the core if its priority allows, as the
-    // PSP's would. Only delays: the clock itself, vblanks, timers and what the game reads of the time
-    // stay as they were (moving the clock to real time would add vblanks to slow frames).
+    // Wake delays that have ended in real time. The kernel's clock falls behind real time while the game runs
+    // a long stretch of code (loading, a heavy frame), so a thread sleeping in a short delay (like the audio
+    // thread between outputs) used to wake tens or hundreds of ms late, and the music stuttered. Such a
+    // thread is made ready here, and the preemption below gives it the core if its priority allows, as on a
+    // PSP. Only delays are affected: the clock itself, vblanks, timers and the time the game reads stay as
+    // they were (moving the clock to real time would add vblanks to slow frames).
     if (const auto real = paced_time_now(); real && *real > now_us_) {
         for (auto &[uid, thread] : threads_) {
             (void)uid;
@@ -1131,6 +1113,60 @@ void Kernel::guest_call_return_stub(AllegrexContext &ctx) {
 void Kernel::idle_stub(AllegrexContext &ctx) {
     current_uid_ = 0;
     schedule(ctx);
+}
+
+// ---------------------------------------------------------------------------
+// Save states
+
+void Kernel::add_state_part() {
+    save_state::Part part{"kernel", 0x10000u + static_cast<std::uint32_t>(sizeof(AllegrexContext)), {}};
+    part.busy = [this]() -> std::string {
+        for (const auto &[uid, calls] : guest_calls_)
+            if (!calls.empty()) return "The game is in the middle of something.";
+        for (const auto &[uid, thread] : threads_)
+            if (thread->status == ThreadStatus::Waiting && thread->wait.type == WaitType::Host) return "The game is waiting for something.";
+        const bool held = std::any_of(pending_interrupts_.begin(), pending_interrupts_.end(),
+                                      [](const InterruptCall &call) { return call.on_return != nullptr; });
+        return interrupt_active_ || held || !dispatch_enabled_ || current_thread() == nullptr ? "The game is in the middle of something." : "";
+    };
+    part.run = [this](save_state::Archive &a) {
+        a(next_uid_, current_uid_, next_ready_sequence_, now_us_, next_vblank_us_, vblank_count_, dispatch_enabled_, interrupts_enabled_);
+        a.map(threads_, [&](std::unique_ptr<Thread> &held) {
+            if (!held) held = std::make_unique<Thread>();
+            Thread &t = *held;
+            a(t.uid, t.name, t.entry, t.priority, t.initial_priority, t.attributes, t.stack_size, t.stack_bottom, t.control_block, t.gp,
+              t.stack_block, t.status, t.context, t.last_wait, t.exit_status, t.wakeup_count, t.ready_sequence, t.suspended);
+            WaitState &w = t.wait;
+            a(w.type, w.object, w.value, w.mode, w.out_address, w.timeout_address, w.deadline_us);
+        });
+        a.map(semaphores, [&](Semaphore &s) { a(s.name, s.attributes, s.count, s.max_count, s.waiters, s.initial_count); });
+        a.map(event_flags, [&](EventFlag &f) { a(f.name, f.attributes, f.pattern, f.waiters, f.initial_pattern); });
+        a.map(mutexes, [&](Mutex &m) { a(m.name, m.attributes, m.owner, m.lock_count, m.waiters); });
+        a.map(mailboxes, [&](Mailbox &m) { a(m.name, m.attributes, m.messages, m.waiters); });
+        a.map(callbacks, [&](Callback &c) {
+            a(c.name, c.function, c.argument, c.owner, c.notify_count, c.notify_argument, c.pending);
+        });
+        a.map(vtimers, [&](VTimer &t) { a(t.name, t.active, t.base_us, t.accumulated_us, t.schedule_us, t.handler, t.common); });
+        a.map(blocks_, [&](MemoryBlock &b) { a(b.name, b.address, b.size); });
+        a.map(sub_interrupts, [&](std::map<std::uint32_t, SubInterruptHandler> &of) { a(of); });
+        a(free_ranges_, *state_context_);
+        // Interrupts not taken yet (a display list's end): they come with the next call into the system.
+        pending_interrupts_.resize(a.count(pending_interrupts_.size()));
+        for (InterruptCall &call : pending_interrupts_) {
+            a(call.function, call.arguments, call.argument_count);
+            if (a.reading()) call.on_return = nullptr;
+        }
+        if (!a.reading() || !a.ok()) return;
+        // What belongs to this run starts over: the hold to real time, the busy and idle accounting.
+        guest_calls_.clear();
+        pacing_started_ = false;
+        idle_vblanks_ = 0u;
+        busy_thread_ = 0;
+        // The code that called in must see that another thread, or the same one elsewhere, goes on.
+        psprecomp::set_runtime_thread_identity(kInterruptIdentity, "loading a state");
+        if (const Thread *current = current_thread()) psprecomp::set_runtime_thread_identity(current->uid, current->name);
+    };
+    save_state::add(std::move(part));
 }
 
 } // namespace portablekit

@@ -1,17 +1,15 @@
 // The held 2D draws' depth-write decision (gxm_renderer.cpp, flush_held), as a function of the draws' keys.
 //
-// A held draw that is a candidate (alpha-tested, blended, depth-writing, one depth) loses its depth write when,
-// searching forward from it, a depth clear that covers it comes before any draw whose depth test could come out
-// otherwise (one that overlaps it, by a pixel's margin, with a test that is not never/always and does not pass
-// at its depth). Only draws before the last depth clear are searched.
+// A held candidate (alpha-tested, blended, depth-writing, one depth) loses its depth write when, searching
+// forward, a depth clear that covers it comes before any draw whose depth test could come out otherwise (one
+// overlapping it by a pixel's margin, with a test that is not never/always and does not pass at its depth).
+// Only draws before the last depth clear are searched.
 //
-// dead_exact() is that search on the keys, draw by draw: test 258's loop. decide() gives the same answers
-// without searching every later draw for every candidate (test 276): character select holds 1,175 draws a
-// frame and a depth clear at the end, so the search was 690,000 steps a frame through a 1 MiB array, about
-// 100 ms of the drawing thread. decide() first asks whether any draw between the candidate and a clear could
-// stop the search at all (ignoring where it is: the least depth of the draws testing greater-or-equal and
-// greater, and whether there is any other test), per run of draws between two clears; only then does it fall
-// back to dead_exact(). tests/held_depth_test.cpp checks it against dead_exact() and against test 258's loop.
+// dead_exact() is that search, draw by draw. decide() gives the same answers without searching every later
+// draw for every candidate (character select holds 1,175 draws and a clear at the end: 690,000 steps a frame).
+// Per run of draws between two clears it first asks whether any draw could stop the search at all (the least
+// depth of the draws testing greater(-or-equal), and whether any other test is present); only then does it
+// fall back to dead_exact(). tests/held_depth_test.cpp checks it against dead_exact() and the original loop.
 #pragma once
 
 #include <algorithm>
@@ -46,7 +44,7 @@ inline bool covers(const Key &clear, const Key &a) {
     return clear.sx0 <= a.sx0 && clear.sx1 >= a.sx1 && clear.sy0 <= a.sy0 && clear.sy1 >= a.sy1;
 }
 
-// Test 258's search for the candidate at i, on the keys.
+// The search for the candidate at i.
 inline bool dead_exact(const std::vector<Key> &k, std::size_t i, std::size_t end) {
     const Key &a = k[i];
     for (std::size_t j = i + 1; j < end; ++j) {

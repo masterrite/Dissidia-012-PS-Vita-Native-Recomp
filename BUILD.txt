@@ -1,4 +1,100 @@
-Dissidia 012 native PS Vita build (graphics test 296) - everything needed to build D012Native.vpk.
+Dissidia 012 native PS Vita build (graphics test 364) - everything needed to build D012Native.vpk.
+Compiled with the VitaSDK at -O3. A REGENERATION.
+
+The game's vector code (effects, animation, cameras) works on whole registers instead of one number at a time; the glow layer no
+longer switches off and on in heavy moments.
+
+THE TEST: Replays 17, 23 and 20, once each, to the end. Send log.txt. See vita/CHANGELOG.md, test 364.
+
+(Test 363: characters kept out of the half-size glow; kept, the EX finish 34 ms against 41.5.)
+(Test 349: library world matrices as blocks; out by the rule, Replay 17 list reader 25.1 / 22.8 / 25.5 ms.)
+(Test 348: bone runs; kept by the rule, Replay 17 list reader 23.8 / 26.2 / 25.9 ms on/off/on.)
+(Test 347: the model drawer by hand, check on: 0 different over Replays 17 and 23.)
+(Test 346: a profile of the graphics library's functions in Replay 23.)
+(Test 345: the hand-written sprite lists kept.)
+(Test 344: they were out by the earlier 30 s rule.)
+(Test 343: the sprite natives with their setting back, for a measurement that was dropped.)
+(Test 342: the heap guard out; the sprite natives' switch out, now back.)
+(Test 341: the sprite lists and the heap guard measured.)
+(Test 340: the extra-memory leak fix back; six battles with no loss.)
+(Test 339: test 338 without the leak fix, to compare; the assist look was a look without an assist model.)
+(Test 338: each assist's look lookup logged.)
+(Test 337: blocks the game frees from the extra memory are given back.)
+(Test 336: a guard on the heaps' block headers; with the fixed Cloud mod, no overrun in four battles.)
+(Test 335: the look picker finds the select screen through the menu; it works.)
+(Test 334: the effect allocators keep their pools, 4 MiB more joined on after each; the picker still broken.)
+(Test 333: only the start-up effect allocator got more memory; replaced by this one, not tested.)
+(Test 332: both effect allocators got 4 MiB more; the look picker broke.)
+(Test 331: 0x088DBE64's subtree by hand, check on: 0 different. The VFPU identity made faster.)
+(Test 330: 0x088D16F4 measured in three plays of Replay 23: the frame-level rule said out; its own share
+halved.)
+(Test 329: 0x088D16F4 written by hand, check on: 0 different.)
+(Test 328: three entry states of 0x088D16F4 captured in Replay 23.)
+(Test 327: measuring code removed, comments shortened.)
+(Test 326: the animation's key prefetch made permanent.)
+(Test 325: the key prefetch measured in two runs of Replay 17; kept.)
+(Test 324: the key prefetch measured on the map; the animation code cleaned up.)
+(Test 322: the most used code placed together; missed its rule, taken out.)
+(Test 321: the zero-weight layer skip measured; kept.)
+(Test 320: zero-weight layers skipped, check on.)
+(Test 319: three animation snapshots captured.)
+(Test 318: the animation's maths calls timed.)
+(Test 317: what the ray test does a call, counted.)
+(Test 316: the ray test measured.)
+(Test 315: the triangle rewrite measured in alternating windows.)
+(Test 314: the triangle test's check carried to the end of every call.)
+(Test 313: the wall-contact effect's triangle test and nearest point by hand, check on.)
+(Test 312: 0x0884D658 split: its callback 0x0884CF64 is most of it.)
+(Test 311: 0x08B2D524 measured by piece.)
+(Test 310: the collision queries' load ahead, measured in alternating windows: taken out.)
+(Test 309: 0x0883B470's three largest pieces measured.)
+(Test 308: 0x0883AF80 measured by piece; swing bones back on core 0.)
+(Test 307: swing bones on core 3, second try: 16.1-16.9 M cycles a frame against 14.2. Taken out.)
+(Test 306: swing bones on core 3, first try: 17.1 / 14.2 / 17.1 M cycles on / off / on.)
+(Test 305: the check of swing bones on core 3, with a memory watch; 7-9 fps.)
+(Test 304: the points' check out, measured on / off / on.)
+(Test 303: 0x08831994, an object's points, by hand with its check on.)
+(Test 302: only build.bat changed: it builds a package, a GitHub release zip or the folder it sits in.)
+
+(Test 301:)
+Test 301, made on test 300. The state setter's and the lookup's checks found 0 differences in test 300 and are
+taken out; a setting, "Hand-written: state setter, lookup", switches the two for the measurement. Compiled with
+the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: on the world map at the usual spot (Mirage Tower), standing still or walking the same small loop the
+whole time: 30 s as built, then "Hand-written: state setter, lookup" (Developer page) Off for 30 s, then On
+again for 30 s. Send log.txt. No replay this time.
+
+(Test 300: two more game functions by hand with their checks on, 0x089A12FC and 0x088BF4CC; the settings menu
+cleaned up.)
+(Test 299:)
+Test 299, made on test 298. The ground queries' check found 0 differences in test 298 and is taken out; a
+setting, "Hand-written: ground queries", switches the rewrite for the measurement. Compiled with the
+VitaSDK at -O3. A REGENERATION.
+
+THE TEST: on the world map at the usual spot, standing still (or walking the same small loop the whole
+time): 30 s as built, then "Hand-written: ground queries" Off for 30 s, then On again for 30 s. Send
+log.txt. No replay this time.
+
+(Test 298:)
+Test 298, made on test 297. The two ground queries that take about a third of 0x08A64400 (0x08896CBC and
+0x088976E4) written by hand, with their check on: every call runs both ways and the game keeps the
+generated code's result. Compiled with the VitaSDK at -O3. A REGENERATION.
+
+THE TEST: delete any old state_*.bin from ux0:data/D012/. Walk the world map at the usual spot for about a
+minute, then play Replay 17 once. Send log.txt, and any state_08896CBC_*.bin or state_088976E4_*.bin files
+(there should be none: the log's [ground-check] line should show 0 different).
+
+(Test 297:)
+Test 297, made on test 296. 0x08A64400 (60% of 0x08B37604, test 296) gets its entry state captured for
+its rewrite; collision calls with a callback counted. Corpus ABI 10. Compiled with the VitaSDK at -O3.
+A REGENERATION.
+
+THE TEST: delete any old state_*.bin from ux0:data/D012/. Walk the world map at the usual spot for about
+a minute, then play Replay 17 once. You'll feel a few short freezes: those are the captures. Send log.txt
+and every state_08A64400_*.bin (up to six).
+
+(Test 296:)
 Test 296, made on test 295. Swing bones finished: the check, its setting and the measuring code for it taken
 out. 0x08B37604 (the battle overlay's: the world map runs with it) split by its largest callees, each with a
 [pmu-fn] slot. Compiled with the VitaSDK at -O3. A REGENERATION.

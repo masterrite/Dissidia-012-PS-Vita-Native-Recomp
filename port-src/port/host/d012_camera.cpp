@@ -1,29 +1,25 @@
 // The right-stick camera in battle (docs/port/right-stick-camera.md).
 //
-// The battle camera's two input modes, free and lock-on, each have a
-// per-frame update the camera manager calls through the mode's vtable. Both
-// run as decompiled overrides (port/decomp/battle_camera.c) with a hook
-// between the stock input, which still reads the D-pad, recentre and
-// auto-follow, and the code that builds the view. The hook adds the right
-// stick as the owner's PPSSPP plugin did: full deflection is one stock D-pad
-// step, a partial push is proportional, with the game's speed table (the
-// camera-speed option), its distance limits and its two direction options.
-// Only the local player's camera listens, and only while the game itself
-// would take camera input.
+// The battle camera has two input modes, free and lock-on, each with a per-frame update the camera manager
+// calls through the mode's vtable. Both run as decompiled overrides (port/decomp/battle_camera.c), with a hook
+// between the stock input (which still handles the D-pad, recentre and auto-follow) and the code that builds
+// the view. The hook adds the right stick the way the PPSSPP plugin did: full deflection is one stock D-pad
+// step and a partial push is proportional, using the game's speed table (the camera-speed option), its
+// distance limits and its two direction options. Only the local player's camera listens, and only while the
+// game itself would take camera input.
 //
-// The stick is read from the pad the game reads (sceCtrlReadBufferPositive's
-// buffer, bytes 10 and 11, which the game never uses); R3, a button a PSP
-// lacks, presses SELECT, the game's own recentre, while a battle camera takes
-// input.
+// The stick is read from the pad buffer the game reads (sceCtrlReadBufferPositive, bytes 10 and 11, which the
+// game never uses). R3, which the PSP doesn't have, presses SELECT (the game's recentre) while a battle camera
+// is taking input.
 //
-// The free camera's auto-follow, which turns the Story Mode world map camera
-// toward where the walker faces, gets an angular dead zone while the port's
-// analog stick steers the walker (docs/port/analog-movement.md, "Camera
-// follow"): the free input (battle 0x08B3F7F4) runs as decompiled C, reached
-// from the decompiled free update.
+// The free camera's auto-follow turns the Story Mode world map camera toward where the walker faces. It gets
+// an angular dead zone while the port's analog stick steers the walker (docs/port/analog-movement.md, "Camera
+// follow"). For that, the free input (battle 0x08B3F7F4) runs as decompiled C, called from the decompiled free
+// update.
 //
 // MIT licence; see port-src/LICENSE.
 
+#include "state/save_state.hpp"
 #include "psprecomp/log_printf.hpp"
 #include "d012_camera.hpp"
 #include "d012_comm_battle.hpp"
@@ -31,14 +27,15 @@
 #include "d012_decomp_pad.hpp"
 #include "d012_input.hpp"
 #include "d012_net.hpp"
+#include "d012_replay_maths.hpp"
 
 #include "../decomp/battle_camera.h"
 
 #if defined(__vita__)
 #include "platform/vita_settings.hpp"
 #include "gpu/gxm_renderer.hpp"
-#include "overlays.hpp"
 #endif
+#include "overlays.hpp"
 
 #include "camera/camera_input.hpp"
 #include "hle/hle_common.hpp"
@@ -65,8 +62,7 @@ namespace ext = portablekit::hle_extension;
 constexpr std::uint32_t kSceCtrlReadBufferPositive = 0x1F803938u;
 constexpr std::uint32_t kSelect = 0x0001u;
 constexpr std::uint32_t kHold = 0x00020000u;
-// A battle camera must have taken input within this many pad reads for R3
-// to press SELECT (one read a frame).
+// R3 only presses SELECT if a battle camera took input within this many pad reads (one per frame).
 constexpr std::uint32_t kLiveReads = 4u;
 
 bool flag(const char *name) {
@@ -87,25 +83,23 @@ struct Options {
     bool enabled = true;
     // The mouse pushes player 1's right stick (add_mouse below).
     bool mouse = true;
-    // The plugin's: each axis's dead zone, the response rescaled to start
-    // from 0 at its edge. On top of PortableKit's radial dead zone for the
-    // stick (the menu's Dead zone), as the plugin's was on top of PPSSPP's.
+    // Per-axis dead zone, with the response rescaled to start at 0 from its edge (as in the plugin). Applied
+    // on top of PortableKit's radial dead zone (the menu's Dead zone), like the plugin was on top of PPSSPP's.
     float dead_zone = 0.18f;
-    // Full deflection as a share of the stock D-pad speed. Lock-on caps the
-    // visible turn at the D-pad speed whatever this is.
+    // Full deflection as a fraction of the stock D-pad speed. Lock-on caps the visible turn at the D-pad speed
+    // regardless.
     float sensitivity = 1.0f;
     bool invert_x = false;
     bool invert_y = false;
     bool trace = false;
-    // The differential test checks the hooked updates themselves rather than
-    // the plain decompiled ones: SAME while the stick is centred.
+    // The differential test checks the hooked updates rather than the plain decompiled ones; they match
+    // while the stick is centred.
     bool verify_hook = false;
-    // The follow's angular dead zone, degrees each side of straight ahead;
-    // 0: the game's follow.
+    // The follow's angular dead zone in degrees each side of straight ahead; 0 means the game's own follow.
     float follow_dead_zone = 22.5f;
     bool trace_follow = false;
-    // The Story Mode world map's up-and-down tilt (Tilt below): off with
-    // D012_NO_CAMERA_TILT=1; D012_CAMERA_TILT_INVERT=1 swaps up and down.
+    // The Story Mode world map's up/down tilt (Tilt below). D012_NO_CAMERA_TILT=1 turns it off,
+    // D012_CAMERA_TILT_INVERT=1 swaps up and down.
     bool tilt = true;
     bool tilt_invert = false;
 };
@@ -130,13 +124,12 @@ const Options &options() {
     return o;
 }
 
-// What the last pad read held.
+// The last pad read.
 struct Pad {
     std::uint8_t x = 0x80u;
     std::uint8_t y = 0x80u;
     std::uint32_t reads = 0;
-    // The read at which the local camera last took input; far in the past
-    // at first.
+    // The read when the local camera last took input; starts far in the past.
     std::uint32_t live_read = 0xFFFF0000u;
     bool r3 = false;
 };
@@ -146,8 +139,7 @@ Pad &pad() {
     return p;
 }
 
-// -1..1 with the plugin's per-axis dead zone. PortableKit centres the stick
-// on 0x80 and pushes it 127 each way.
+// A stick byte as -1..1 with the per-axis dead zone. PortableKit centres the stick on 0x80, 127 each way.
 
 float stick_axis(std::uint8_t raw, float zone) {
     const float value = std::clamp((static_cast<float>(raw) - 128.0f) / 127.0f, -1.0f, 1.0f);
@@ -157,7 +149,7 @@ float stick_axis(std::uint8_t raw, float zone) {
     return value < 0.0f ? -magnitude : magnitude;
 }
 
-// The byte stick_axis reads back as `value` with dead zone `zone`.
+// The inverse: the byte that stick_axis turns into `value` with dead zone `zone`.
 std::uint8_t stick_byte(float value, float zone) {
     if (value == 0.0f) return 0x80u;
     const float raw = zone + std::min(std::fabs(value), 1.0f) * (1.0f - zone);
@@ -165,45 +157,38 @@ std::uint8_t stick_byte(float value, float zone) {
     return static_cast<std::uint8_t>(value < 0.0f ? 128 - offset : 128 + offset);
 }
 
-// The mouse. PortableKit turns its motion into degrees (the menu's Mouse
-// sensitivity and its two inversions) for a game's camera driver to take, and
-// drops what nothing took at the next flip. This port registers no driver
-// (its menu rows are for another game's camera), so the motion is taken here,
-// in the camera update between the flip that brought it and the next.
-// - The free camera (and the Story Mode world map's) turns by it directly:
-//   its degrees go straight onto the yaw, on top of the stick, with no speed
-//   cap, and vertical motion moves the camera closer or further by the
-//   distance the stick's full push gives for the degrees it turns.
-// - Lock-on, which caps its turn at the stock speed anyway, gets it as a push
-//   of player 1's right stick (add_mouse). A full push is the turn the local
-//   camera last made for one (its stock step with the camera-speed option,
-//   times the sensitivity); what one update cannot turn is carried to the
-//   next.
-// In a linked battle the sending copy picks by its camera's latest update
-// (send_mouse), and the degrees ride in the pad the link sends.
+// The mouse. PortableKit turns mouse motion into degrees (the menu's Mouse sensitivity and two inversions)
+// for a game's camera driver, and drops whatever isn't taken by the next flip. This port registers no driver
+// (those menu rows are for another game), so the motion is used here, in the camera update.
+// - The free camera (including the Story Mode world map's) turns by it directly: the degrees go straight
+//   onto the yaw on top of the stick, uncapped. Vertical motion moves the camera closer or further, by the
+//   distance a full stick push would give for that many degrees of turn.
+// - Lock-on caps its turn at the stock speed anyway, so it gets the mouse as a push of player 1's right
+//   stick (add_mouse). A full push is the turn the local camera last made for one (its stock step with the
+//   camera-speed option, times the sensitivity). Whatever one update can't turn carries over to the next.
+// In a linked battle the sending side picks the mode from its camera's latest update (send_mouse), and the
+// degrees travel in the pad data the link sends.
 struct Mouse {
     float yaw = 0.0f;  // degrees carried to the next update
     float pitch = 0.0f;
     float full = 9.0f;  // degrees a full push turns in one update
     std::chrono::steady_clock::time_point last{};
-    // The local camera's latest update: when, and whether it was free.
+    // The local camera's latest update: when it was, and whether it was the free camera.
     std::chrono::steady_clock::time_point updated{};
     bool free = false;
-    // What the link's 1/100 and 1/4 degree steps left over, for the next frame.
+    // Rounding left over from the link's 1/100 and 1/4 degree steps, carried to the next frame.
     float sent_yaw = 0.0f;
     float sent_pitch = 0.0f;
 };
 
-// A linked battle's direct mouse degrees for each player, from the pads the
-// link exchanged, until that player's camera takes them.
+// In a linked battle, each player's direct mouse degrees from the exchanged pads, until their camera uses them.
 struct Linked {
     float yaw = 0.0f;
     float pitch = 0.0f;
 };
 Linked linked[2];
 
-// The mouse's degrees since the last take, for the direct turn; none with
-// the mouse camera off.
+// Mouse degrees since the last take, for the direct turn; zero with the mouse camera off.
 struct Turn {
     float yaw = 0.0f;
     float pitch = 0.0f;
@@ -219,18 +204,17 @@ Mouse &mouse() {
     return m;
 }
 
-// The local player's camera with manual input on, while the game takes
-// input: the gates of the game's own pad accessors (input muted, a replay
-// playing) and hardware feeding pad 0 (not ad-hoc): 0 for player 1's
-// camera, 1 for player 2's in a Communication Mode battle, -1 for any other.
+// Which camera takes manual input right now: 0 for player 1's, 1 for player 2's in a Communication Mode
+// battle, -1 for none. Uses the same gates as the game's own pad accessors (input muted, a replay playing)
+// and requires real hardware feeding pad 0 (not ad-hoc).
 int local_camera(Guest *g, gaddr camera) {
     if (g_ld8(g, camera + CAM_MANUAL) == 0) return -1;
     const gaddr pads = g_ld32(g, G_PAD_MANAGER);
     if (pads == 0) return -1;
     if ((g_ld32(g, pads + PAD_FLAGS) & (PAD_FLAG_REPLAY | PAD_FLAG_MUTED)) != 0) return -1;
     const gaddr listens = g_ld32(g, camera + CAM_PAD);
-    // In a Communication Mode battle on the port's link, both fighters'
-    // cameras listen: each to its own player's injected pad.
+    // In a Communication Mode battle over the port's link, both fighters' cameras listen, each to its own
+    // player's injected pad.
     if (comm_battle::active(g)) {
         if (listens == pads + PAD_LOGICAL0) return 0;
         if (listens == pads + PAD_LOGICAL0 + PAD_LOGICAL_SIZE) return 1;
@@ -240,17 +224,12 @@ int local_camera(Guest *g, gaddr camera) {
     return -1;
 }
 
-// What the stick asks of this camera: turn > 0 is what D-pad right does,
-// closer > 0 what D-pad up does, after the player's two direction options.
-// The player's two camera direction options, as the game's own camera keys
-// follow them: from the camera's logical pad's table (its +0x4C, entries of
-// u64 raw source and u64 logical camera key), which main 0x0887309C rewrites
-// from the options, rather than from the options' copy at G_PLAYER_FLAGS.
-// That copy is only filled as a battle is set up: on the first Story Mode
-// world map after loading a save it is still 0, and the stick there turned
-// against the player's horizontal option until the first battle.
-// flip_x: D-pad left (or the nub's left) turns as the yaw's + key, so the
-// stick's right must turn the yaw -; flip_y: D-pad down is the closer key.
+// What the stick asks of this camera: turn > 0 means what D-pad right does, closer > 0 what D-pad up does,
+// after the player's two direction options. The options are read from the camera's logical pad table (+0x4C:
+// u64 raw source, u64 logical camera key), which main 0x0887309C rewrites from them. The copy at
+// G_PLAYER_FLAGS is only filled when a battle is set up, so it is still 0 on the first world map after
+// loading a save. flip_x: D-pad left is the yaw's + key, so stick right turns the yaw negative. flip_y:
+// D-pad down is the closer key.
 struct Directions {
     bool flip_x = false;
     bool flip_y = false;
@@ -281,23 +260,20 @@ Directions directions(Guest *g, gaddr camera, std::uint16_t flags) {
     return d;
 }
 
-// The mouse's direct turn for one camera update: yaw > 0 turns as D-pad right
-// does and closer > 0 moves as D-pad up does, in degrees, after the same
-// direction options as the stick.
+// The mouse's direct turn for one camera update, in degrees: yaw > 0 turns like D-pad right, closer > 0 moves
+// like D-pad up, after the same direction options as the stick.
 struct Look {
     float yaw = 0.0f;
     float closer = 0.0f;
-    // Before any direction option: the stick's push up (-1..1) and the
-    // mouse's degrees forward, for the world map's tilt (which goes by the
-    // physical direction, see Tilt).
+    // Before direction options: the stick's up push (-1..1) and the mouse's forward degrees, for the world
+    // map's tilt, which follows the physical direction (see Tilt).
     float stick_up = 0.0f;
     float mouse_up = 0.0f;
 };
 
-// `full` is the degrees a full push turns this camera in this update, before
-// the sensitivity; the local player's sizes the mouse's push. `free`: the
-// free camera's update, where the mouse turns it directly (`look`); in
-// lock-on it pushes the stick.
+// `full` is how many degrees a full push turns this camera this update, before sensitivity; the local
+// player's value sizes the mouse push. `free` means the free camera, where the mouse turns it directly
+// (`look`); in lock-on the mouse pushes the stick instead.
 bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, float &closer, Look &look) {
     const int player = local_camera(g, camera);
     if (player < 0) return false;
@@ -308,17 +284,16 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
     const auto note_update = [&]() {
         Mouse &m = mouse();
         m.updated = std::chrono::steady_clock::now();
-        if (free && !m.free) m.yaw = m.pitch = 0.0f;  // lock-on's carry is not for the free camera
+        if (free && !m.free) m.yaw = m.pitch = 0.0f;  // lock-on's carry doesn't apply to the free camera
         m.free = free;
     };
     if (comm_battle::active(g)) {
-        // That player's right stick as injected this frame (raw pad i's sample,
-        // bytes 10 and 11), with that player's own camera settings (each copy
-        // sends its player's as the battle links) and the game's own options
-        // for that player: the same turn on both copies.
+        // That player's right stick as injected this frame (raw pad i, bytes 10 and 11), with their own camera
+        // settings (each side sends its player's when the battle links) and the game's options for that
+        // player, so both sides compute the same turn.
         const net::battle::Camera settings = net::battle::camera(player);
-        // This copy's mouse is already in its player's sample (the battle link
-        // sent it); the next push it gives is sized by this camera.
+        // This side's mouse is already in its player's sample (the link sent it); size the next push by this
+        // camera.
         if (player == comm_battle::local_player(g)) {
             mouse().full = full * settings.sensitivity;
             note_update();
@@ -326,7 +301,7 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
         const gaddr sample = g_ld32(g, G_PAD_MANAGER) + static_cast<std::uint32_t>(player) * 0x60u + 0x40u;
         turn = stick_axis(g_ld8(g, sample + 10u), settings.dead_zone);
         closer = -stick_axis(g_ld8(g, sample + 11u), settings.dead_zone);
-        // The direct degrees the link brought for this player, on both copies.
+        // The direct degrees the link brought for this player, the same on both sides.
         Linked &l = linked[player];
         look.yaw = l.yaw;
         look.closer = -l.pitch;
@@ -342,9 +317,8 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
         return true;
     }
     Pad &p = pad();
-    // R3 presses SELECT only for a battle combatant's camera (time step
-    // source 0, battle 0x08B0E200): the Story Mode world map runs this
-    // camera too (source 1, main 0x08918E90), and SELECT is not its recentre.
+    // R3 only presses SELECT for a battle combatant's camera (time step source 0, battle 0x08B0E200). The Story
+    // Mode world map uses this camera too (source 1, main 0x08918E90), and there SELECT isn't recentre.
     const bool battle = g_ld32s(g, camera + CAM_STEP_SOURCE) == 0;
     std::uint8_t x = p.x, y = p.y;
     if (battle) p.live_read = p.reads;
@@ -353,17 +327,17 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
     if (free) {
         const Turn taken = take_mouse();
         look.yaw = taken.yaw;
-        look.closer = -taken.pitch;  // as add_mouse adds it to the stick's Y
+        look.closer = -taken.pitch;  // same sign add_mouse uses for the stick's Y
     } else {
         add_mouse(x, y);
     }
     turn = stick_axis(x, options().dead_zone);
-    closer = -stick_axis(y, options().dead_zone);  // the Y axis grows downward
+    closer = -stick_axis(y, options().dead_zone);  // Y grows downward
     look.stick_up = closer;
     look.mouse_up = look.closer;
     if (turn == 0.0f && closer == 0.0f && look.yaw == 0.0f && look.closer == 0.0f) return false;
     const Options &o = options();
-    // The player's own direction options.
+    // Apply the player's direction options.
     const Directions game = directions(g, camera, player_flags());
     const bool flip_x = o.invert_x != game.flip_x;
     const bool flip_y = o.invert_y != game.flip_y;
@@ -374,7 +348,7 @@ bool camera_stick(Guest *g, gaddr camera, float full, bool free, float &turn, fl
     return true;
 }
 
-// battle 0x08B3B4FC: the camera's time step, in 1/60 s (2.0 at 30 Hz).
+// battle 0x08B3B4FC: the camera's time step in 1/60 s (2.0 at 30 Hz).
 float time_step(Guest *g, gaddr camera) {
     float step = 0.0f;
     switch (g_ld32s(g, camera + CAM_STEP_SOURCE)) {
@@ -431,23 +405,19 @@ void announce(const char *mode) {
 
 // ---- The world map's tilt ----------------------------------------------------
 //
-// The Story Mode world map's camera (the battle free camera with time step
-// source 1, main 0x08918E90) has no pitch: its row's distance is 6..6, so the
-// vertical camera keys and the stick's up and down did nothing there. The
-// port tilts it: up looks up, down looks down, by the physical direction
-// (the D-pad, the Vita's right stick, which vita_platform.cpp turns into the
-// D-pad, the PC's right stick or the mouse), whatever the game's vertical
-// option says (it is for a distance the world map does not have).
+// The Story Mode world map's camera (the battle free camera with time step source 1, main 0x08918E90) has no
+// pitch: its distance range is 6..6, so the vertical camera keys and the stick's up/down did nothing. The
+// port adds a tilt: up looks up and down looks down, by physical direction (D-pad, the Vita's right stick
+// which vita_platform.cpp turns into the D-pad, the PC's right stick, or the mouse), ignoring the game's
+// vertical option, which is about a distance the world map doesn't have.
 //
-// After the game has built the desired eye and look-at (battle 0x08B3F5A8),
-// the eye is turned about the look-at to the wanted elevation, keeping its
-// distance and heading, before the game's collision and springs run on it:
+// After the game builds the desired eye and look-at (battle 0x08B3F5A8), the eye is rotated around the
+// look-at to the wanted elevation, keeping its distance and heading, before the game's collision and springs
+// run:
 // - looking down raises the eye, up to kTiltHighest above the look-at;
-// - looking up lowers it to the look-at's height at most (kTiltEyeFloor,
-//   so it stays out of the ground), then raises the look-at instead, so the
-//   view keeps turning up to kTiltLowest.
-// The angle is kept from frame to frame, for that camera; a new camera (the
-// next map) starts level with the game's.
+// - looking up lowers the eye no further than the look-at's height (kTiltEyeFloor, to stay out of the
+//   ground), then raises the look-at instead so the view keeps turning up to kTiltLowest.
+// The angle is kept from frame to frame for that camera; a new camera (the next map) starts level.
 struct Tilt {
     gaddr camera = 0u;
     float up = 0.0f;         // radians the view is turned up from the game's
@@ -459,7 +429,7 @@ Tilt &tilt() {
     static Tilt t;
     return t;
 }
-// On and inverted: the options' at first, then the Vita's Settings page.
+// On and inverted: from the options at first, then from the Vita's Settings page.
 std::atomic<bool> g_tilt{true}, g_tilt_invert{false};
 struct TiltSwitches {
     TiltSwitches() {
@@ -477,9 +447,9 @@ struct TiltSwitches {
     }
 } tilt_switches;
 
-constexpr float kTiltSpeed = 1.5f;             // degrees per 1/60 s at a full push: 90 a second
+constexpr float kTiltSpeed = 1.5f;             // degrees per 1/60 s at full push (90 a second)
 constexpr float kTiltHighest = 75.0f * kDegrees;  // the eye's highest elevation over the look-at
-constexpr float kTiltLowest = -50.0f * kDegrees;  // the view's most upward (as an elevation)
+constexpr float kTiltLowest = -50.0f * kDegrees;  // the furthest the view turns up (as an elevation)
 constexpr float kTiltEyeFloor = 0.0f;           // the eye never goes below the look-at
 
 bool world_map_camera(Guest *g, gaddr camera) { return g_ld32s(g, camera + CAM_STEP_SOURCE) == 1; }
@@ -496,8 +466,8 @@ void tilt_hook(Guest *g, gaddr mode, gaddr camera) {
         t.camera = camera;
         t.up = 0.0f;
     }
-    // The vertical keys as pressed: D-pad up is the closer key unless the
-    // player's vertical option made it D-pad down (directions()).
+    // The vertical keys as pressed. D-pad up is the closer key unless the player's vertical option made it
+    // D-pad down (see directions()).
     const int keys = camera_free_vertical_keys(g, camera);
     const std::uint16_t flags = static_cast<std::uint16_t>(g_ld32(g, G_PLAYER_FLAGS) & 0xFFFFu);
     const float key_up = static_cast<float>(directions(g, camera, flags).flip_y ? -keys : keys);
@@ -507,7 +477,7 @@ void tilt_hook(Guest *g, gaddr mode, gaddr camera) {
     const float step = time_step(g, camera);
     t.up += sign * (push * kTiltSpeed * o.sensitivity * step + mouse) * kDegrees;
 
-    // The game's eye about its look-at.
+    // The game's eye relative to its look-at.
     float eye[3], look[3];
     for (unsigned i = 0; i < 3u; ++i) {
         eye[i] = ldf(g, camera + CAM_EYE_WANTED + 4u * i);
@@ -517,18 +487,18 @@ void tilt_hook(Guest *g, gaddr mode, gaddr camera) {
     const float flat = std::sqrt(vx * vx + vz * vz);
     const float length = std::sqrt(flat * flat + vy * vy);
     if (!(flat > 1e-4f) || !std::isfinite(length)) return;
-    const float elevation = std::atan2(vy, flat);  // the game's, above the look-at
-    // The angle kept within the limits (so holding past one does not wind up).
+    const float elevation = std::atan2(vy, flat);  // the game's elevation above the look-at
+    // Clamp the angle so holding past a limit doesn't wind it up.
     t.up = std::clamp(t.up, elevation - kTiltHighest, elevation - kTiltLowest);
     if (t.up == 0.0f) return;
-    const float wanted = elevation - t.up;  // the view's elevation, as the eye's would be
+    const float wanted = elevation - t.up;  // the view's elevation, expressed as the eye's
     const float eye_elevation = std::max(wanted, kTiltEyeFloor);
     const float scale = length * std::cos(eye_elevation) / flat;
     g_stf(g, camera + CAM_EYE_WANTED + 0u, look[0] + vx * scale);
     g_stf(g, camera + CAM_EYE_WANTED + 4u, look[1] + length * std::sin(eye_elevation));
     g_stf(g, camera + CAM_EYE_WANTED + 8u, look[2] + vz * scale);
     if (wanted < eye_elevation) {
-        // Past the floor: the look-at rises until the eye looks up at it by -wanted.
+        // Past the floor: raise the look-at until the eye looks up at it by -wanted.
         const float raise = length * std::sin(eye_elevation) + length * std::cos(eye_elevation) * std::tan(-wanted);
         g_stf(g, camera + CAM_LOOK_WANTED + 4u, look[1] + raise);
     }
@@ -577,16 +547,15 @@ void free_hook(Guest *g, gaddr mode, gaddr camera) {
     trace_look("free", look);
 }
 
-// After the lock-on camera's stock input (battle 0x08B40290), which has just
-// written this frame's turn from the D-pad; the game applies it, at most at
-// the stock speed, later in the same update.
+// After the lock-on camera's stock input (battle 0x08B40290), which has just written this frame's turn from
+// the D-pad. The game applies it later in the same update, capped at the stock speed.
 void lock_hook(Guest *g, gaddr mode, gaddr camera) {
     const gaddr row = row_of(g, camera);
     const float step = time_step(g, camera);
     const float speed = ldf(g, row + ROW_LOCK_YAW_SPEED + 4u * speed_index(g, camera));
     float turn = 0.0f, closer = 0.0f;
-    // The mouse pushes the stick here; direct degrees reach lock-on only in a
-    // linked battle, sent while this camera was still free.
+    // Here the mouse pushes the stick. Direct degrees only reach lock-on in a linked battle, when they were sent
+    // while this camera was still free.
     Look look;
     if (!camera_stick(g, camera, speed * step, false, turn, closer, look)) return;
     const float distance_speed = ldf(g, row + ROW_LOCK_DISTANCE_SPEED);
@@ -605,7 +574,7 @@ namespace decomp = d012::decomp;
 
 // ---- The auto-follow's dead zone -----------------------------------------------
 
-// On with the smooth stick (D012_NO_SMOOTH_STICK=1 is the game's) and a zone.
+// On when the smooth stick is on (D012_NO_SMOOTH_STICK=1 gives the game's) and the zone isn't 0.
 bool follow_zone_on() {
     static const bool on = decomp::smooth_stick_on() && options().follow_dead_zone > 0.0f;
     return on;
@@ -619,7 +588,7 @@ void trace_follow(Guest *g, gaddr mode, gaddr camera, const CameraFollowTrace &t
     ++lines;
     const gaddr owner = g_ld32(g, camera + CAM_OWNER);
     const float yaw = ldf(g, mode + FREE_YAW);
-    // The stick's angle from straight ahead (up), right positive.
+    // The stick's angle from straight ahead (up), positive to the right.
     const float stick_angle = std::atan2(stick.x, -stick.y) / kDegrees;
     if (t.followed)
         ::portablekit::log_printf("[follow] %u cam %08X step %u yaw %+9.4f deg in %+9.4f target %+9.4f diff %+9.4f fed %+9.4f "
@@ -635,14 +604,12 @@ void trace_follow(Guest *g, gaddr mode, gaddr camera, const CameraFollowTrace &t
                     ldf(g, owner + 0x38u));
 }
 
-// battle 0x08B3F7F4, the free input: the zone applies while the camera's
-// owner is walked by the port's stick (so not in battle, and not with the
-// D-pad control option). Reached from the decompiled free update below.
+// battle 0x08B3F7F4, the free input. The zone applies while the camera's owner is walked by the port's stick
+// (so not in battle, and not with the D-pad control option). Called from the decompiled free update below.
 void check_free_input(Guest *g, const decomp::CallState &in, GuestRegs &);
 
-// Whether the follow's gates are open for this call (as battle 0x08B3FAA4
-// tests them): the differential test checks those calls as a probe of
-// their own, the first calls being at rest.
+// Are the follow's gates open for this call (tested like battle 0x08B3FAA4 does)? The differential test checks
+// those calls as a separate probe, since the first calls are at rest.
 bool following(Guest *g, gaddr camera) {
     if (g_ld8(g, camera + CAM_MANUAL) == 0 || g_ld8(g, camera + CAM_FOLLOW) != 1u) return false;
     const gaddr owner = g_ld32(g, camera + CAM_OWNER);
@@ -662,10 +629,9 @@ void run_free_input(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const bool analog = decomp::analog_walker(g_ld32(g, camera + CAM_OWNER), &stick);
     const Options &o = options();
     const bool zoned = follow_zone_on() && analog;
-    // The ramp, half the zone, ends (33.75 degrees by default) short of
-    // where the game's follow settles for a diagonal push (about 35 degrees,
-    // the walker's facing lagging its walk while the camera turns), so a
-    // diagonal still turns at the game's full rate.
+    // The ramp (half the zone) ends at 33.75 degrees by default, just short of where the game's follow settles
+    // for a diagonal push (about 35 degrees, because the walker's facing lags its walk while the camera turns),
+    // so a diagonal still turns at the game's full rate.
     const CameraFollowZone zone{o.follow_dead_zone * kDegrees, o.follow_dead_zone * 0.5f * kDegrees};
     CameraFollowTrace t{};
     camera_free_input(g, mode, camera, zoned ? &zone : nullptr, &t);
@@ -688,20 +654,22 @@ void check_lock(Guest *g, const decomp::CallState &in, GuestRegs &) {
     camera_lock_update(g, in.gpr[4], in.gpr[5], nullptr);
 }
 
-// The two updates are reached only through their modes' vtables (battle
-// 0x08B3FCF4 and 0x08B4157C), so every call goes through dispatch and meets
-// the override; the input functions themselves are called inline from the
-// same generated unit and could not be overridden.
+// The two updates are only reached through their modes' vtables (battle 0x08B3FCF4 and 0x08B4157C), so every
+// call goes through dispatch and hits the override. The input functions are called inline from the same
+// generated unit, so they couldn't be overridden directly.
+[[maybe_unused]] bool on_world_map(psprecomp::Runtime &rt, const psprecomp::AllegrexContext &ctx) {
+    return rt.memory().load32(ctx.gpr[5] + CAM_STEP_SOURCE) == 1u;
+}
+
 struct Install {
     Install() {
         const Options &o = options();
-        // The free input only through the decompiled free update, which
-        // calls it by lookup; the original update calls it inline.
+        // The free input is only reached through the decompiled free update, which calls it by lookup; the
+        // original update calls it inline.
 #if defined(__vita__)
-        // The Vita build keeps the PC port's additions off unless asked for:
-        // only the free update goes in, for the world map's tilt (its
-        // right-stick part does nothing here, the stick reaching the game as
-        // the D-pad). No lock-on hook, no follow dead zone.
+        // On the Vita only the free update goes in, for the world map's tilt. Its right-stick part does nothing
+        // here because the stick reaches the game as the D-pad. No lock-on hook and no follow dead zone. In a fight
+        // the game's own update runs (with the PSP's maths: the camera turns the stick's directions in a replay).
         constexpr bool kVita = true;
 #else
         constexpr bool kVita = false;
@@ -711,7 +679,7 @@ struct Install {
         if (o.enabled) {
             overrides.push_back({F_FREE_UPDATE, "camera_free_update", decomp::Module::BattleOverlay,
                                  decomp::Returns::Nothing, &run_free, true, nullptr,
-                                 o.verify_hook ? nullptr : &check_free});
+                                 o.verify_hook ? nullptr : &check_free, kVita ? &on_world_map : nullptr});
             if (!kVita)
                 overrides.push_back({F_LOCK_UPDATE, "camera_lock_update", decomp::Module::BattleOverlay,
                                      decomp::Returns::Nothing, &run_lock, true, nullptr,
@@ -741,29 +709,25 @@ void add_mouse(std::uint8_t &x, std::uint8_t &y) {
     const Options &o = options();
     if (!o.mouse) return;
     Mouse &m = mouse();
-    // What was carried is for the next update, not for one after a menu or a
-    // load.
+    // Carried motion is for the next update, not one after a menu or a load.
     const auto now = std::chrono::steady_clock::now();
     if (now - m.last > std::chrono::milliseconds(250)) m.yaw = m.pitch = 0.0f;
     m.last = now;
     const pk::Turn taken = pk::take(pk::Source::Mouse);
-    // At most half a second of full pushes waits: a big swipe ends rather
-    // than spinning on.
+    // Carry at most half a second of full pushes, so a big swipe stops instead of spinning on.
     const float most = m.full * 15.0f;
     m.yaw = std::clamp(m.yaw + taken.yaw_degrees, -most, most);
     m.pitch = std::clamp(m.pitch + taken.pitch_degrees, -most, most);
     if ((m.yaw == 0.0f && m.pitch == 0.0f) || m.full <= 0.0f) return;
     const std::uint8_t stick_x = x, stick_y = y;
-    // On top of the stick's own push, as far as a full push; what was not
-    // turned stays carried.
+    // Add to the stick's own push, up to a full push; whatever isn't turned stays carried.
     const auto push = [&](std::uint8_t &byte, float &carried) {
         if (carried == 0.0f) return;
         const float stick = stick_axis(byte, o.dead_zone);
         const float wanted = std::clamp(stick + carried / m.full, -1.0f, 1.0f);
         int pushed = stick_byte(wanted, o.dead_zone);
-        // Never past what is carried (the byte rounded to the nearest would
-        // swing a small remainder from side to side for ever): a step back
-        // toward the stick's own byte; stick_axis grows with the byte.
+        // Never go past what's carried: rounding to the nearest byte would make a small remainder swing from side
+        // to side forever, so step back toward the stick's own byte (stick_axis grows with the byte).
         const int step = carried > 0.0f ? -1 : 1;
         while (pushed != byte && std::fabs(stick_axis(static_cast<std::uint8_t>(pushed), o.dead_zone) - stick) >
                                      std::fabs(wanted - stick))
@@ -773,7 +737,7 @@ void add_mouse(std::uint8_t &x, std::uint8_t &y) {
     };
     push(x, m.yaw);
     push(y, m.pitch);
-    // Less than a step of the stick's bytes turns nothing.
+    // Less than one byte step turns nothing.
     if (std::fabs(m.yaw) < 0.01f) m.yaw = 0.0f;
     if (std::fabs(m.pitch) < 0.01f) m.pitch = 0.0f;
     if (o.trace)
@@ -785,7 +749,7 @@ void add_mouse(std::uint8_t &x, std::uint8_t &y) {
 
 void send_mouse(input::Pad &mine) {
     Mouse &m = mouse();
-    // The free camera took input lately: its degrees, for the direct turn.
+    // The free camera took input recently: pass its degrees for the direct turn.
     if (!m.free || std::chrono::steady_clock::now() - m.updated > std::chrono::milliseconds(250)) {
         m.sent_yaw = m.sent_pitch = 0.0f;
         add_mouse(mine.rx, mine.ry);
@@ -795,7 +759,7 @@ void send_mouse(input::Pad &mine) {
     const float yaw = m.sent_yaw + taken.yaw, pitch = m.sent_pitch + taken.pitch;
     mine.mouse_yaw = static_cast<std::int16_t>(std::clamp(std::lround(yaw * 100.0f), -32767L, 32767L));
     mine.mouse_pitch = static_cast<std::int8_t>(std::clamp(std::lround(pitch * 4.0f), -127L, 127L));
-    // The rounding's remainder goes with the next frame; past the range, none.
+    // The rounding remainder goes with the next frame, unless it's out of range.
     m.sent_yaw = std::clamp(yaw - mine.mouse_yaw / 100.0f, -0.01f, 0.01f);
     m.sent_pitch = std::clamp(pitch - mine.mouse_pitch / 4.0f, -0.25f, 0.25f);
 }
@@ -820,7 +784,7 @@ void install(portablekit::HleRegistrar &hle) {
         return;
     }
     const Options &o = options();
-    // What an online battle's other copy turns this player's camera with.
+    // What the other side of an online battle turns this player's camera with.
     net::battle::set_camera({o.dead_zone, o.sensitivity, o.invert_x, o.invert_y});
     std::cout << "[camera] right-stick battle camera on (dead zone " << o.dead_zone << ", sensitivity "
               << o.sensitivity << (o.invert_x ? ", X inverted" : "") << (o.invert_y ? ", Y inverted" : "")
@@ -833,7 +797,7 @@ void install(portablekit::HleRegistrar &hle) {
         ++p.reads;
         if (buffer == 0u) return;
         const std::uint32_t last = buffer + (count - 1u) * 16u;
-        // The game centres the left stick while HOLD is on; so does this.
+        // The game centres the left stick while HOLD is on, so do the same here.
         const bool hold = (rt.memory().load32(last + 4u) & kHold) != 0u;
         p.x = hold ? 0x80u : rt.memory().load8(last + 10u);
         p.y = hold ? 0x80u : rt.memory().load8(last + 11u);
@@ -852,51 +816,28 @@ void install(portablekit::HleRegistrar &hle) {
 
 } // namespace d012::camera
 
-// The hand-written functions' switch (vita/natives/d012_hot_natives.hpp):
-// "Hand-written functions" in Engine settings, for the reviewer's comparison
-// off and on in one session.
-namespace d012 {
-std::atomic<bool> g_natives_on{true};
-std::atomic<bool> g_model_anim_on{true};   // (test 279) the model module's animation path by hand
-std::atomic<bool> g_model_draw_on{false};   // (test 279; off from 280: 0x089B2974 1.17 / 1.13 / 1.28 ms on, off, on)
-std::atomic<bool> g_anim_split_on{false};   // (test 280; off from 282: the frame slower in 281)
-std::atomic<bool> g_model_bypass_on{true};   // (test 283) "Bypass: model matrices" (natives/d012_matrix_bypass.hpp)
-std::atomic<bool> g_swing_on{true};   // (test 286) "Hand-written: swing bones" (natives/d012_native_swing.hpp)
-} // namespace d012
 namespace {
-struct NativesSwitch {
-    NativesSwitch() {
+// The renderer only holds back the HUD's 2D draws (to drop depth writes a later clear would wipe anyway) while
+// the battle overlay is installed, i.e. in fights and on the world map. In the menus it gains nothing, and
+// on character select after a battle it cost the drawing thread 56 ms a frame.
+//
+// And a bug of the original game: the EX Burst's background stood still in the first fight or replay after the world
+// map. The game's main object (*0x089D69E0) starts with a byte that stops every moving texture (0x08883F9C skips the
+// list at *0x09AF71F0). The pause menus set it. Resuming clears it and so does the end of a fight, but leaving the
+// map from its menu does not, and no fight clears it at its start. So it is cleared when the battle overlay comes in.
+struct BattleComesIn {
+    BattleComesIn() {
+        portablekit::set_overlay_installed_hook([](psprecomp::Runtime &rt, const std::string &name, std::uint32_t) {
+            const bool battle = name == "battle";
+            d012::replay_maths::overlay_installed(name);
 #if defined(__vita__)
-        namespace settings = portablekit::vita::settings;
-        settings::add({"engine.natives", "Hand-written functions",
-                       "On: game functions rewritten by hand run. Off: the generated code, to compare.",
-                       [] { return d012::g_natives_on.load(); }, [](bool on) { d012::g_natives_on = on; }});
-        // (Test 283) Off the page, their ways kept: "Hand-written: animation" (on since 279), "Second core:
-        // animation" (off: slower in tests 280-281, on the map and in Replay 17), "Hand-written: model drawer"
-        // (off: test 279's rule failed).
-        settings::add({"engine.matrix_bypass", "Bypass: model matrices",
-                       "On: the model drawer hands bone and world matrices to the list reader as floats. Off: as GE "
-                       "commands, as the game writes them. Back on at every start.",
-                       [] { return d012::g_model_bypass_on.load(); }, [](bool on) { d012::g_model_bypass_on = on; },
-                       false});
-        settings::add({"engine.swing", "Hand-written: swing bones",
-                       "On: 0x0880EA20 (swing bones: capes, hair, cloth) runs rewritten by hand. Off: the generated "
-                       "code. Back on at every start.",
-                       [] { return d012::g_swing_on.load(); }, [](bool on) { d012::g_swing_on = on; }, false});
+            portablekit::gpu::gxm::set_hold_allowed(battle);
 #endif
-    }
-} natives_switch;
-
-// (Test 277) The renderer holds the HUD's 2D draws (to drop the depth writes a later clear wipes) only while the
-// battle overlay is installed: fights and the world map. In the menus holding gains nothing and character
-// select after a battle spent 56 ms a frame of the drawing thread on it (test 276).
-struct HoldInBattle {
-    HoldInBattle() {
-#if defined(__vita__)
-        portablekit::set_overlay_installed_hook([](const std::string &name, std::uint32_t) {
-            portablekit::gpu::gxm::set_hold_allowed(name == "battle");
+            constexpr std::uint32_t kGame = 0x089D69E0u;
+            if (!battle) return;
+            if (portablekit::save_state::just_loaded()) return;  // (as it was when the state was saved)
+            if (const std::uint32_t game = rt.memory().load32(kGame); game != 0u) rt.memory().store8(game, 0u);
         });
-#endif
     }
-} hold_in_battle;
+} battle_comes_in;
 } // namespace

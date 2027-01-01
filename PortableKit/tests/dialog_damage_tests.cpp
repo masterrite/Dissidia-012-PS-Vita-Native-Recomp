@@ -1,4 +1,4 @@
-// Graphics test 170: a model of the Vita dialogs' redraw where they changed
+// A model of the Vita dialogs' redraw-where-changed
 // (platform/vita_platform.cpp: Damage, present_dialog, draw_dialog's
 // restore), which builds for the Vita only. Random drawing over 20,000
 // redraws, a new background now and then and other screens presented in

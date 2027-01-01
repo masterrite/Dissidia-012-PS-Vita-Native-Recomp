@@ -186,8 +186,8 @@ Result one_seed(unsigned seed, bool by_change) {
 } // namespace
 
 int main() {
-    // By change (test 93's default), and with every state command (as up to
-    // test 92, the renderer test's comparison): both must be right.
+    // Both ways must be right: by change (the default), and with every state command (the renderer test's
+    // comparison).
     for (const bool by_change : {true, false}) {
         unsigned draws = 0u, kept = 0u;
         for (unsigned seed = 1; seed <= 20u; ++seed) {

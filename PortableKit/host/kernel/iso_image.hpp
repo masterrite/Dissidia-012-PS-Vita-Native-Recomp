@@ -40,11 +40,6 @@ public:
     [[nodiscard]] std::uint64_t size_bytes() const noexcept { return size_bytes_; }
     // Reads up to output.size() bytes at an absolute image offset.
     std::size_t read(std::uint64_t offset, std::span<std::uint8_t> output);
-    // Reads, bytes and microseconds spent in read() since the last call.
-    struct ReadStats {
-        std::uint64_t reads{}, bytes{}, microseconds{};
-    };
-    static ReadStats take_read_stats();
     [[nodiscard]] std::vector<std::string> list(std::string directory) const;
 
     // Reads the whole image once on a thread of its own, at the system's

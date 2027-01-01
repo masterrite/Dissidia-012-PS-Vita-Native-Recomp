@@ -132,24 +132,9 @@ std::optional<IsoImage::Entry> IsoImage::find(std::string path) const {
     return found->second;
 }
 
-namespace {
-IsoImage::ReadStats g_read_stats;
-// Reads come from the game's thread and the Vita's disc reader; the stats are
-// taken from another. One lock for all of them.
-std::mutex g_read_stats_lock;
-}
-
-IsoImage::ReadStats IsoImage::take_read_stats() {
-    std::lock_guard guard(g_read_stats_lock);
-    const ReadStats taken = g_read_stats;
-    g_read_stats = ReadStats{};
-    return taken;
-}
-
 std::size_t IsoImage::read(std::uint64_t offset, std::span<std::uint8_t> output) {
     if (offset >= size_bytes_) return 0u;
     const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(output.size(), size_bytes_ - offset));
-    const auto start = std::chrono::steady_clock::now();
     std::size_t got = 0u;
 #if defined(__vita__)
     if (vita_file_ >= 0) {
@@ -213,8 +198,6 @@ std::size_t IsoImage::read(std::uint64_t offset, std::span<std::uint8_t> output)
             // read (and so every guest thread) for as long as the large one
             // took. Each descriptor keeps its own place, so a small read
             // between two pieces costs this read no seek.
-            const auto seek_start = std::chrono::steady_clock::now();
-            const std::uint64_t from = handle->position;
             bool placed = true;
             if (handle->position != offset) {
                 std::lock_guard one_at_a_time(vita_read_lock_);
@@ -230,13 +213,6 @@ std::size_t IsoImage::read(std::uint64_t offset, std::span<std::uint8_t> output)
                 }
                 if (n <= 0) break;
                 got += static_cast<std::size_t>(n);
-            }
-            const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seek_start).count();
-            if (ms > 150.0) {
-                static int reported = 0;
-                if (reported++ < 40)
-                    std::cout << "[io] slow disc read: " << (count >> 10u) << " KiB at " << (offset >> 20u) << " MiB took "
-                              << static_cast<int>(ms) << " ms (descriptor was at " << (from >> 20u) << " MiB)" << std::endl;
             }
             std::lock_guard guard(pool_lock);
             // A failed seek leaves the descriptor somewhere unknown: the next
@@ -267,11 +243,6 @@ std::size_t IsoImage::read(std::uint64_t offset, std::span<std::uint8_t> output)
         file_.read(reinterpret_cast<char *>(output.data()), static_cast<std::streamsize>(count));
         got = static_cast<std::size_t>(file_.gcount());
     }
-    std::lock_guard stats_guard(g_read_stats_lock);
-    ++g_read_stats.reads;
-    g_read_stats.bytes += count;
-    g_read_stats.microseconds += static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
     return got;
 }
 

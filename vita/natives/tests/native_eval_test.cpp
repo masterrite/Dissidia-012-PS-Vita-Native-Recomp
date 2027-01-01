@@ -1,4 +1,4 @@
-// 0x089B1994's evaluation written by hand (test 251) against the generated statements, bit for bit:
+// 0x089B1994's hand-written channel evaluation against the game's own statements, bit for bit:
 // random channels of every key format, type, count, kind, weight and time (key times hit exactly,
 // before the first, after the last, NaN), random VFPU registers, control, hi and lo. Each case runs on
 // two copies of the same state; compared: the 64 KiB memory window, the 128 VFPU registers, the VFPU
@@ -11,9 +11,6 @@
 #include <random>
 #include <vector>
 #include "psprecomp/corpus_abi.hpp"
-extern "C" int d012_fast_on = 1;
-extern "C" int d012_prefetch_on = 1;
-extern "C" int d012_fast_mask = 0;   // the statements, unless the test asks for the native directly
 #include "d012_hot_natives.hpp"
 #include "d012_native_089B1994.hpp"
 using namespace psprecomp;
@@ -54,7 +51,7 @@ int main(int argc, char **argv) {
         for (std::uint32_t i = 0; i < 256; ++i) *s.at(bone + i) = std::uint8_t(r());
         const bool half = r() % 8 != 0;
         const std::uint32_t count = r() % 9u, comps = 3u + r() % 2u;
-        // (test 277: types 2 and 3 as often as the others; their keys three and five words a component)
+        // Types 2 and 3 as often as the others; their keys have three and five words per component.
         const std::uint32_t type_pick = r() % 8u;
         const std::uint32_t type = type_pick < 2u ? 4u : type_pick == 2u ? 1u : type_pick == 3u ? 0u : type_pick == 4u ? 2u
                                  : type_pick == 5u ? 3u : r() % 2u ? 0u : r() % 16u;
@@ -140,18 +137,17 @@ int main(int argc, char **argv) {
 
         d012::anim::Guest ga{a.ram()}, gb{b.ram()};
         AotFastView va(nullptr, nullptr, a.ram(), 0x04000000u, 0x04000000u, 0x04000000u, false);
-        d012_fast_mask = 0;
         if (!d012::anim::evaluate_native(gb, b.loop, end, bone, weight, b.ctx)) {
             ++declined;
             continue;
         }
-        d012::anim::evaluate_channel(ga, a.loop, end, bone, weight, a.ctx, va);
+        d012::anim::evaluate_statements(ga, a.loop, end, bone, weight, a.ctx, va);
         if (fault == 1) b.ctx.vfpu[d012::anim::vfpu_scalar(66)] += 1.0f;
         if (fault == 2 && type == 4u) *b.at(bone + 112) ^= 1u;
         if (fault == 3 && count >= 2) b.loop.s4 ^= 4u;
         ++compared;
         ++by_type[type];
-        {   // (test 277's paths)
+        {   // the rare paths
             const bool w = weight < 1.0f;
             const std::uint32_t kd = rec[13];
             if (!half) ++paths[0];
